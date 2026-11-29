@@ -97,7 +97,11 @@ function normalizeQuote(data) {
 function normalizeError(result) {
   const code=String(result?.code||''),message=result?.message||'瓜子请求失败';
   if(['10001','500010','401','403'].includes(code) || /未登录|登录失效|token失效|获取token失败/.test(message))return fail('AUTH_REQUIRED','请在右侧登录瓜子账号');
-  if(code==='429'||/频繁|频率|限额|限流|次数.*上限/.test(message))return fail('RATE_LIMITED',message);
+  if(code==='429'||/频繁|频率|限额|限流|次数.*上限/.test(message)){
+    // A bare 429 does not establish a per-account quota.
+    const account=/(?:当前|本)(?:账号|账户).{0,12}(?:频繁|限额|次数.{0,5}(?:上限|用尽))/.test(message);
+    return {...fail('RATE_LIMITED',message),limitScope:account?'account':'provider'};
+  }
   return fail(code||'GUAZI_REQUEST_FAILED',message);
 }
 class GuaziService {

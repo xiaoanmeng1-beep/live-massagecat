@@ -28,6 +28,15 @@ const CHROME_CANDIDATES = [
 
 // —— 纯解析函数（供测试） ——
 
+// Shared with the serialized DOM collector. Only bare event rows, never a comment body.
+function joinName(line) {
+  if (/[：:]/.test(line)) return '';
+  const old=line.match(/^(.{1,20}?)\s*来了$/u);
+  if(old)return old[1].trim();
+  const m=line.match(/^(?:欢迎\s*)?(.{1,24}?)\s*进入(?:了)?直播间$/u);
+  const name=m?.[1].trim();
+  return !name || /^(?:欢迎|点击|点此|点击头像|立即|扫码|请|去)$/.test(name) ? '' : name;
+}
 export function parseChatLine(raw) {
   const text = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!text) return null;
@@ -46,8 +55,8 @@ export function parseChatLine(raw) {
   }
   m = text.match(/^(.{1,24}?)\s*(?:送出|送了|送给主播)了?\s*(.+?)(?:\s*[xX×]\s*(\d{1,3}))?$/);
   if (m && m[2].trim() && !isJunkName(m[1].trim())) return { kind: 'gift', name: m[1].trim(), gift: m[2].trim(), count: m[3] ? +m[3] : 1 };
-  m = text.match(/^(.{1,20}?)\s*来了$/);
-  if (m) return { kind: 'join', name: m[1].trim() };
+  const entrant=joinName(text);
+  if (entrant) return { kind: 'join', name: entrant };
   m = text.match(/^(.{1,24}?)\s*(?:关注了主播|关注了直播间|成为新粉丝|推荐了直播)/);
   if (m) return { kind: 'follow', name: m[1].trim() };
   return null;
@@ -96,10 +105,10 @@ export function diffNew(lines, seen, cap = 80) {
 
 // Runs in the page as well as in fixture replays. Build messages bottom-up.
 // A parent containing multiple events is a container, never a sender or a body.
-export function collectChatRows(root, grants=[]) {
+export function collectChatRows(root, grants=[], entrant=joinName) {
   if(!root)return [];
   const clean = s => String(s || '').replace(/\s+/g,' ').trim();
-  const cue = /[：:]|来了|送出|送了|送给主播|关注了主播|推荐了直播/;
+  const cue = /[：:]|来了|进入|直播间|送出|送了|送给主播|关注了主播|推荐了直播/;
   function classify(line) {
     if (line.length>540) return null;
     const m=line.match(/^([^：:]{1,24})\s*[：:]\s*(.+)$/);
@@ -107,7 +116,7 @@ export function collectChatRows(root, grants=[]) {
       const name=m[1].trim(), body=m[2].trim();
       if (name && body) return {line:name+'：'+body,body};
     }
-    if(!/[：:]/.test(line) && (/^.{1,24}?\s*来了$/.test(line)
+    if(!/[：:]/.test(line) && (entrant(line)
       || /^.{1,24}?(?:送出|送了|送给主播|关注了主播|推荐了直播).*/.test(line))) return {line};
     return null;
   }
@@ -204,7 +213,8 @@ export function collectExpression(room,grants) {
   return String.raw`(() => {
   if(location.hostname!=='live.douyin.com'||location.pathname.split('/')[1]!==${JSON.stringify(room)})return null;
   const out={};
-  const single = t => /^[^：:]{1,24}[：:]\s*\S/.test(t) || /^.{1,24}(送出|送了)\s*[^：:]{1,20}(\s*[xX×]\s*\d{1,3})?$/.test(t) || /^.{1,20}来了$/.test(t);
+  const entrant = (${joinName.toString()});
+  const single = t => /^[^：:]{1,24}[：:]\s*\S/.test(t) || /^.{1,24}(送出|送了)\s*[^：:]{1,20}(\s*[xX×]\s*\d{1,3})?$/.test(t) || !!entrant(t);
   const tick = (window.__scanTick = (window.__scanTick || 0) + 1);
   if (tick % 4 === 1 || !window.__chatRoot || !window.__chatRoot.isConnected) {
     let best = null, bestN = 0;
@@ -216,7 +226,7 @@ export function collectExpression(room,grants) {
     window.__chatRoot = best;
   }
   const chatRoot = window.__chatRoot;
-  out.rows = (${collectChatRows.toString()})(chatRoot || document.body, ${JSON.stringify(grants)});
+  out.rows = (${collectChatRows.toString()})(chatRoot || document.body, ${JSON.stringify(grants)}, entrant);
   return out;
 })()`;
 }

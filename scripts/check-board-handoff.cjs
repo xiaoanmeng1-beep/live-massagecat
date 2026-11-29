@@ -4,7 +4,7 @@ module.exports=async function(w,reload){
   const run=s=>w.webContents.executeJavaScript(s),tick=()=>run('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
   await require('./check-banner-editor.cjs')(w,reload);
   await require('./check-host-guide.cjs')(w,reload);
-  await run("boardShell.style.gridTemplateColumns='420px 12px minmax(0,1fr)';Quill.find(bannerRichInput).setText('直播估价｜收车参考价');true");await tick();
+  await run("boardShell.style.gridTemplateColumns='420px 12px minmax(0,1fr)';true");await tick();
   const {DatabaseSync}=require('node:sqlite'),db=new DatabaseSync(path.resolve(__dirname,'../app/catalog-seed.sqlite'),{readOnly:true});
   const photos=db.prepare('select rowid,image_data from vehicle_photos').all();db.close();
   const jobs=[[10,'阿杰','威驰','1.5L 自动挡',4.20,4.80],[4,'小林','朗逸','230TSI 手动舒适版',1.77,2.30],[1,'岩语','奥迪A3','Sportback',7.50,8.10],[5,'小周','奥迪A4L','舒适型',8.30,9.20],[6,'晨光','奔驰A级','A 200 L',5.27,6.02]].map(([id,name,seriesName,trim,low,high])=>({id,name,seriesName,car:seriesName+' '+trim,photo:photos.find(p=>p.rowid===id).image_data,input:{registration:'2017-05',mileage:12},low,high}));

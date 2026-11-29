@@ -19,6 +19,11 @@
 #voicePanel #voiceDraft[hidden]{display:none}
 #voicePanel .voice-master{position:relative;display:inline-flex;justify-self:start;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer}
 #voiceAuto{position:absolute;width:1px;height:1px;opacity:0}
+#voicePanel .voice-master-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px}
+#voicePanel .voice-timeout{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;color:var(--text)}
+#voicePanel #voiceQuoteTimeout{width:4.5em;min-width:0;padding:4px 6px;box-sizing:border-box;border:1px solid var(--glass-edge);border-radius:7px;background:var(--glass-field);color:inherit;font:inherit}
+#voicePanel #voiceChannels{width:auto;padding:4px 6px;font:inherit}
+#voicePanel #voiceChannelHint{font-size:12px;color:var(--text)}
 #voicePanel .switch-track{display:inline-flex;align-items:center;width:36px;height:21px;border-radius:20px;background:#687982;padding:3px;box-sizing:border-box}
 #voicePanel .switch-track::before{content:"";width:15px;height:15px;background:white;border-radius:100%;box-shadow:0 1px 3px #27465155}
 #voiceAuto:checked+.switch-track{background:#14665c}

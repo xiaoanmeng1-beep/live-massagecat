@@ -3,13 +3,13 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {DataStore}=require('../data-store');const {GuaziAccounts}=require('../guazi-electron');
 const {EventEmitter}=require('node:events');
 function fixture(){const store=new DataStore(':memory:');const manager=new GuaziAccounts({store});return {store,manager};}
-test('独立瓜子分区与账号持久化，不迁用车300身份；单账号20次后继续用，不凭空冷却',async()=>{
+test('独立瓜子分区与账号持久化，不迁用车300身份；单账号10次后继续用，不凭空冷却',async()=>{
   const {store,manager:m}=fixture();try{
     const id=m.add(),a=m.get(id);assert.match(m.partition(a),/^persist:guazi-account-/);
     a.status='authenticated';m.raw=async()=>({ok:true,data:{}});
-    for(let i=0;i<21;i++)assert.equal((await m.call('quote',{})).ok,true);
-    assert.equal(a.status,'authenticated');assert.equal(a.requests,21);assert.equal(a.cooldownUntil,undefined);
-    const n=new GuaziAccounts({store});assert.equal(n.snapshot()[0].id,id);assert.equal(n.snapshot()[0].status,'unchecked');assert.equal(n.snapshot()[0].requests,21);
+    for(let i=0;i<11;i++)assert.equal((await m.call('quote',{})).ok,true);
+    assert.equal(a.status,'authenticated');assert.equal(a.requests,11);assert.equal(a.cooldownUntil,undefined);
+    const n=new GuaziAccounts({store});assert.equal(n.snapshot()[0].id,id);assert.equal(n.snapshot()[0].status,'unchecked');assert.equal(n.snapshot()[0].requests,11);
     assert.equal(store.getSetting('service_accounts',null),null);
   }finally{store.db.close();}
 });
@@ -17,7 +17,8 @@ test('多账号健康轮换；失效可使用有效登录；限频返回原错�
   const {store,manager:m}=fixture();try{
     const a=m.get(m.add()),b=m.get(m.add());a.status=b.status='authenticated';
     const calls=[];m.raw=async(account,method)=>{calls.push(account.id);return {ok:true,data:{}};};
-    a.requests=19;await m.call('quote',{});assert.equal(b.active,true);
+    a.requests=8;await m.call('quote',{});assert.equal(a.active,true);
+    await m.call('quote',{});assert.equal(b.active,true);
     m.select(a.id);m.raw=async account=>account===a?{ok:false,code:'10001',message:'未登录'}:{ok:true};
     assert.equal((await m.call('quote',{})).ok,true);assert.equal(b.active,true);
     a.status=b.status='authenticated';m.select(a.id);let count=0;

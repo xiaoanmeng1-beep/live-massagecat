@@ -8,6 +8,10 @@ const db=new DatabaseSync(resolve(__dirname,'../app/catalog-seed.sqlite'),{readO
 const parse=makeParser(db,{today});
 after(()=>db.close());
 for(const [text,id,registration,mileage] of [
+  ['8 年的雅阁 2.0L CVT 舒适版9.5万公里','30294','2018-01',9.5],
+  ['18 年的雅阁 2.0L CVT 舒适版9.5万公里','30294','2018-01',9.5],
+  ['08年的雅阁 2.0L CVT 舒适版9.5万公里','20024','2008-01',9.5],
+  ['8年雅阁9.5万公里',null],
   ['23帕萨特混动精英版10.5公里前嘴半套气囊没弹两手户能收多少老板','1833322','2023-01',10.5],
   ['23年帕萨特混动精英版，10.5万公里','1833322','2023-01',10.5],
   ['23年帕萨特混动精英旗舰版，10.5万公里','1833322','2023-01',10.5],
@@ -47,6 +51,31 @@ test('陌生车系：配置冲突时按每个目录款式的字符数，不靠�
     assert.equal(r.job?.input.modelId,'102',JSON.stringify(r));assert.equal(r.matchPath,'character-primary');
     const partial=p({text:'23年极川云航 手动 星河扬 旗舰 七万公里'});
     assert.equal(partial.job?.input.modelId,'103',JSON.stringify(partial));
+  }finally{s.db.close();}
+});
+
+test('陌生车系：已知变速箱、未注明、明确不符分开；单数字年份跟随匹配款式',()=>{
+  const s=new DataStore(':memory:');
+  try{
+    s.replaceRegions([{id:'20',name:'广东',cities:[{id:'20',name:'广州'}]}]);
+    s.replaceBrands('passenger',[{id:'b',name:'极川',initial:'J'}]);
+    s.replaceSeries('passenger','b',[{id:'s',name:'云航'}]);
+    s.replaceModels('passenger','b','s',[
+      ['101',2007,'2.0L 星海远航版'],['102',2017,'2.0L 云端版'],
+      ['103',2017,'2.0L 6MT 星海远航版'],['104',2017,'2.0L 无级变速 云端版'],
+      ['105',2017,'2.0L E-CVT 云端版'],['106',2017,'2.0L 6AT 星海远航版'],
+    ].map(([id,y,trim])=>({id,year:String(y),name:y+'款 云航 '+trim,
+      minRegistrationYear:String(y),maxRegistrationYear:String(y+2)})));
+    const p=makeParser(s.db,{today});
+    for(const [text,id,reg] of [
+      ['8年5月极川云航2.0L CVT 星海远航版 9万公里','101','2008-05'],
+      ['8年5月极川云航2.0L CVT 云端版 9万公里','104','2018-05'],
+      ['18年极川云航2.0L E-CVT 云端版 9万公里','105','2018-01'],
+    ]){
+      const r=p({text});
+      assert.equal(r.job?.input.modelId,id,text+' '+JSON.stringify(r));
+      assert.equal(r.job.input.registration,reg);
+    }
   }finally{s.db.close();}
 });
 

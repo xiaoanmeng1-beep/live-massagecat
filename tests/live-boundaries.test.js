@@ -72,6 +72,15 @@ function el(...children){
   for(const c of e.childNodes)c.parentElement=e;
   return e;
 }
+test('页面采集脚本识别明确进场提示，不把评论正文、按钮或系统提示当新人',async()=>{
+  const {collectExpression,parseChatLine}=await import('../douyin-bridge-service.mjs');
+  const root=el(el('小张来了'),el('观众甲','进入直播间'),el('欢迎 小赵 进入了直播间'),
+    el('小林：我刚进入直播间'),el('点击进入直播间'),el('欢迎来到直播间'));
+  const result=require('node:vm').runInNewContext(collectExpression('12345',[]),{
+    location:{hostname:'live.douyin.com',pathname:'/12345'},window:{},document:{body:root,querySelectorAll:()=>[]}});
+  const events=Array.from(result.rows,r=>parseChatLine(r.line));
+  assert.deepEqual(events.map(e=>[e.kind,e.name]),[['join','小张'],['join','观众甲'],['join','小赵'],['comment','小林']]);
+});
 test('进场+评论+滚动进场的 DOM 连续回放：一条询价只请求一次，不吞他人同文',async()=>{
   const {collectChatRows,diffNew,parseChatLine}=await import('../douyin-bridge-service.mjs');
   const body='17别克威朗 1.5自吸 8.6万公里', seen=new Set(),req=[],people=[];

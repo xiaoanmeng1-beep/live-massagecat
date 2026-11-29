@@ -2,6 +2,7 @@
 const {randomUUID}=require('node:crypto');
 const path=require('node:path');
 const {pageCall}=require('./guazi-page-client');
+const {ROUND}=require('./quote-account-pool');
 const ACCOUNT_KEY='guazi.accounts.v1';
 const AUTH_CODES=new Set(['10001','500010','401','403']);
 function isVerificationPage(value){try{const u=new URL(value);return u.hostname==='uc.guazi.com'&&u.pathname==='/guazi-mall-ucenter/captcha';}catch{return false;}}
@@ -149,7 +150,7 @@ class GuaziAccounts {
       if(candidate!==a && a.active){this.select(candidate.id);this.log('瓜子原登录失效，已切换有效登录');}
       if(method==='quote'){
         candidate.requests++;this.save();
-        if(!this.managed&&r.ok&&candidate.active&&candidate.requests>=20){
+        if(!this.managed&&r.ok&&candidate.active&&candidate.requests>=ROUND){
           const next=this.accounts.find(x=>x!==candidate&&x.status==='authenticated');
           if(next){next.requests=0;this.select(next.id);this.log('下一次估价使用备用瓜子账号');}
         }

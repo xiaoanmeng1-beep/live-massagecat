@@ -1,5 +1,21 @@
 [
   {
+    "brand": "福特", "series": "金牛座", "years": [2017],
+    "engines": {"2.0t": ["ecoboost245"]},
+    "source": "https://www.guazi.com/car-detail/c153417845167766.html"
+  },
+  {
+    "brand": "别克", "series": "昂科威", "years": [2019],
+    "engines": {"1.5t": ["20t"], "2.0t": ["28t"]},
+    "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2018/51260.shtml"
+  },
+  {
+    "brand": "雪佛兰", "series": "迈锐宝XL", "years": [2019],
+    "engines": {"2.0t": ["550t"]},
+    "source": "https://www.saicmotor.com/m/xwzx/xwk/2018/51128.shtml",
+    "badgeSource": "https://news.gm.com.cn/zh/home.detail.html/Pages/news/cn/zh/2021/Jul/0726-malibu-XL.html"
+  },
+  {
     "brand": "大众", "series": "途岳", "years": [2019],
     "engines": {"1.4t": ["280tsi"], "2.0t": ["330tsi"]},
     "source": "https://www.csvw.com/campaign/mediadownload-tharu-news01.html"

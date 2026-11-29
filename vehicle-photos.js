@@ -1,5 +1,17 @@
 'use strict';
 const BLACK_CAR = 'car-silhouette.svg';
+// Resolve the exact URL stored on this quote, without a provider call or a
+// series-name guess. Keep its key so saving the board doesn't copy the blob.
+function boardPhoto(photo,readCached) {
+  if(readCached && typeof photo==='string' && /^https:\/\//i.test(photo)){
+    try{
+      const data=readCached(photo)?.imageData;
+      if(typeof data==='string' && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z\d+/]/i.test(data))
+        return {photo:data,photoCacheKey:photo};
+    }catch{/* An optional photo must not discard the card if the cache read fails. */}
+  }
+  return {photo:photo||BLACK_CAR};
+}
 const initialized=new WeakSet();
 function quoteModelId(key){
   const p=String(key).split(':'),prefix=p[0]==='guazi';
@@ -11,18 +23,19 @@ function quoteModelId(key){
 function initializeSharedPhotos(store){
   if(initialized.has(store))return;
   const source=store.db.prepare('SELECT category,brand_id brandId,series_id seriesId,id FROM models WHERE id=?');
-  for(const row of store.db.prepare('SELECT cache_key,payload,fetched_at FROM quotes ORDER BY fetched_at').all()){
+  store.transaction(()=>{for(const row of store.db.prepare('SELECT cache_key,payload,fetched_at FROM quotes ORDER BY fetched_at').iterate()){
     const id=quoteModelId(row.cache_key);if(!id)continue;
     try{
       const q=JSON.parse(row.payload);
       // Older Guazi mappings may have been corrected. Keep their image bytes,
       // but do not spread an unchecked old mapping through the shared index.
       if(row.cache_key.startsWith('guazi:')&&q.modelRuleVersion!==4)continue;
+      if(!/^https:\/\//i.test(q.vehicle?.imageUrl||''))continue;
       const models=source.all(id);
       if(new Set(models.map(m=>m.brandId+':'+m.seriesId)).size!==1)continue;
       for(const model of models)store.linkSharedVehiclePhoto(model,q.vehicle,row.fetched_at);
     }catch{}
-  }
+  }});
   initialized.add(store);
 }
 function localVehiclePhoto(store,model,preferred=null) {
@@ -79,4 +92,4 @@ class CatalogPhotos {
     this.log('车系图片预缓存完成',{cached,failed});return {cached,failed};
   }
 }
-module.exports={localVehiclePhoto,initializeSharedPhotos,quoteModelId,BLACK_CAR,CatalogPhotos,allowedPhotoUrl};
+module.exports={boardPhoto,localVehiclePhoto,initializeSharedPhotos,quoteModelId,BLACK_CAR,CatalogPhotos,allowedPhotoUrl};

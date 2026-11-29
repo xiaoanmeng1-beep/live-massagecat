@@ -2,7 +2,7 @@
 const fs=require('node:fs'), path=require('node:path'), {randomUUID,randomInt}=require('node:crypto');
 const ResidentVoice=require('./resident-voice');
 const VoiceStore=require('./voice-store');
-const {reasonLabels}=require('./app/live-voice');
+const {reasonLabels,quoteSeconds}=require('./app/live-voice');
 const scenes=['welcome','intro','quote','missing'];
 const retiredSeed=id=>/^(?:stock-)?(?:welcome|intro|quote|missing)-\d+$/.test(id);
 const defaults=()=>({version:1,draft:null,scenes:Object.fromEntries(scenes.map(s=>[s,{
@@ -16,7 +16,7 @@ class VoiceLibrary{
   constructor(directory,{stageLegacy=false}={}){
     this.root=path.join(directory,'voice-library');this.engine=path.join(directory,'qwen3-tts');
     this.clips=path.join(this.root,'clips');fs.mkdirSync(this.clips,{recursive:true});
-    this.pool=new ResidentVoice(this);this.transient=new Set();
+    this.transient=new Set();
     this.file=path.join(this.root,'library.json');
     this.store=new VoiceStore(path.join(directory,'valuation.sqlite'));
     this.reference=this.store.source();
@@ -33,6 +33,11 @@ class VoiceLibrary{
     if(this.state.draft&&retiredSeed(this.state.draft.clip)){this.state.draft=null;migrated=true}
     if(!stored&&this.state.draft)this.draftBytes=this.legacyAudio(this.state.draft.clip);
     if(!stored||migrated)this.store.save(stageLegacy?{...this.state,pendingLegacySync:true}:this.state,id=>this.legacyAudio(id));
+    this.pool=new ResidentVoice(this,{maxChannels:this.store.channelLimit()});
+  }
+  setChannelLimit(count){
+    this.store.saveChannelLimit(count);
+    return this.pool.setMaxChannels(count);
   }
   legacyAudio(id){
     if(!validID(id))throw Error('无效录音：'+id);
@@ -118,7 +123,7 @@ class VoiceLibrary{
     return {engine,refDb:this.store.file,refId:this.reference.id,refText:clean(p.refText??this.reference.refText,400)||''};
   }
   async warm(p){
-    const opts=this.options(p,true),key=opts.engine;
+    const opts=this.options(p,true),key=ResidentVoice.profileKey(opts);
     if(this.warming?.key===key)return this.warming.promise;
     if(this.warming)this.pool.cancel(this.warming.id);
     const id=randomUUID(),promise=this.pool.run({...opts,id,warm:true},2).catch(e=>{if(!e.cancelled)throw e});
@@ -126,10 +131,14 @@ class VoiceLibrary{
   }
   async ephemeral(p){
     if(!validID(p?.id)||!clean(p.text,160)||this.transient.has(p.id))throw Error('播报任务无效或重复');
+    const now=Date.now(),deadline=p.scene==='quote'?Math.min(now+quoteSeconds(p.quoteTimeoutSeconds)*1000,Number.isFinite(p.deadline)?p.deadline:Infinity):Infinity;
+    if(deadline<=now)return null;
     const opts=this.options(p,true);this.transient.add(p.id);
-    try{return await this.pool.run({...opts,id:p.id,text:p.text,seed:randomInt(0x7fffffff),clean:true},p.scene==='quote'?0:3)}
+    const timer=Number.isFinite(deadline)?setTimeout(()=>this.cancelLive(p.id),Math.max(0,deadline-Date.now())):null;
+    timer?.unref();
+    try{const bytes=await this.pool.run({...opts,id:p.id,text:p.text,...(Number.isFinite(deadline)?{deadline,quoteId:Number.isSafeInteger(p.quoteId)?p.quoteId:undefined}:{}),seed:randomInt(0x7fffffff),clean:true},p.scene==='quote'?0:3);return Date.now()<deadline?bytes:null}
     catch(e){if(e.cancelled)return null;throw e}
-    finally{this.transient.delete(p.id)}
+    finally{clearTimeout(timer);this.transient.delete(p.id)}
   }
   cancelLive(id){if(this.transient.has(id))this.pool.cancel(id)}
   endLive(){for(const id of this.transient)this.pool.cancel(id)}
@@ -173,12 +182,27 @@ class VoiceLibrary{
     this.commit(next,scene?new Map([[clip,buf]]):undefined);if(!scene)this.draftBytes=buf;return this.snapshot();
   }
 }
-function registerVoiceIpc(ipc,library,window,dialog){
+function registerVoiceIpc(ipc,library,window,dialog,log=()=>{}){
+  library.pool.log=log;
   const handle=(key,fn)=>ipc.handle('voice:'+key,(event,arg)=>{
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
     return fn(arg);
   });
+  handle('channels',()=>library.pool.channelStatus());
+  handle('set-channels',count=>library.setChannelLimit(count));
+  library.pool.onChannels=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:channels-changed',status)};
   handle('get',()=>library.snapshot());handle('generate',p=>library.generate(p));handle('audio',id=>library.audio(id));
+  const quoteStages=new Set(['开始合成','音频就绪','开始播放','播完','合成失败','播放失败','取消']);
+  const stockStages={welcome:new Set(['定时已到，等待空闲','选中欢迎语','开始播放','没有欢迎语录音','播完','播放失败']),intro:new Set(['开始播放','播完','播放失败'])};
+  handle('stock-trace',p=>{
+    if(p&&Object.hasOwn(stockStages,p.scene)&&stockStages[p.scene].has(p.stage))
+      log((p.scene==='welcome'?'直播欢迎语：':'直播间介绍：')+p.stage);
+  });
+  handle('quote-trace',p=>{
+    if(!quoteStages.has(p?.stage)||!Number.isSafeInteger(p.quoteId)||!Number.isFinite(p.elapsedMs))return;
+    log('直播报价语音：'+p.stage,{id:p.quoteId,耗时毫秒:Math.max(0,Math.round(p.elapsedMs)),
+      ...(typeof p.reason==='string'?{原因:p.reason.slice(0,180)}:{})});
+  });
   library.onProgress=p=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:progress',p)};
   handle('warm',p=>library.warm(p));handle('make-live',p=>library.ephemeral(p));handle('drop-live',id=>library.cancelLive(id));handle('end-live',()=>library.endLive());
   handle('progress-get',()=>library.progress());handle('cancel',id=>library.cancel(id));

@@ -78,7 +78,7 @@
     info.append(title,context);
     const price=node('div','card-price');
     if(featured)price.append(node('span','price-label','收车参考价'));
-    const amount=job.low===job.high?job.low.toFixed(2):job.low.toFixed(2)+'～'+job.high.toFixed(2);
+    const amount=window.QuoteAmount.parts(job.low,job.high).join('～');
     const number=featured?node('span','quote-amount'):price;
     number.append(node('b','',amount),node('small','','万'));
     if(featured)price.append(number);
@@ -227,7 +227,6 @@
       revealFeatured();
     }
   }
-  renderCards([]);
   function drawQueue(){
     const visible=waiting.slice(0,queueSlots);
     const items=visible.map(job=>{const li=node('li','queue-item');li.append(person(job));return li;});
@@ -261,7 +260,7 @@
     }
     byId('resumeLiveQuotes').hidden=!s.blocked;
     const cards=s.history;
-    if(cards.length!==previousCards.length||!cards.every((j,i)=>sameCard(j,previousCards[i]))){
+    if(first||cards.length!==previousCards.length||!cards.every((j,i)=>sameCard(j,previousCards[i]))){
       renderCards(cards);
       previousCards=cards;
     }
@@ -297,12 +296,12 @@
       if(run!==revision)return;
       const p=r?.prices?.good;
       if(!r?.ok||!Number.isFinite(p?.low)||!Number.isFinite(p?.high)||p.low<=0||p.high<p.low){price.textContent=r?.message||'本次未取得有效报价';return;}
-      const amount=p.low===p.high?p.low.toFixed(2):p.low.toFixed(2)+'～'+p.high.toFixed(2);
+      const amount=window.QuoteAmount.parts(p.low,p.high).join('～');
       price.replaceChildren(node('strong','','收车参考价 '+amount+' 万'),vehiclePicture(r.vehicle?.imageData||r.vehicle?.imageUrl));
     }catch(e){if(run===revision)price.textContent='查价失败：'+e.message;}
     finally{fetching=false;quote.disabled=!ticket;}
   };
   byId('resumeLiveQuotes').onclick=()=>window.desktop.resumeQuotes();
   window.desktop.onQuoteBoard(draw);
-  window.desktop.getQuoteBoard().then(draw).catch(()=>{if(rev<0)console.warn('暂未取得报价队列状态');});
+  window.desktop.getQuoteBoard().then(draw).catch(()=>{if(rev<0){renderCards([]);console.warn('暂未取得报价队列状态')}});
 })();

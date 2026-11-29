@@ -3,6 +3,8 @@
   const pane = document.getElementById('boardViewport');
   const column = pane.closest('.valuation-column');
   const content = document.getElementById('boardContent');
+  const masthead = content.querySelector('.board-masthead');
+  const bannerBaseHeight = Number(document.getElementById('bannerHeight').defaultValue);
   const grip = document.getElementById('boardHeightDivider');
   const key = 'live-board-height';
   let preferred = null, drag = null;
@@ -37,7 +39,10 @@
     const width = pane.clientWidth;
     if (!width || !target) return;
     const cap = preferred === null ? 1 : 1.65;
-    const measure = () => content.getBoundingClientRect().height;
+    // Shrinking only the banner must not magnify the rest of the board. Reserve
+    // the default masthead in the fit calculation, not as empty space on screen.
+    const measure = () => content.getBoundingClientRect().height
+      + Math.max(0, bannerBaseHeight * zoom - masthead.getBoundingClientRect().height);
     const fits = h => h <= target && content.scrollWidth <= content.clientWidth + 1;
     const initial = measure();
     if (lastFit && lastFit.target === target && lastFit.width === width &&
@@ -62,6 +67,7 @@
   }
   // A different title can wrap onto another line. Resolve the new zoom before
   // the renderer measures the destination; a deferred fit would move its edges mid-flight.
+  content.addEventListener('banner-size-change',scheduleFit);
   content.addEventListener('board-before-handoff',()=>{cancelAnimationFrame(frame);fit();});
   function layout() {
     const {min, max} = limits();

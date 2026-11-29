@@ -146,7 +146,7 @@ module.exports=async function checkQuoteEdge(w){
       [4,'老周','大众 朗逸',5.1,5.6],[5,'阿文','奥迪 A4L',8.3,9.2],[6,'小许','奔驰 A 级',6.6,7.3]].map(([row,name,car,low,high],id)=>({
         id,photo:imgs[row-1]?.image_data,name,car,low,high,input:{registration:'2016-05',mileage:15-id}
       }));
-    await run("boardShell.style.gridTemplateColumns='420px 12px minmax(0,1fr)';valuationBanner.textContent='二手车直播估价　发车型、年份、公里数';draw({rev:++fixtureRev,pending:[{name:'小李'},{name:'大吴'}],history:"+JSON.stringify(history)+"})");
+    await run("boardShell.style.gridTemplateColumns='420px 12px minmax(0,1fr)';draw({rev:++fixtureRev,pending:[{name:'小李'},{name:'大吴'}],history:"+JSON.stringify(history)+"})");
     await wait(active);
     await new Promise(r=>setTimeout(r,350));
     const r=await run("(()=>{const {x,y,width,height}=boardViewport.getBoundingClientRect();return {x:Math.ceil(x),y:Math.ceil(y),width:Math.floor(width),height:Math.ceil(height)}})()");

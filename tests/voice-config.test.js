@@ -104,3 +104,14 @@ test('信息不足录音必须绑定分类；替换保留原分类，不动其�
   const [changed,unchanged]=lib.store.read().scenes.missing.rows;
   a.equal(changed.reason,'DATE');a.equal(changed.clip,draft);a.equal(changed.id,first.id);a.deepEqual(unchanged,other);
 });
+
+test('通道数默认一条，保存后重启恢复；非法值或写入失败不改变运行设置',t=>{
+  const dir=scratch();let lib=new VoiceLibrary(dir);t.after(()=>{lib.close();fs.rmSync(dir,{recursive:true,force:true})});
+  a.equal(lib.pool.channelStatus().max,1);lib.setChannelLimit(2);
+  lib.close();lib=new VoiceLibrary(dir);a.equal(lib.pool.channelStatus().max,2);
+  for(const invalid of [0,3,'2',1.5,null])a.throws(()=>lib.setChannelLimit(invalid),/1 或 2/);
+  a.equal(lib.store.channelLimit(),2);
+  const orig=lib.store.saveChannelLimit;lib.store.saveChannelLimit=()=>{throw Error('写入失败')};
+  a.throws(()=>lib.setChannelLimit(1),/写入失败/);a.equal(lib.pool.channelStatus().max,2);
+  lib.store.saveChannelLimit=orig;lib.setChannelLimit(1);lib.close();lib=new VoiceLibrary(dir);a.equal(lib.pool.channelStatus().max,1);
+});

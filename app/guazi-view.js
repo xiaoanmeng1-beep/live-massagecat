@@ -69,6 +69,6 @@
     const revision=Number(state?.revision)||0;if(revision<poolRevision)return;
     poolRevision=revision;poolKey=state.current||'';draw(accounts);
     const a=state.accounts.find(a=>a.current);
-    byId('quotePoolStatus').textContent=a?'当前报价：'+(a.provider==='guazi'?'瓜子':'车300')+' · '+a.label+'，本轮 '+Math.min(state.used,20)+'/20 次':'已登录账号每20次实际请求自动轮换';}
+    byId('quotePoolStatus').textContent=a?'当前报价：'+(a.provider==='guazi'?'瓜子':'车300')+' · '+a.label+'，本轮 '+Math.min(state.used,state.roundSize)+'/'+state.roundSize+' 次':'已登录账号每'+state.roundSize+'次实际请求自动轮换';}
   api.onQuotePool(pool);api.getQuotePool().then(pool).catch(()=>{byId('quotePoolStatus').textContent='账号轮换状态读取失败';});
 })();

@@ -34,15 +34,15 @@ function fixture(check, start = 0) {
   return { a, b, trace, quote, schedule, serialize };
 }
 
-test('15 次只预查；第 20 次完成后，即使预查仍在跑，下一笔也排在切换后', async () => {
+test('5 次只预查；第 10 次完成后，即使预查仍在跑，下一笔也排在切换后', async () => {
   let finish;
   const waiting = new Promise(resolve => { finish = resolve; });
   const f = fixture(b => waiting.then(() => b));
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 10; i++) {
     assert.equal(await f.quote(), 'a');
-    if (i === 15) {
+    if (i === 5) {
       assert.equal(await f.quote('cache'), 'a');
-      assert.equal(f.a.requests, 15);
+      assert.equal(f.a.requests, 5);
       assert.deepEqual(f.trace, ['probe']);
     }
   }
@@ -50,19 +50,19 @@ test('15 次只预查；第 20 次完成后，即使预查仍在跑，下一笔�
   finish();
   assert.equal(await next, 'b');
   assert.deepEqual(f.trace, ['probe', 'switch']);
-  assert.equal(f.a.requests, 20);
+  assert.equal(f.a.requests, 10);
   assert.equal(f.b.requests, 1);
 });
 
 test('无已验证备用号不切；达到阈值且触发限频或登录失效也不切', async () => {
   for (const kind of ['limited', 'expired']) {
-    const f = fixture(b => b, 19);
+    const f = fixture(b => b, 9);
     assert.equal(await f.quote(kind), 'a');
     await f.serialize(()=>{});
     assert.deepEqual(f.trace, []);
   }
   for (const check of [() => null, b => { b.cooldownUntil = 200; return b; }]) {
-    const f = fixture(check, 19);
+    const f = fixture(check, 9);
     assert.equal(await f.quote(), 'a');
     assert.equal(await f.quote(), 'a');
     await f.serialize(()=>{});

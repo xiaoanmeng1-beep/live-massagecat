@@ -50,7 +50,8 @@ class VoicePlayer{
   preview(item){this.stop();return this.start(item,{preview:true})}
   async start(item,tag){
     const t=++this.token;this.current={...tag,clip:item.clip};
-    const done=(err)=>{if(t!==this.token)return;this.stop(false);if(err)this.report('播放失败：'+err);this.drain()};
+    const done=(err)=>{if(t!==this.token)return;this.playbackFinished?.(tag,err);this.stop(false);if(err){this.report('播放失败：'+err);
+      if(tag.scene==='intro'||tag.scene==='welcome')this.trace?.({scene:tag.scene,stage:'播放失败'})}this.drain()};
     try{
       const bytes=await this.load(item.clip,item);if(t!==this.token)return;
       this.report((tag.preview?'试听：':'自动播报：')+item.text);

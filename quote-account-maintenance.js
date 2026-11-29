@@ -1,7 +1,7 @@
 'use strict';
 
-const PREFLIGHT_AT = 15;
-const ROTATE_AT = 20;
+const { ROUND: ROTATE_AT } = require('./quote-account-pool');
+const PREFLIGHT_AT = ROTATE_AT - 5;
 const blockedStates = new Set(['cooldown', 'signed-out', 'expired', 'login-required', 'deleting']);
 
 function createAccountMaintenance({ getAccount, getActiveId, findBackup, serialize, activate, log, now = Date.now }) {

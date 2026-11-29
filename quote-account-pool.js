@@ -1,5 +1,5 @@
 'use strict';
-const KEY='quote.pool.v1',ROUND=20;
+const KEY='quote.pool.v1',HOLDS='quote.cooldowns.v1',ROUND=10,HOUR=3600000;
 const key=a=>a.provider+':'+a.id;
 function interleave(accounts){
   const groups=['che300','guazi'].map(p=>accounts.filter(a=>a.provider===p)),out=[];
@@ -7,13 +7,26 @@ function interleave(accounts){
   return out;
 }
 class QuoteAccountPool {
-  constructor({store,list,activate,request,cache,count,change=()=>{},log=()=>{}}){
-    Object.assign(this,{store,list,activate,request,cache,count,change,log});
+  constructor({store,list,activate,request,cache,count,change=()=>{},log=()=>{},now=Date.now}){
+    Object.assign(this,{store,list,activate,request,cache,count,change,log,now});
+    this.holds=store.getSetting(HOLDS,{});
     this.state=store.getSetting(KEY,{current:'',used:0});
     this.revision=Number(this.state.revision)||0;
   }
-  ready(provider){return interleave(this.list().filter(a=>(!provider||a.provider===provider)&&a.status==='authenticated'&&!a.deleting&&!(a.cooldownUntil>Date.now())));}
-  snapshot(){return {...this.state,revision:this.revision,roundSize:ROUND,accounts:interleave(this.list()).map(a=>({provider:a.provider,id:a.id,label:a.label,status:a.status,current:key(a)===this.state.current}))};}
+  until(a){return Math.max(Number(a.cooldownUntil)||0,this.holds[key(a)]||0,this.holds[a.provider]||0);}
+  ready(provider){return interleave(this.list().filter(a=>(!provider||a.provider===provider)&&a.status==='authenticated'&&!a.deleting&&this.until(a)<=this.now()));}
+  snapshot(){return {...this.state,revision:this.revision,roundSize:ROUND,accounts:interleave(this.list()).map(a=>({provider:a.provider,id:a.id,label:a.label,status:this.until(a)>this.now()?'cooldown':a.status,current:key(a)===this.state.current}))};}
+  rememberLimit(a,r){
+    const id=r.limitScope==='account'?key(a):a.provider;
+    this.holds[id]=Math.max(this.holds[id]||0,Number(r.retryAt)>this.now()?Number(r.retryAt):this.now()+HOUR);
+    this.store.setSetting(HOLDS,this.holds);this.change(this.snapshot());
+  }
+  unavailable(provider){
+    const accounts=this.list().filter(a=>!a.deleting&&(!provider||a.provider===provider));
+    if(accounts.some(a=>this.until(a)>this.now()))return {ok:false,code:'RATE_LIMITED',message:'当前没有可用账号，等待冷却结束或登录恢复'};
+    if(accounts.some(a=>a.status==='verification-required'))return {ok:false,code:'CAPTCHA_REQUIRED',message:'请在右侧完成账号验证'};
+    return {ok:false,code:'AUTH_REQUIRED',message:'请先登录一个可用的报价账号'};
+  }
   save(){this.state.revision=++this.revision;this.store.setSetting(KEY,this.state);this.change(this.snapshot());}
   choose(a){if(!a)return;this.activate(a);if(this.state.current!==key(a)){this.state={current:key(a),used:0};this.save();}}
   select(provider,id){
@@ -41,11 +54,7 @@ class QuoteAccountPool {
         if(cached)return {...cached,cached:true,provider:cachedProvider};
       }
     }
-    if(!selected){
-      if(this.list().some(a=>(!provider||a.provider===provider)&&a.status==='verification-required'))
-        return {ok:false,code:'CAPTCHA_REQUIRED',message:'请在右侧完成瓜子滑块验证'};
-      return {ok:false,code:'AUTH_REQUIRED',message:'请先登录一个可用的报价账号'};
-    }
+    if(!selected)return this.unavailable(provider);
     this.choose(selected);
     if(this.state.used>=ROUND && this.advance(selected,provider))selected=this.ready(provider).find(a=>key(a)===this.state.current);
     const attempted=new Set();
@@ -58,12 +67,14 @@ class QuoteAccountPool {
         const n=Math.max(0,this.count(selected)-before);
         if(n){this.state.used+=n;this.save();}
       }
-      // A price/catalog miss does not trigger another platform. Explicit rate
-      // limits stop this run rather than bouncing requests between identities.
-      if(['RATE_LIMITED','CAPTCHA_REQUIRED'].includes(result?.code))return {...result,provider:selected.provider};
-      if(result?.code==='AUTH_REQUIRED'||result?.code==='NO_ACCOUNT'){
+      if(['RATE_LIMITED','AUTH_REQUIRED','NO_ACCOUNT','CAPTCHA_REQUIRED'].includes(result?.code)){
+        if(result.code==='RATE_LIMITED')this.rememberLimit(selected,result);
         selected=this.ready(provider).find(a=>!attempted.has(key(a)));
-        if(selected){this.choose(selected);continue;}
+        if(selected){
+          this.log('报价账号不可用，同一台车交给可用账号',{from:providerUsed,to:selected.provider,reason:result.code});
+          this.choose(selected);continue;
+        }
+        return {...this.unavailable(provider),provider:providerUsed};
       }else if(this.state.used>=ROUND)this.advance(selected,provider);
       return {...result,provider:result?.provider||providerUsed};
     }

@@ -115,13 +115,11 @@ body {
 .settings-group>summary {padding:10px 12px;font-size:14px}
 .settings-group>summary:hover {background:#ffffff24;border-radius:inherit}
 .settings-group[open]>:is(.settings-body,.banner-copy-editor,.douyin-bridge-panel,.comment-test-panel,.catalog-update-panel,.log-panel) {background:transparent}
-.banner-editor-surface,.account-item,.login-panel,.comment-test-panel textarea,.douyin-bridge-field input,
+.account-item,.login-panel,.comment-test-panel textarea,.douyin-bridge-field input,
 .form-panel,.vehicle-photo-card,.picker-dialog,.inline-picker,.log-output {
   background:var(--glass-field);border-color:var(--glass-edge);
 }
-.banner-editor-surface {box-shadow:inset 0 1px 1px #fff8}
-.banner-format-tools.ql-toolbar.ql-snow,.login-panel-header,.picker-header,.log-header {background:var(--glass-toolbar)}
-#bannerRichInput .ql-editor {min-height:142px;color:#132733}
+.login-panel-header,.picker-header,.log-header {background:var(--glass-toolbar)}
 #bannerCopyHint,.comment-test-help,.account-policy,.douyin-bridge-hint {color:#425b65}
 .account-item.current {border-color:#6794aa}
 .log-panel .log-header,.log-header button,.log-output {color:#294552;border-color:var(--line)}

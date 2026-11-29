@@ -2,6 +2,11 @@
   "preferredBrandForBareCodes": "奥迪",
   "seriesAliases": [
     {"brand": "长安", "series": "长安Lumin", "names": ["糯玉米"], "requiresVehicleContext": true, "source": "https://static.cninfo.com.cn/finalpage/2022-08-18/1214317399.PDF"},
+    {"brand": "起亚", "series": "奕跑", "names": ["KX1"], "source": "https://www.kia.cn/activity/2022/07/kx1/"},
+    {"brand": "丰田", "series": "RAV4荣放双擎E+", "names": ["荣放双擎E+"]},
+    {"brand": "丰田", "series": "RAV4荣放", "names": ["荣放"]},
+    {"brand": "特斯拉", "series": "Model Y", "names": ["毛豆Y"]},
+    {"brand": "特斯拉", "series": "Model Y L", "names": ["毛豆YL"]},
     {"brand": "特斯拉", "series": "Model 3", "names": ["毛豆3", "毛豆三"]},
     {"brand": "丰田", "series": "赛那SIENNA", "names": ["赛那", "塞纳", "赛纳"]}
   ],

@@ -2,19 +2,30 @@ const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, nativeImage }
 const fs = require('fs');
 const path = require('path');
 const appIconPath = path.join(__dirname, 'app', 'icon.png');
+// Keep the same Electron profile (including login sessions) across the display-name change.
+const profilePath = app.getPath('userData');
+const sessionPath = app.getPath('sessionData');
+app.setName('2CatPrice');
+app.setPath('userData', profilePath);
+app.setPath('sessionData', sessionPath);
 const { decodePriceImage, selfTest } = require('./price-decoder');
 const { DataStore } = require('./data-store');
 const { applyCatalogAdditions } = require('./catalog-additions');
 const { randomUUID } = require('node:crypto');
 const { resolveDataDirectory, initializePortableDatabase } = require('./portable-data');
-const { QuoteBoard, makeParser, attemptLiveMatch } = require('./live-board');
+const { QuoteBoard, boardVoiceLink, makeParser, attemptLiveMatch } = require('./live-board');
 const { registerFailureIpc } = require('./failure-ipc');
 const { reasonLabels: voiceReasonLabels } = require('./app/live-voice');
 const { VoiceLibrary, registerVoiceIpc } = require('./voice-library');
 let voiceLibrary;
+const boardSpeech=boardVoiceLink(()=>board,voiceCue);
 function voiceCue(scene,room,data={}) {
-  if (douyinBridgeSession?.active && mainWindow && !mainWindow.isDestroyed())
+  if (douyinBridgeSession?.active && mainWindow && !mainWindow.isDestroyed()){
     mainWindow.webContents.send('voice:cue',{scene,room,...data});
+    if(scene==='quote')emitLog('直播报价已送往播报调度',{id:data.id});
+    return true;
+  }
+  return false;
 }
 const { LatestRequest, RequestScope } = require('./latest-request');
 const { EmbeddedLogin } = require('./embedded-login');
@@ -26,8 +37,9 @@ const { GuaziAccounts, registerGuaziLoginIpc } = require('./guazi-electron');
 const { GuaziService, sourceVehicle } = require('./guazi-service');
 const { QuoteLearning } = require('./quote-learning');
 const { QuoteAccountPool } = require('./quote-account-pool');
+const { quoteAvailability } = require('./quote-availability');
 const { QuoteReplay } = require('./quote-replay');
-const { CatalogPhotos, localVehiclePhoto } = require('./vehicle-photos');
+const { CatalogPhotos, localVehiclePhoto, initializeSharedPhotos } = require('./vehicle-photos');
 
 // Windows may freeze fully hidden Chromium windows even when page throttling is disabled.
 // Catalog and quote extraction depend on those windows continuing to render and execute JS.
@@ -80,6 +92,14 @@ let dataStore;
 let board, parseComment, lastTestMatch;
 let guaziAccounts, guaziService, quoteLearning;
 let quotePool, quoteReplay;
+const quoteRecovery=quoteAvailability({getBoard:()=>board,getPool:()=>quotePool,getAccounts:()=>accounts,
+  expire:a=>{
+    a.cooldownUntil=0;
+    dataStore.db.prepare('UPDATE service_accounts SET cooldown_until = 0 WHERE id = ?').run(a.id);
+    if(a.status==='cooldown')a.status='unchecked';
+    if(!a.deleting&&!a.loginInProgress)void probeAccount(a,12000,true)
+      .catch(e=>emitLog('冷却结束后检查登录失败',{account:a.label,message:e.message}));
+  }});
 let catalogPhotos;
 let douyinBridge;
 let douyinBridgeProcess;
@@ -156,17 +176,26 @@ async function startDouyinBridge(room) {
 }
 
 function initializeQuoteBoard() {
+  const started=Date.now();
   parseComment = makeParser(dataStore.db);
-  let lastSpokenId;
+  parseComment.warm();
+  const parsed=Date.now();
+  initializeSharedPhotos(dataStore);
+  emitLog('直播报价预备完成',{车型目录毫秒:parsed-started,历史车图毫秒:Date.now()-parsed});
+  const history=require('./live-board-history');
+  let restored=[];try{restored=history.load(dataStore,runtimeLogFile)}catch(e){emitLog('读取上次直播报价失败',{message:e.message})}
   board = new QuoteBoard({
+    restored,
+    readCachedPhoto:url=>dataStore.getVehiclePhoto(url),
     holdMs: readQuoteInterval(dataStore) * 1000,
     change: snapshot => {
+      if(snapshot.blocked)quoteRecovery.changed();
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:board', snapshot);
-      const finished = snapshot.history[0];
-      if (finished && finished.id !== lastSpokenId) {
-        lastSpokenId = finished.id;
-        voiceCue('quote',finished.room,{id:finished.id,series:finished.seriesName,low:finished.low,high:finished.high});
-      }
+    },
+    prepareVoice:boardSpeech.prepare,
+    completed:(finished,cards,held)=>{
+      boardSpeech.feature(finished,held);
+      try{history.save(dataStore,cards)}catch(e){emitLog('保存直播报价卡片失败',{id:finished.id,message:e.message})}
     },
     log: (id, message) => emitLog('直播报价跳过', {id,message}),
     quote: requestLiveQuote
@@ -245,7 +274,6 @@ function initializeDouyinBridge() {
     onStatus: status => publishLiveStatus(getLiveStatus())
   });
   douyinBridge = new DouyinBridgeClient({
-    onEvent: event => { if(event.type==='join') voiceCue('welcome',event.room);else if(event.type==='comment')voiceCue('comment',event.room); },
     onComment: comment => { if (douyinBridgeSession?.active) handleDouyinComment(comment); },
     onStatus: status => {
       publishLiveStatus(getLiveStatus());
@@ -323,7 +351,7 @@ function createMainWindow() {
     resizable: true,
     maximizable: true,
     fullscreenable: true,
-    title: '二手车估价',
+    title: app.getName(),
     icon: appIconPath,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 15, y: 15 },
@@ -336,8 +364,10 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.webContents.on('render-process-gone',()=>voiceLibrary?.endLive());
-  mainWindow.webContents.once('destroyed',()=>voiceLibrary?.endLive());
+  const resetBoardVoice=()=>{boardSpeech.reset();voiceLibrary?.endLive()};
+  mainWindow.webContents.on('did-start-navigation',(_e,_url,inPlace,main)=>{if(main&&!inPlace)resetBoardVoice()});
+  mainWindow.webContents.on('render-process-gone',resetBoardVoice);
+  mainWindow.webContents.once('destroyed',resetBoardVoice);
   mainWindow.loadFile(path.join(__dirname, 'app', 'index.html'));
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.webContents.once('did-finish-load', () => {
@@ -1847,7 +1877,7 @@ function initializeGuazi() {
   guaziAccounts = new GuaziAccounts({store:dataStore,BrowserWindow,session,dialog,EmbeddedLogin,managed:true,parent:()=>mainWindow,
     log:emitLog,change:snapshot=>{
       if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('guazi:accounts',snapshot);
-      if(snapshot.some(a=>a.active&&a.status==='authenticated') && ['AUTH_REQUIRED','NO_ACCOUNT','CAPTCHA_REQUIRED'].includes(board?.blocked)) board.resume();
+      quoteRecovery.changed();
       if(snapshot.some(a=>a.status==='authenticated')&&quoteReplay?.report?.state==='blocked'&&quoteReplay.report.blocked==='CAPTCHA_REQUIRED')
         setImmediate(()=>{if(!quoteReplay.running)void quoteReplay.start();});
     }});
@@ -1866,7 +1896,7 @@ function initializeGuazi() {
         const [provinceId,cityId,modelId,registration,mileage]=row.cache_key.split(':');
         const input={provinceId,cityId,modelId,registration,mileage:Number(mileage)};
         const q=JSON.parse(row.payload);
-        observeQuote(sourceVehicle(dataStore,input),input,{...q,ok:true,cached:false},'che300:'+row.cache_key+':'+q.fetchedAt);
+        observeQuote(sourceVehicle(dataStore,input),input,{...q,ok:true,cached:false,learningBackfill:true},'che300:'+row.cache_key+':'+q.fetchedAt);
       }catch{}
     }
   });
@@ -1879,14 +1909,27 @@ function initializeQuotePool(){
     count:a=>a.provider==='che300'?Number(accounts.find(x=>x.id===a.id)?.totalRequests||0):Number(guaziAccounts.get(a.id).requests||0),
     cache:(provider,input)=>provider==='guazi'?guaziService.getCached(input):cachedQuoteForInput(input,false),
     request:async(a,input,scope)=>{
-      if(a.provider==='guazi')return guaziService.quote(input,scope);
+      if(a.provider==='guazi'){
+        const result=await guaziService.quote(input,scope);
+        const status=result.code==='CAPTCHA_REQUIRED'?'verification-required':
+          ['AUTH_REQUIRED','NO_ACCOUNT'].includes(result.code)?'signed-out':null;
+        if(status && guaziAccounts.get(a.id).status!==status){
+          guaziAccounts.get(a.id).status=status;guaziAccounts.publish();
+        }
+        return result;
+      }
       const result=await estimateVehicle(input,scope,{deferPhoto:true});
       if(result.code==='AUTH_REQUIRED')reportAuthState('expired');
-      if(result.code==='RATE_LIMITED')markAccountRateLimited(a.id);
+      // The Che300 page explicitly says "当前账号估值频繁" and "1小时".
+      if(result.code==='RATE_LIMITED'){
+        markAccountRateLimited(a.id);
+        return {...result,provider:'che300',limitScope:'account',retryAt:accounts.find(x=>x.id===a.id).cooldownUntil};
+      }
       return {...result,provider:'che300'};
     },
-    log:emitLog,change:state=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('quote:pool',state);}
+    log:emitLog,change:state=>{quoteRecovery.changed();if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('quote:pool',state);}
   });
+  quoteRecovery.changed();
   const reportArg=process.argv.find(a=>a.startsWith('--replay-report='));
   const replayLimit=process.argv.find(a=>a.startsWith('--replay-limit='));
   const replayIds=process.argv.find(a=>a.startsWith('--replay-ids='));
@@ -1933,13 +1976,6 @@ function initializeAccounts() {
 }
 
 function accountSnapshot() {
-  for (const account of accounts) {
-    if (account.cooldownUntil && account.cooldownUntil <= Date.now()) {
-      account.cooldownUntil = 0;
-      if (account.status === 'cooldown') account.status = 'unchecked';
-      dataStore.db.prepare('UPDATE service_accounts SET cooldown_until = 0 WHERE id = ?').run(account.id);
-    }
-  }
   return accounts.map(account => ({
     id: account.id, label: account.label, active: account.id === currentAccountId,
     phoneMask: account.phoneMask || '',
@@ -1950,7 +1986,7 @@ function accountSnapshot() {
 }
 
 function publishAccounts() {
-  if(board?.blocked==='AUTH_REQUIRED' && accounts.some(a=>a.id===currentAccountId && a.status==='authenticated')) setImmediate(()=>board?.resume());
+  quoteRecovery.changed();
 
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('che300:accounts', accountSnapshot());
 }
@@ -2202,7 +2238,7 @@ app.whenReady().then(async () => {
   initializeDataStore();
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
-    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog);
+    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog,emitLog);
   } catch (error) {
     // Preserve damaged or read-only operator data without taking the quote board down.
     emitLog('语音库未打开，估价功能不受影响',{message:error.message});
@@ -2221,6 +2257,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('live:test-match', (_event,text) => testCommentMatch(text));
   ipcMain.handle('live:test-quote', (_event,ticket) => testCommentQuote(ticket));
   ipcMain.handle('live:board', () => board.snapshot());
+  ipcMain.on('live:board-voice',(e,p)=>{
+    if(e.sender!==mainWindow?.webContents||e.senderFrame!==e.sender.mainFrame)return;
+    boardSpeech.receive(p);
+  });
   // Supply readable pixels for a CDN thumbnail without changing renderer CORS policy.
   // Accept only the current job ID, never a URL from the renderer.
   ipcMain.handle('live:featured-photo', async (event,id) => {
@@ -2334,6 +2374,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  quoteRecovery.close();
   voiceLibrary?.close();
   guaziAccounts?.close();
   douyinBridgeSession?.disconnect();

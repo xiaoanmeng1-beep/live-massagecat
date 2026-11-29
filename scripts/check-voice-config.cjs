@@ -3,6 +3,7 @@
 const {app,BrowserWindow,ipcMain}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),os=require('node:os'),assert=require('node:assert/strict');
 const wav=require('../tests/voice-fixture.cjs');
+const {QuoteBoard,boardVoiceLink}=require('../live-board');
 const {VoiceLibrary,registerVoiceIpc}=require('../voice-library');
 const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'voice-config-'));
 app.setPath('userData',tmp);
@@ -14,15 +15,22 @@ app.whenReady().then(async()=>{
   if(!manual){lib.installed=()=>true;lib.warm=async()=>{};lib.ephemeral=async()=>fs.readFileSync(fixture)}
   lib.import(wav(tmp,'多车提醒'),'missing','MULTIPLE_CARS');
   lib.import(wav(tmp,'年份提醒'),'missing','DATE');
+  if(!manual)lib.import(wav(tmp,'暖场介绍',6),'intro');
   const w=new BrowserWindow({show:false,width:1100,height:900,webPreferences:{preload:path.join(root,'preload.js'),backgroundThrottling:false}});
   w.webContents.setAudioMuted(true);
-  const exported=path.join(tmp,'试听稿.wav');let cancelExport=true;
+  const exported=path.join(tmp,'试听稿.wav');let cancelExport=true;const traces=[];
   registerVoiceIpc(ipcMain,lib,()=>w,{
     showOpenDialog:(_w,opts)=>({canceled:false,filePaths:[opts.title.includes('参考')?source:fixture]}),
     showSaveDialog:()=>({canceled:cancelExport,filePath:exported})
-  });
+  },(message,detail)=>traces.push({message,detail}));
+  const send=(scene,room,data)=>{w.webContents.send('voice:cue',{scene,room,...data});return true};
+  const link=boardVoiceLink(()=>board,send);
+  const board=new QuoteBoard({holdMs:750,prepareVoice:link.prepare,
+    change:s=>w.webContents.send('live:board',s),completed:(card,_cards,held)=>link.feature(card,held),
+    quote:async()=>({ok:true,prices:{good:{low:5.6079,high:7.2903}}})});
+  ipcMain.on('live:board-voice',(e,p)=>{if(e.sender===w.webContents&&e.senderFrame===e.sender.mainFrame)link.receive(p)});
   for(const [,key] of fs.readFileSync(path.join(root,'preload.js'),'utf8').matchAll(/ipcRenderer\.invoke\('([^']+)'/g)){
-    if(!key.startsWith('voice:'))ipcMain.handle(key,()=>key==='live:board'?{rev:0,history:[],pending:[]}:[]);
+    if(!key.startsWith('voice:'))ipcMain.handle(key,()=>key==='live:board'?board.snapshot():[]);
   }
   const wc=w.webContents,run=s=>wc.executeJavaScript(s,true);
   await w.loadFile(path.join(root,'app/index.html'));
@@ -31,7 +39,11 @@ app.whenReady().then(async()=>{
     throw Error('timeout: '+expr+' / '+await run('voiceNote.textContent'));
   }
   const rows=k=>"document.querySelector('[data-bank="+k+"] ol')";
-  await wait('!voiceAuto.disabled');
+  await wait('!voiceAuto.disabled && !voiceChannels.disabled');
+  assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceChannels) && voiceChannels.value==='1'"));
+  await run("voiceChannels.value='2';voiceChannels.dispatchEvent(new Event('change'));true");
+  await wait("!voiceChannels.disabled && voiceChannels.value==='2' && !voiceChannelHint.hidden");
+  assert.equal(lib.pool.channelStatus().max,2);
   assert.equal(await run('voiceBanks.children.length'),4);
   assert.ok(await run("voiceAuto.matches('input[type=checkbox][role=switch]') && !document.querySelector('#voiceStop,#voicePolicy')"));
   await run("voicePanel.open=voiceStudio.open=true;window.confirm=()=>true;window.__progress=[];desktop.onVoiceProgress(p=>__progress.push(p));true");
@@ -84,10 +96,19 @@ app.whenReady().then(async()=>{
   await wait("voiceNote.textContent.includes('已替换')");assert.equal(lib.state.scenes.missing.rows.at(-1).clip,originalDraft);
   await run("b.querySelector('li:last-child .voice-actions button:last-child').click();true");await wait("b.querySelectorAll('li audio').length===1");
   assert.equal(lib.state.scenes.missing.rows.filter(r=>r.reason==='DATE').length,1);
+  assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceQuoteTimeout) && voiceQuoteTimeout.value==='15'"));
+  await run("voiceQuoteTimeout.value='0';voiceQuoteTimeout.dispatchEvent(new Event('change'));true");
+  assert.ok(await run("voiceQuoteTimeout.value==='15' && !voiceTimeoutHint.hidden"));
+  await run("voiceQuoteTimeout.value='22';voiceQuoteTimeout.dispatchEvent(new Event('change'));true");
   const ed="document.querySelector('[data-bank=quote] textarea')";
   await run(ed+".value='{车系}，{价格}。';"+ed+".dispatchEvent(new Event('change'));true");
   await wc.reload();await wait("!voiceAuto.disabled && document.querySelector('[data-bank=missing] ol audio')!==null");
   assert.equal(await run(ed+".value"),'{车系}，{价格}。');
+  assert.equal(await run('voiceQuoteTimeout.value'),'22');
+  await wait("!voiceChannels.disabled && voiceChannels.value==='2'");
+  await run("voiceChannels.value='1';voiceChannels.dispatchEvent(new Event('change'));true");
+  await wait("!voiceChannels.disabled && voiceChannels.value==='1' && voiceChannelHint.hidden");
+  assert.deepEqual(lib.pool.channelStatus(),{max:1,count:1,reason:''});
   // Leave the visible category on MULTIPLE_CARS; a DATE cue must still play the DATE recording.
   await run("voiceAuto.click();true");assert.ok(await run('voiceAuto.checked'));
   wc.send('live:status',{state:'connected',room:'test',process:{capture:{room:'test',phase:'listening'}}});
@@ -96,8 +117,30 @@ app.whenReady().then(async()=>{
   await wait("voicePlaying.textContent.includes('春天里的小老板')",30000);
   await wait("voicePlaying.textContent.includes('年份提醒')",12000);
   cue('admitted',{viewer:'one'});await wait("voicePlaying.textContent===''");
-  cue('quote',{id:123,series:'朗逸',low:1.77,high:2.3});
-  await wait("voicePlaying.textContent.includes('朗逸')&&voicePlaying.textContent.includes('一万七千七百到两万三千')",120000);
+  let releaseSlow;const gate=new Promise(r=>{releaseSlow=r});
+  if(!manual)lib.ephemeral=async p=>{assert.equal(p.quoteTimeoutSeconds,22);if(p.text.includes('朗逸'))await gate;return fs.readFileSync(fixture)};
+  const add=(id,seriesName)=>board.add({id,room:'test',seriesName,car:seriesName+' 自动挡',name:'车主'+id,input:{registration:'2017-01',mileage:10}});
+  const hero=name=>"boardCurrent.querySelector('.car-name').textContent.includes("+JSON.stringify(name)+")";
+  add(123,'朗逸');
+  if(!manual){
+    add(124,'速腾');
+    await wait("voicePlaying.textContent.includes('暖场介绍')");
+    for(let n=0;n<80&&!traces.some(x=>x.message==='直播间介绍：开始播放');n++)await new Promise(r=>setTimeout(r,40));
+    assert.ok(traces.some(x=>x.message==='直播间介绍：开始播放'));
+    assert.ok(await run(hero('朗逸')));assert.deepEqual(board.staged.map(c=>c.id),[124]);
+    assert.ok(traces.some(x=>x.detail?.id===124&&x.message==='直播报价语音：音频就绪'));
+    releaseSlow();
+    await wait("voicePlaying.textContent.includes('朗逸')&&voicePlaying.textContent.includes('五点六一到七点二九万')");
+    assert.ok(await run(hero('朗逸')));
+    assert.ok(traces.some(x=>x.message==='直播间介绍：播完'));
+    await wait(hero('速腾')+" && voicePlaying.textContent.includes('速腾')");
+    assert.ok(await run("boardHistory.firstElementChild.querySelector('.car-name').textContent.includes('朗逸')"));
+    for(let n=0;n<100&&!traces.some(x=>x.detail?.id===124&&x.message==='直播报价语音：播完');n++)await new Promise(r=>setTimeout(r,80));
+    for(const id of [123,124])assert.deepEqual(traces.filter(x=>x.detail?.id===id).map(x=>x.message),['开始合成','音频就绪','开始播放','播完'].map(s=>'直播报价语音：'+s));
+  }else{
+    for(let n=0;n<600&&!traces.some(x=>x.detail?.id===123&&/播完|取消|合成失败/.test(x.message));n++)await new Promise(r=>setTimeout(r,50));
+    assert.ok(traces.some(x=>x.detail?.id===123&&/播完|取消|合成失败/.test(x.message)));
+  }
   await run("voiceAuto.click();true");await wait("!voiceAuto.checked && voicePlaying.textContent===''");
   assert.deepEqual(fs.readdirSync(lib.clips),[]);
   assert.deepEqual(new Set(lib.store.db.prepare('SELECT clip FROM voice_scene_audio').all().map(r=>r.clip)),

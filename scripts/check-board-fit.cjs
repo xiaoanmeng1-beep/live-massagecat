@@ -10,7 +10,7 @@ app.setPath('userData',path.join(tmp,'profile'));
 const dir = path.resolve(__dirname,'../app');
 const html = fs.readFileSync(path.join(dir,'index.html'),'utf8')
   .replace('<head>','<head><base href="'+pathToFileURL(dir+'/').href+'">')
-  .replace(/<script src="\.\/(?!board-view|board-height|board-banner|host-guide)[^"]+"><\/script>/g,'')
+  .replace(/<script src="\.\/(?!quote-amount|board-view|board-height|board-banner|host-guide)[^"]+"><\/script>/g,'')
   .replace('<script src="./board-view.js">','<script>window.desktop={onQuoteBoard(fn){window.draw=fn},getQuoteBoard(){return Promise.resolve({rev:0,pending:[],history:[]})}}</script><script src="./board-view.js">');
 fs.writeFileSync(path.join(tmp,'screen.html'),html);
 app.whenReady().then(async()=>{
@@ -36,7 +36,6 @@ app.whenReady().then(async()=>{
       height:rect(boardContent).height,side:[side.left,side.width,side.top],x:grip.left+grip.width/2,y:grip.top+grip.height/2};
   })()`);
   await load();
-  await run("Quill.find(valuationBanner).setContents([{insert:'直播估价｜收车参考价'},{insert:'\\n',attributes:{header:2}},{insert:'想知道爱车值多少？评论发：车型配置、上牌年份、公里数、所在城市。例：朗逸 230TSI，2017年，12万公里，杭州。\\n'}],'silent');true");
   const slots=()=>run(`[...document.querySelectorAll('#boardCurrent > *,#boardHistory > *')].map(c=>({
     sample:c.matches('.sample-quote'),featured:c.matches('.featured-quote'),height:c.getBoundingClientRect().height,
     surface:getComputedStyle(c).backgroundImage+'|'+getComputedStyle(c).backgroundColor+'|'+getComputedStyle(c).borderRadius,
@@ -47,12 +46,12 @@ app.whenReady().then(async()=>{
   }))`);
   await tick();
   assert.ok(await run(`(()=>{
-    const rect=el=>el.getBoundingClientRect(), banner=rect(valuationBanner), text=rect(valuationBanner.querySelector('.ql-editor'));
+    const rect=el=>el.getBoundingClientRect(), banner=rect(valuationBanner);
     const host=rect(document.querySelector('.board-host')),q=rect(document.querySelector('.queue-box'));
     const hero=rect(boardCurrent),history=rect(boardHistory.parentElement);
     const z=parseFloat(getComputedStyle(boardContent).zoom)||1, gap=parseFloat(getComputedStyle(liveBoard).rowGap)*z;
     return banner.height/z>=99 && host.right<banner.left && Math.abs(host.top-banner.top)<1
-      && text.top>=banner.top && text.bottom<=banner.bottom && Math.abs((text.top-banner.top)-(banner.bottom-text.bottom))<2
+      && Math.abs(q.top-Math.max(host.bottom,banner.bottom)-gap)<2
       && Math.abs(hero.top-q.bottom-gap)<1 && Math.abs(history.top-hero.bottom-gap)<1;
   })()`),'prominent copy card alongside the host, only the normal grid gap on either side of the hero');
   const initial=await slots();

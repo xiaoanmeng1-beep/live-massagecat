@@ -108,6 +108,7 @@ class DataStore {
         received_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_series_parent ON series(category, brand_id);
+      CREATE INDEX IF NOT EXISTS idx_models_by_id ON models(id, category, brand_id, series_id);
       CREATE INDEX IF NOT EXISTS idx_models_parent ON models(category, brand_id, series_id);
       CREATE INDEX IF NOT EXISTS idx_cities_parent ON cities(province_id, sort_order);
       CREATE INDEX IF NOT EXISTS idx_live_comments_received_at ON live_comments(received_at);
@@ -425,7 +426,7 @@ class DataStore {
     if (photo.imageData) this.saveVehiclePhoto(photo);
     this.db.prepare(`INSERT INTO shared_vehicle_photo_links VALUES (?,?,?,?,?,?)
       ON CONFLICT(category,brand_id,series_id,model_id,image_url)
-      DO UPDATE SET updated_at=MAX(updated_at,excluded.updated_at)`)
+      DO UPDATE SET updated_at=excluded.updated_at WHERE excluded.updated_at>shared_vehicle_photo_links.updated_at`)
       .run(model.category,String(model.brandId),String(model.seriesId),String(model.id||''),photo.imageUrl,at);
   }
 

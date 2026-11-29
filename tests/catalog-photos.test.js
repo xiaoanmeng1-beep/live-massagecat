@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {DataStore}=require('../data-store');const {CatalogPhotos,allowedPhotoUrl,localVehiclePhoto,quoteModelId}=require('../vehicle-photos');
+const {DataStore}=require('../data-store');const {CatalogPhotos,allowedPhotoUrl,localVehiclePhoto,initializeSharedPhotos,quoteModelId}=require('../vehicle-photos');
 const url='https://image-pub.guazistatic.com/car.png';
 test('同一车图跨平台、多次报价只存一份图片，不改变返回对象，不重复塞入报价JSON',()=>{
   const store=new DataStore(':memory:');try{
@@ -32,6 +32,9 @@ test('旧报价回填只读严格的车型槽位，平台ID相同不代表同车
     const image={imageUrl:url,imageData:'data:image/png;base64,Zml4dHVyZQ=='};store.saveVehiclePhoto(image);
     store.saveQuote('20:20:100:2020-1:6',{fetchedAt:1,vehicle:image});
     store.saveQuote('20:20:100:2020-1:7',{fetchedAt:2,vehicle:{imageUrl:'car-silhouette.svg'}});
+    assert.match(store.db.prepare('EXPLAIN QUERY PLAN SELECT category,brand_id,series_id,id FROM models WHERE id=?').get('100').detail,/SEARCH .*idx_models_by_id/);
+    initializeSharedPhotos(store);const changes=()=>store.db.prepare('SELECT total_changes() n').get().n,before=changes();
+    initializeSharedPhotos(store);assert.equal(changes(),before);
     assert.deepEqual(localVehiclePhoto(store,{category:'passenger',brandId:'1',seriesId:'10',id:'100'}),image);
     assert.equal(quoteModelId('20:20:100:2020-1:6'),'100');
     assert.equal(quoteModelId('guazi:dealer:20:100:777:2020-01:6'),'777');

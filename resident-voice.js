@@ -1,15 +1,19 @@
 'use strict';
 const {spawn}=require('node:child_process'),path=require('node:path'),readline=require('node:readline');
+const {VoiceCapacity}=require('./voice-capacity');
+const {randomUUID}=require('node:crypto');
+const expired=job=>Number.isFinite(job.req.deadline)&&Date.now()>=job.req.deadline;
 const interrupted=()=>Object.assign(Error('已取消'),{cancelled:true});
+const profileKey=req=>req.engine==='base'?JSON.stringify(['base',req.refDb,req.refId,req.refText||'']):req.engine;
 class Lane{
-  constructor(lib,notify){this.lib=lib;this.notify=notify;this.child=null;this.job=null;this.loaded=null}
+  constructor(lib,notify,spawnChild=spawn){this.spawnChild=spawnChild;this.lib=lib;this.notify=notify;this.child=null;this.job=null;this.loaded=null}
   start(){
     if(this.child)return;
     const script=path.join(__dirname,'app','tts','resident.py').replace(/\.asar([/\\])/i,'.asar.unpacked$1');
-    const c=spawn(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    const c=this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.child=c;let errors='';
     c.stderr.on('data',d=>{errors=(errors+d).slice(-1200)});c.stdin.on('error',()=>{});
-    const lost=()=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.finish(Error(errors.trim().split('\n').pop()||'本地语音进程已退出'))};
+    const lost=()=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.profile=null;this.finish(Error(errors.trim().split('\n').pop()||'本地语音进程已退出'))};
     c.on('error',lost);c.on('exit',lost);
     readline.createInterface({input:c.stdout}).on('line',line=>{
       if(this.child!==c)return;let m;try{m=JSON.parse(line)}catch{return}
@@ -17,68 +21,171 @@ class Lane{
       if(m.stage){if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
       else if(m.error)this.finish(Error(m.error));
-      else{this.loaded=job.req.engine;this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
+      else{this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
     });
   }
   begin(job){
     this.job=job;
     try{this.start();if(this.loaded!==job.req.engine)this.loaded=null;
+      if(this.profile!==profileKey(job.req))this.profile=null;
       this.timer=setTimeout(()=>this.child?.kill('SIGKILL'),360000);this.timer.unref();
       this.child.stdin.write(JSON.stringify(job.req)+'\n');
     }catch(e){this.finish(e)}
   }
-  finish(err,bytes){const job=this.job;if(!job)return;this.job=null;clearTimeout(this.timer);this.notify(job,err,bytes)}
-  abort(){if(this.job)this.child?.stdin.write(JSON.stringify({cancel:this.job.req.id})+'\n')}
-  close(){clearTimeout(this.timer);this.job=null;const c=this.child;this.child=null;this.loaded=null;c?.stdin.end();c?.kill('SIGTERM')}
+  finish(err,bytes){const job=this.job;if(!job)return;this.job=null;clearTimeout(this.timer);clearTimeout(this.abortTimer);this.notify(job,err,bytes)}
+  abort(){
+    const job=this.job,c=this.child;if(!job||!c)return;
+    c.stdin.write(JSON.stringify({cancel:job.req.id})+'\n');
+    // A wedged decoder may never reach its cooperative cancellation check.
+    clearTimeout(this.abortTimer);this.abortTimer=setTimeout(()=>{if(this.child===c&&this.job===job)c.kill('SIGKILL')},4000);this.abortTimer.unref();
+  }
+  close(){clearTimeout(this.timer);clearTimeout(this.abortTimer);this.job=null;const c=this.child;this.child=null;this.loaded=null;this.profile=null;c?.stdin.end();c?.kill('SIGTERM')}
 }
 class ResidentVoice{
-  constructor(lib,{makeLane=notify=>new Lane(lib,notify),idleMs=30000}={}){
+  constructor(lib,{makeLane=notify=>new Lane(lib,notify),idleMs=30000,capacity=new VoiceCapacity(),maxChannels=1,cooldownMs=120000,log=()=>{}}={}){
+    this.lib=lib;
     this.makeLane=()=>makeLane((j,e,b)=>this.done(j,e,b));this.lanes=[this.makeLane()];this.queue=[];this.idleMs=idleMs;this.closed=false;
+    Object.assign(this,{capacity,cooldownMs,log,blockedUntil:0,misses:0,needsSuccess:false,attemptedProfile:null});
+    this.maxChannels=1;
+    if(maxChannels===2)this.setMaxChannels(2);
+  }
+  channelStatus(){
+    const max=this.maxChannels,count=this.lanes.length;
+    let reason='';
+    if(max===2&&count===1){
+      const cap=this.capacity.read();
+      if(Date.now()<this.blockedUntil||this.needsSuccess)reason=this.faultReason+'，等待恢复';
+      else if(!cap.open)reason=cap.reason;
+      else reason='按需启用第二条';
+    }
+    return {max,count,reason};
+  }
+  publishChannels(){
+    if(!this.onChannels)return;
+    const status=this.channelStatus(),key=JSON.stringify(status);
+    if(key!==this.lastStatus){this.lastStatus=key;this.onChannels(status)}
+  }
+  setMaxChannels(n){
+    if(n!==1&&n!==2)throw Error('合成通道数只能选 1 或 2');
+    if(this.closed)throw Error('语音引擎已关闭');
+    if(n!==this.maxChannels){
+      this.maxChannels=n;
+      if(n===1){this.capacity.close();this.retire('手动切换为单通道')}
+      else{this.attemptedProfile=null;this.capacity.start(()=>this.pump())}
+      this.pump();
+    }
+    return this.channelStatus();
+  }
+  canOpen(){return this.maxChannels===2&&!this.needsSuccess&&Date.now()>=this.blockedUntil&&this.capacity.read().open}
+  openHelper(){
+    const helper=this.makeLane();this.lanes.push(helper);this.misses=0;
+    this.log('语音辅助通道已启动');return helper;
+  }
+  retire(reason,fault=false){
+    if(this.lanes.length!==2)return;
+    clearTimeout(this.idleTimer);this.idleTimer=null;
+    const helper=this.lanes.pop(),j=helper.job;helper.close();this.misses=0;
+    if(fault){this.faultReason=reason;this.blockedUntil=Date.now()+this.cooldownMs;this.needsSuccess=true}
+    if(j&&!j.internal){
+      if(j.cancelled||expired(j))j.reject(interrupted());
+      else{j.ran+=Date.now()-j.started;j.started=null;j.yielded=false;this.queue.unshift(j)}
+    }
+    this.log('语音辅助通道已回收',{原因:reason});
+  }
+  record(job,stage){
+    if(!Number.isFinite(job.req.deadline))return;
+    const now=Date.now(),running=job.ran+(job.started!=null?now-job.started:0);
+    this.log('报价合成引擎：'+stage,{报价ID:job.req.quoteId,通道:job.primary==null?'未执行':job.primary?'主':'辅助',
+      等待毫秒:Math.max(0,now-job.queued-running),执行毫秒:running});
+  }
+  deadlineMiss(job){
+    if(job.counted||!expired(job))return;
+    job.counted=true;this.record(job,'超时');
+    if(this.lanes.length===2&&++this.misses>=2)this.retire('连续两笔报价超过合成时限',true);
   }
   get child(){return this.lanes[0]?.child}
   get active(){return this.lanes.find(l=>l.job)?.job}
   run(req,priority,progress){
     if(this.closed)return Promise.reject(interrupted());
-    if(req.warm&&this.lanes.some(l=>l.loaded===req.engine&&!l.job))return Promise.resolve(null);
-    return new Promise((resolve,reject)=>{this.queue.push({req,priority,progress,resolve,reject});this.pump()});
+    if(req.warm&&this.lanes[0].profile===profileKey(req)&&!this.lanes[0].job)return Promise.resolve(null);
+    return new Promise((resolve,reject)=>{this.queue.push({req,priority,progress,resolve,reject,queued:Date.now(),ran:0});this.pump()});
   }
   pump(){
     if(this.closed)return;
-    clearTimeout(this.idleTimer);this.queue.sort((a,b)=>a.priority-b.priority);
+    const cap=this.capacity.read();
+    if(this.lanes.length===2&&!cap.keep)this.retire(cap.reason,true);
+    this.queue.sort((a,b)=>a.priority-b.priority);
     while(this.queue.length){
       const first=this.queue[0];
+      if(expired(first)){this.queue.shift();first.reject(interrupted());this.deadlineMiss(first);continue}
+      // A queued request may outlive a source replacement. A cached waveform
+      // must not make a reference ID valid again after it left the database.
+      if(first.req.engine==='base'&&first.req.refId&&this.lib&&first.req.refId!==this.lib.reference?.id){
+        this.queue.shift().reject(Error('参考录音已更换，请使用当前声音来源'));continue;
+      }
       const warming=this.lanes.some(l=>l.job?.req.warm&&l.job.req.engine===first.req.engine);
-      let lane=this.lanes.find(l=>!l.job&&l.loaded===first.req.engine)||this.lanes.find(l=>!l.job);
+      let lane=this.lanes.find(l=>!l.job&&l.profile===profileKey(first.req))||
+        this.lanes.find(l=>!l.job&&l.loaded===first.req.engine)||this.lanes.find(l=>!l.job);
+      if(first.req.warm){
+        // Explicit preheat belongs to the permanent worker, not a helper that
+        // is about to be retired. Higher-priority jobs still outrank it.
+        if(this.lanes[0].job)break;
+        lane=this.lanes[0];
+      }
       // A warm-up followed by a single task isn't a backlog of independent clips.
-      if(!lane&&this.lanes.length===1&&!first.req.warm&&!warming&&!this.lanes[0].job.cancelled){
-        lane=this.makeLane();this.lanes.push(lane);
+      if(!lane&&this.lanes.length===1&&!first.req.warm&&!warming&&!this.lanes[0].job.cancelled&&this.canOpen()){
+        lane=this.openHelper();
       }
       if(!lane){
-        if(first.priority===0&&this.lanes.length===2&&!this.lanes.some(l=>l.job?.yielded||l.job?.cancelled)){
+        if(first.priority===0&&!this.lanes.some(l=>l.job?.yielded||l.job?.cancelled)){
           const busy=this.lanes.filter(l=>l.job&&!l.job.req.warm&&l.job.priority>0).sort((a,b)=>b.job.priority-a.job.priority)[0];
           if(busy){busy.job.yielded=true;busy.job.progress?.('waiting',0);busy.abort()}
         }
         break;
       }
-      lane.begin(this.queue.shift());
+      if(lane===this.lanes[1]){clearTimeout(this.idleTimer);this.idleTimer=null}
+      const job=this.queue.shift();job.started=Date.now();job.primary=lane===this.lanes[0];lane.begin(job);
     }
-    if(this.lanes.length>1&&!this.lanes[1].job&&!this.queue.length){
-      this.idleTimer=setTimeout(()=>{if(this.lanes.length===2&&!this.lanes[1].job&&!this.queue.length)this.lanes.pop().close()},this.idleMs);
+    // Prepare the optional worker separately after the primary's explicit
+    // startup warm-up, only once per profile and only with real headroom.
+    if(this.lanes.length===1&&this.warmReq&&(!this.warmReq.refId||!this.lib||this.lib.reference?.id===this.warmReq.refId)&&!this.queue.length&&!this.active&&this.attemptedProfile!==profileKey(this.warmReq)&&this.canOpen()){
+      this.attemptedProfile=profileKey(this.warmReq);
+      this.openHelper().begin({req:{...this.warmReq,id:randomUUID()},internal:true,priority:2});
+    }
+    if(this.lanes.length===2&&!this.lanes[1].job&&!this.idleTimer){
+      this.idleTimer=setTimeout(()=>{this.idleTimer=null;if(this.lanes.length===2&&!this.lanes[1].job){this.retire('辅助通道空闲');this.publishChannels()}},this.idleMs);
       this.idleTimer.unref();
     }
+    this.publishChannels();
   }
   done(job,error,bytes){
-    if(job.yielded&&!job.cancelled&&!this.closed&&error?.cancelled){job.yielded=false;this.queue.push(job)}
-    else if(job.cancelled)job.reject(interrupted());else if(error)job.reject(error);else job.resolve(bytes);
+    if(job.internal){
+      if(error)this.retire('辅助通道预热失败',true);
+    }else{
+      if(job.primary&&job.req.warm&&!job.cancelled&&!error)this.warmReq=job.req;
+      if(job.started!=null){job.ran+=Date.now()-job.started;job.started=null}
+      if(expired(job))this.deadlineMiss(job);
+      if(job.yielded&&!job.cancelled&&!this.closed&&!expired(job)){job.yielded=false;this.queue.push(job)}
+      else if(job.cancelled||expired(job))job.reject(interrupted());
+      else if(error){job.reject(error);if(!job.primary)this.retire('辅助通道生成失败',true)}
+      else{
+        if(job.priority===0){this.misses=0;if(job.primary)this.needsSuccess=false}
+        this.record(job,'完成');job.resolve(bytes);
+      }
+    }
     this.pump();
   }
   cancel(id){
-    const i=this.queue.findIndex(j=>j.req.id===id);if(i>=0){this.queue.splice(i,1)[0].reject(interrupted());this.pump();return}
-    const lane=this.lanes.find(l=>l.job?.req.id===id);if(lane&&!lane.job.cancelled){lane.job.cancelled=true;lane.abort()}
+    const i=this.queue.findIndex(j=>j.req.id===id);
+    if(i>=0){const [j]=this.queue.splice(i,1);j.reject(interrupted());this.deadlineMiss(j);this.pump();return}
+    const lane=this.lanes.find(l=>l.job?.req.id===id),j=lane?.job;
+    if(j&&!j.cancelled){j.cancelled=true;this.deadlineMiss(j);if(lane.job===j)lane.abort();this.pump()}
   }
-  close(){if(this.closed)return;this.closed=true;clearTimeout(this.idleTimer);
+  close(){if(this.closed)return;this.closed=true;clearTimeout(this.idleTimer);this.capacity.close();
     for(const job of this.queue.splice(0))job.reject(interrupted());
-    for(const lane of this.lanes){lane.job?.reject(interrupted());lane.close()}
+    for(const lane of this.lanes){lane.job?.reject?.(interrupted());lane.close()}
   }
 }
 module.exports=ResidentVoice;
+module.exports.profileKey=profileKey;
+module.exports.Lane=Lane;

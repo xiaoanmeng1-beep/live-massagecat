@@ -1,6 +1,7 @@
 'use strict';
 (function(root){
 const Base=typeof module!=='undefined'&&module.exports?require('./voice-playback'):root.VoicePlayer;
+const amount=typeof module!=='undefined'&&module.exports?require('./quote-amount'):root.QuoteAmount;
 const segmenter=new Intl.Segmenter('zh',{granularity:'grapheme'});
 function salutation(raw){
   const name=String(raw??'').trim();
@@ -8,32 +9,43 @@ function salutation(raw){
   let first='',n=0;for(const {segment} of segmenter.segment(name)){first+=segment;if(++n===5)break}
   return first+'老板';
 }
-function under(n){
-  const chars='零一二三四五六七八九',units=['','十','百','千'];let out='',zero=false;
-  for(let i=3;i>=0;i--){const d=Math.floor(n/10**i)%10;if(!d){if(out)zero=true;continue}
-    if(zero)out+='零';zero=false;out+=(d===1&&i===1&&!out?'':chars[d])+units[i]}
-  return out;
-}
-function price(wan){
-  const n=Math.round(wan*10000);
-  if(!Number.isFinite(wan)||wan<=0||!Number.isSafeInteger(n)||n<1||n>=1e8)return '';
-  const w=Math.floor(n/10000),low=n%10000;
-  return w?((w===2?'两':under(w))+'万'+(low&&low<1000?'零':'')+under(low)):under(low);
-}
 const reasonLabels=Object.freeze({MULTIPLE_CARS:'不止一辆车',DATE:'年份不清',AMBIGUOUS_SERIES:'多个可能车型',MODEL_CONFLICT:'车名与型号矛盾',NO_SERIES:'车系未识别',NO_TRIM:'配置不匹配',NO_YEAR_MATCH:'年份无对应车款'});
 function rowsForReason(rows,code){return Object.hasOwn(reasonLabels,code)?rows.filter(row=>row.reason===code):[]}
 const templates=['{车系}，{价格}。','这台{车系}，参考价{价格}。','{车系}这台，大概{价格}。','这辆{车系}，收车大概{价格}。','{车系}，我这边看到的是{价格}。'];
+const WELCOME_INTERVAL_MS=60000,QUOTE_GRACE_MS=3000;
+const quoteTimeout=Object.freeze({defaultSeconds:15,min:1,max:360});
+function validQuoteSeconds(n){return Number.isInteger(n)&&n>=quoteTimeout.min&&n<=quoteTimeout.max}
+function quoteSeconds(n){return validQuoteSeconds(n)?n:quoteTimeout.defaultSeconds}
 class LivePlayer extends Base{
   constructor(opts){
     super(opts);this.synth=opts.synth;this.abort=opts.abort;this.ident=opts.ident||(()=>crypto.randomUUID());
-    this.settings=opts.settings||(()=>({}));this.slots=[];this.lastId=null;this.joiners=[];this.idle=this.now();this.lastMissing=-Infinity;
-    const play=this.play;this.play=(bytes,done,tag)=>{const token=this.token;return play(bytes,err=>{if(token!==this.token)return;if(!err)this.onEnd(tag);done(err)},tag)};
+    this.wakeIn=opts.wakeIn||((ms,fn)=>{const t=setTimeout(fn,ms);t.unref?.();return ()=>clearTimeout(t)});
+    this.settings=opts.settings||(()=>({}));this.trace=opts.trace||(()=>{});this.slots=new Map();this.release=opts.release||(()=>{});this.featured=null;
+    this.welcomeDue=null;this.idle=this.now();this.lastMissing=-Infinity;
   }
-  onEnd(tag){
-    if(tag.slot&&tag.scene==='quote'&&!tag.slot.noTail&&this.slots.at(-1)===tag.slot && this.rng()<1/3){
-      const tails=this.library.scenes.quote.rows.filter(r=>r.role==='tail');
-      if(tails.length)this.tail={row:this.choose('tail',tails),slot:tag.slot};
+  mark(entry,stage,reason,terminal=false){
+    if(entry?.quoteId==null||entry.terminal)return;
+    if(terminal)entry.terminal=true;
+    this.trace({stage,quoteId:entry.quoteId,elapsedMs:this.now()-entry.started,...(reason?{reason:String(reason)}:{})});
+  }
+  settle(entry,stage,reason){
+    if(!entry||this.slots.get(entry.quoteId)!==entry)return;
+    this.mark(entry,stage,reason,true);
+    entry.cancelTimeout?.();entry.cancelGrace?.();entry.bytes=null;
+    this.slots.delete(entry.quoteId);
+    this.release({id:entry.quoteId,room:entry.room});
+  }
+  playbackFinished(tag,err){
+    if(!err&&(tag.scene==='intro'||tag.scene==='welcome'))this.trace({scene:tag.scene,stage:'播完'});
+    if(tag.scene==='quote'){
+      const s=tag.slot;
+      if(!err&&!s.noTail&&this.slots.size===1&&this.rng()<1/3){
+        const tails=this.library.scenes.quote.rows.filter(r=>r.role==='tail');
+        if(tails.length)this.tail={row:this.choose('tail',tails),slot:s};
+      }
+      this.settle(s,err?'播放失败':'播完',err);
     }
+    if(err)return;
     if(tag.scene==='missing'&&this.miss===tag.miss){
       if(tag.nameOnly)tag.miss.follow=true;else this.miss=null;
     }
@@ -49,12 +61,22 @@ class LivePlayer extends Base{
     }
     state.last=state.bag.pop();return rows.find(r=>r.id===state.last);
   }
-  kill(r){if(!r)return;r.dead=true;r.bytes=null;if(r.pending)this.abort(r.key)}
+  kill(r,why='停止或离开房间'){
+    if(!r||r.dead)return;
+    r.dead=true;r.bytes=null;
+    if(r.pending)this.abort(r.key);
+    this.settle(r,'取消',why);
+  }
   stop(clear=true){
-    if(clear){for(const s of this.slots)this.kill(s);this.slots=[];this.kill(this.miss);this.miss=null;this.tail=null;this.joiners=[];this.lastId=null}
+    if(this.current?.scene==='quote')this.settle(this.current.slot,'取消','当前报价播放已停止');
+    if(clear){for(const s of this.slots.values())this.kill(s);this.featured=null;this.kill(this.miss);this.miss=null;this.tail=null;this.welcomeDue=null}
     this.idle=this.now();super.stop(clear);
   }
-  live(room){if(this.room===room)return;this.stop();super.live(room);this.lastWelcome=this.lastMissing=-Infinity}
+  armWelcome(){
+    this.welcomeDue=this.auto&&this.room?this.now()+WELCOME_INTERVAL_MS:null;this.welcomeWaiting=false;
+  }
+  setAuto(on){super.setAuto(on);this.armWelcome()}
+  live(room){if(this.room===room)return;this.stop();super.live(room);this.lastMissing=-Infinity;this.armWelcome()}
   update(state){
     this.library=state;
     const r=this.miss;
@@ -63,21 +85,46 @@ class LivePlayer extends Base{
       this.kill(r);this.miss=null;
     }
   }
+  expire(entry){
+    if(!entry.pending||entry.dead)return;
+    this.kill(entry,`生成超过 ${entry.timeoutSeconds} 秒`);this.drain();
+  }
   async prepare(entry,scene){
     entry.pending=true;
-    try{const b=await this.synth(entry.text,entry.key,scene);if(!entry.dead&&b?.length)entry.bytes=b}
-    catch(e){if(!entry.dead)this.report('已跳过本条播报：'+e.message)}
-    finally{entry.pending=false;if(!entry.dead)this.drain()}
+    if(scene==='quote'){
+      const remaining=entry.deadline-this.now();
+      if(remaining<=0){this.expire(entry);return}
+      entry.cancelTimeout=this.wakeIn(remaining,()=>this.expire(entry));
+    }
+    this.mark(entry,'开始合成');
+    try{
+      const b=await this.synth(entry.text,entry.key,scene,entry.deadline,entry.timeoutSeconds,entry.quoteId);
+      if(entry.dead)return;
+      if(scene==='quote'&&this.now()>=entry.deadline){this.expire(entry);return}
+      if(!b?.length)throw Error('未返回音频');
+      entry.bytes=b;this.mark(entry,'音频就绪');
+    }catch(e){if(!entry.dead){this.settle(entry,'合成失败',e.message);this.report('已跳过本条播报：'+e.message)}}
+    finally{entry.cancelTimeout?.();entry.pending=false;if(!entry.dead)this.drain()}
   }
   cue(scene,room,event={}){
-    if(!this.auto||!room||room!==this.room)return;
+    if(!this.auto||!room||room!==this.room||!this.library){
+      if(scene==='quote')this.release({id:event.id,room});
+      return;
+    }
     const now=this.now();
-    if(scene==='comment'){if(this.joiners.length){this.welcomeComments=(this.welcomeComments||0)+1;this.drain()}return}
+    if(scene==='featured'){
+      this.featured=event.id;
+      const entry=this.slots.get(event.id);
+      if(entry?.pending){
+        const remaining=entry.started+QUOTE_GRACE_MS-now;
+        if(remaining>0)entry.cancelGrace=this.wakeIn(remaining,()=>this.drain());
+      }
+      this.drain();return;
+    }
     if(scene==='admitted'){if(event.viewer&&this.miss?.viewer===event.viewer){if(this.current?.miss===this.miss)this.stop(false);this.kill(this.miss);this.miss=null}return}
-    if(!this.library?.scenes[scene])return;
-    if(scene==='welcome'){if(now-(this.lastWelcome??-Infinity)>=60000 && this.joiners.length<3){if(!this.joiners.length)this.welcomeComments=0;this.joiners.push(now)}this.drain();return}
+    if(!this.library.scenes[scene]){if(scene==='quote')this.release({id:event.id,room});return}
     if(scene==='missing'){
-      if(now-this.lastMissing<60000||this.current||this.slots.some(s=>s.pending||s.bytes))return;
+      if(now-this.lastMissing<60000||this.current||this.slots.has(this.featured))return;
       const clips=rowsForReason(this.library.scenes.missing.rows,event.code);
       if(!clips.length)return;
       this.kill(this.miss);
@@ -85,38 +132,42 @@ class LivePlayer extends Base{
         custom:this.choose('missing-'+event.code,clips),text:salutation(event.name)+'，'};
       void this.prepare(entry,scene);return;
     }
-    if(scene!=='quote'||event.id==null||event.id===this.lastId)return;
-    const lo=price(event.low),hi=price(event.high);
-    if(!lo||!hi||event.high<event.low||!String(event.series||'').trim())return;
-    this.lastId=event.id;this.tail=null;this.kill(this.miss);this.miss=null;
-    // Only the immediately preceding quote may remain. An unfinished older synth never queues in front.
-    const prev=this.slots.at(-1);
-    const overlap=!!prev&&(!!prev.bytes||this.current?.slot===prev);
-    for(const s of this.slots){if(s!==prev||!overlap)this.kill(s)}
-    if(this.current?.slot&&this.current.slot!==prev || this.current?.scene==='tail')this.stop(false);
-    this.slots=overlap?[prev]:[];if(overlap)prev.noTail=true;
-    const options=this.settings().templates?.length?this.settings().templates:templates;
+    if(scene!=='quote'||event.id==null||this.slots.has(event.id))return;
+    const spoken=amount.spoken(event.low,event.high);
+    if(!spoken||!String(event.series||'').trim()){this.release({id:event.id,room});return}
+    const overlap=this.slots.size>0;
+    for(const s of this.slots.values())s.noTail=true;
+    this.tail=null;
+    const settings=this.settings(),timeoutSeconds=quoteSeconds(settings.quoteTimeoutSeconds);
+    const options=settings.templates?.length?settings.templates:templates;
     const at=this.choose('q-tpl',options.map((text,i)=>({text,id:i})));
-    const entry={key:this.ident(),noTail:overlap,text:at.text.replaceAll('{车系}',()=>String(event.series)).replaceAll('{价格}',()=>lo===hi?lo:lo+'到'+hi)};
-    this.slots.push(entry);void this.prepare(entry,scene);
+    const started=Number.isFinite(event.issuedAt)?Math.min(now,event.issuedAt):now;
+    const entry={key:this.ident(),room,quoteId:event.id,started,timeoutSeconds,deadline:started+timeoutSeconds*1000,noTail:overlap,text:at.text.replaceAll('{车系}',()=>String(event.series)).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken)};
+    this.slots.set(event.id,entry);void this.prepare(entry,scene);
   }
   speak(row,tag){void this.start(row,{...tag,words:row.text})}
   drain(){
     if(!this.room||!this.auto||!this.library)return;
-    const now=this.now(),ready=this.slots.find(r=>r.bytes&&!r.dead);
-    if(ready && ['intro','welcome','missing','tail'].includes(this.current?.scene))this.stop(false);
+    const now=this.now(),visible=this.slots.get(this.featured),ready=visible?.bytes&&visible;
+    if(this.welcomeDue===null)this.armWelcome();
+    if(now>=this.welcomeDue&&!this.welcomeWaiting){
+      this.welcomeWaiting=true;this.trace({scene:'welcome',stage:'定时已到，等待空闲'});
+    }
+    if(ready && ['missing','tail'].includes(this.current?.scene))this.stop(false);
     if(this.miss&&!this.miss.started&&this.miss.until<=now){this.kill(this.miss);this.miss=null}
     if(this.current)return;
     if(ready){
+      this.kill(this.miss);this.miss=null;
       const bytes=ready.bytes;ready.bytes=null;
       this.speak({clip:ready.key,bytes,text:ready.text},{scene:'quote',slot:ready});return
     }
+    if(visible?.pending && now-visible.started<QUOTE_GRACE_MS)return;
     if(this.tail){const t=this.tail;this.tail=null;this.speak(t.row,{scene:'tail',slot:t.slot});return}
     if(this.miss?.follow){const r=this.miss;r.follow=false;this.speak(r.custom,{scene:'missing',miss:r});return}
-    this.joiners=this.joiners.filter(t=>now-t<=38000);
-    if(this.joiners.length>=3 || this.joiners.length&&(this.welcomeComments>=3||now-this.joiners[0]>=30000)){
-      this.joiners=[];const row=this.choose('welcome-stock',this.library.scenes.welcome.rows);
-      if(row){this.lastWelcome=now;this.speak(row,{scene:'welcome'});return}
+    if(this.welcomeDue!==null && now>=this.welcomeDue){
+      this.armWelcome();const row=this.choose('welcome-stock',this.library.scenes.welcome.rows);
+      if(row){this.trace({scene:'welcome',stage:'选中欢迎语'});this.speak(row,{scene:'welcome'});return}
+      this.trace({scene:'welcome',stage:'没有欢迎语录音'});
     }
     if(now-this.idle<3000)return;
     if(this.miss?.bytes){const r=this.miss;r.started=true;this.lastMissing=now;const b=r.bytes;r.bytes=null;
@@ -127,8 +178,8 @@ class LivePlayer extends Base{
       if(row)this.speak(row,{scene:'intro'});
     }
   }
-  tick(){this.drain()}
+  tick(){for(const s of this.slots.values())if(s.pending&&this.now()>=s.deadline)this.expire(s);this.drain()}
 }
-const out={LivePlayer,salutation,price,reasonLabels,rowsForReason,templates};
+const out={LivePlayer,salutation,reasonLabels,rowsForReason,templates,quoteTimeout,validQuoteSeconds,quoteSeconds};
 if(typeof module!=='undefined'&&module.exports)module.exports=out;else root.LiveVoices=out;
 })(globalThis);

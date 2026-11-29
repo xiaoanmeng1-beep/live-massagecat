@@ -4,9 +4,15 @@ class VoiceStore{
   constructor(file){
     this.file=file;this.db=new DatabaseSync(file);
     this.db.exec(`PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS voice_source(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL UNIQUE,name TEXT NOT NULL,seconds REAL NOT NULL,ref_text TEXT NOT NULL DEFAULT '',wav BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS voice_scene_audio(clip TEXT PRIMARY KEY,wav BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS voice_catalog(slot INTEGER PRIMARY KEY CHECK(slot=1),json TEXT NOT NULL);`);
+  }
+  channelLimit(){return this.db.prepare("SELECT value FROM app_settings WHERE key='voice.maxChannels'").get()?.value==='2'?2:1}
+  saveChannelLimit(n){
+    if(n!==1&&n!==2)throw Error('合成通道数只能选 1 或 2');
+    this.db.prepare("INSERT INTO app_settings(key,value) VALUES('voice.maxChannels',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(n));
   }
   read(){const r=this.db.prepare('SELECT json FROM voice_catalog WHERE slot=1').get();return r?JSON.parse(r.json):null}
   source(){return this.db.prepare('SELECT id,name,seconds,ref_text AS refText FROM voice_source WHERE slot=1').get()||null}

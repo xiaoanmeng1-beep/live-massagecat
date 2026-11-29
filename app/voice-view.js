@@ -6,7 +6,38 @@
   let library,busy=false,action='',statusEpoch=0;
   const rules=window.LiveVoices,storeKey='live-voice-rules-v2';let prefs={};
   try{prefs=JSON.parse(localStorage.getItem(storeKey))||{}}catch{}
-  function save(){try{localStorage.setItem(storeKey,JSON.stringify(prefs))}catch{}}
+  function save(){try{localStorage.setItem(storeKey,JSON.stringify(prefs));return true}catch{return false}}
+  const channels=el('Channels'),channelHint=el('ChannelHint');
+  let channelState=null,channelEvents=0,channelSaving=false;
+  function drawChannels(status,error=''){
+    channelState=status;
+    channels.value=String(status?.max??1);channels.disabled=!status||channelSaving;
+    channelHint.textContent=error||(status?.max===2?(status.count===2?'双通道已启用':'当前单通道：'+status.reason):'');
+    channelHint.hidden=!channelHint.textContent;
+  }
+  api.onVoiceChannels(status=>{channelEvents++;drawChannels(status)});
+  api.getVoiceChannels().then(status=>{if(!channelEvents)drawChannels(status)})
+    .catch(e=>{if(!channelEvents)drawChannels(null,'读取合成通道数失败：'+e.message)});
+  channels.onchange=async()=>{
+    const n=Number(channels.value),priorEvents=channelEvents;
+    channelSaving=true;channels.disabled=true;
+    try{
+      const status=await api.setVoiceChannels(n);
+      channelSaving=false;drawChannels(channelEvents===priorEvents?status:channelState);
+    }catch(e){channelSaving=false;drawChannels(channelState,'保存合成通道数失败：'+e.message)}
+  };
+  const timeoutInput=el('QuoteTimeout'),timeoutHint=el('TimeoutHint');
+  timeoutInput.min=rules.quoteTimeout.min;timeoutInput.max=rules.quoteTimeout.max;
+  timeoutInput.value=rules.quoteSeconds(prefs.quoteTimeoutSeconds);
+  function commitTimeout(){
+    const old=rules.quoteSeconds(prefs.quoteTimeoutSeconds),n=timeoutInput.valueAsNumber;
+    let error='';
+    if(!rules.validQuoteSeconds(n))error=`请输入 ${timeoutInput.min}～${timeoutInput.max} 的整数秒数，当前仍为 ${old} 秒。`;
+    else if(n!==old){prefs.quoteTimeoutSeconds=n;if(!save()){prefs.quoteTimeoutSeconds=old;error='保存失败，当前仍为 '+old+' 秒。'}}
+    timeoutInput.value=rules.quoteSeconds(prefs.quoteTimeoutSeconds);timeoutHint.textContent=error;timeoutHint.hidden=!error;
+  }
+  timeoutInput.addEventListener('change',commitTimeout);
+  timeoutInput.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();timeoutInput.blur()}});
   const profile=()=>({engine:el('Model').value,style:el('Style').value,reference:library?.reference?.id,refText:el('RefText').value});
   let warmEpoch=0,warmState="";
   function warm(){
@@ -16,13 +47,17 @@
     api.warmVoice(p).then(()=>{if(seq===warmEpoch)el('Engine').textContent=warmState='模型已预热 · 直播和试听共用'}).catch(e=>{if(seq===warmEpoch)el('Engine').textContent=warmState='预热失败：'+e.message});
   }
   const player=new rules.LivePlayer({
-    synth:(text,id,scene)=>api.makeLiveVoice({...profile(),text,id,scene}),abort:id=>api.dropLiveVoice(id).catch(()=>{}),settings:()=>({...prefs,templates:prefs.templates||library?.quoteTemplates}),
+    trace:event=>{(event.scene?api.traceLiveStock(event):api.traceLiveQuote(event)).catch(()=>{})},
+    release:p=>api.boardVoice({type:'release',...p}),
+    synth:(text,id,scene,deadline,quoteTimeoutSeconds,quoteId)=>api.makeLiveVoice({...profile(),text,id,scene,deadline,quoteTimeoutSeconds,quoteId}),abort:id=>api.dropLiveVoice(id).catch(()=>{}),settings:()=>({...prefs,templates:prefs.templates||library?.quoteTemplates}),
     load:(id,item)=>item.bytes||(item.reference?api.voiceReferenceAudio(id):api.voiceAudio(id)),report:msg=>{el('Playing').textContent=msg},
-    play(bytes,done){
+    play(bytes,done,tag){
       const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);
+      if(tag.scene==='quote')audio.onplaying=()=>{audio.onplaying=null;player.mark(tag.slot,'开始播放')};
+      if(tag.scene==='welcome'||tag.scene==='intro')audio.onplaying=()=>{audio.onplaying=null;player.trace({scene:tag.scene,stage:'开始播放'})};
       audio.onended=()=>done();audio.onerror=()=>done('请确认 WAV 文件可播放');
       audio.play().catch(e=>done(e.message));
-      return ()=>{audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
+      return ()=>{audio.onplaying=audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
     }
   });
   // Each visible recording owns its controls and cursor. Opening the settings does
@@ -114,7 +149,7 @@
     for(const node of Array.from(bank.children).slice(1))detail.append(node);
     bank.append(detail);
     const info=document.createElement('p');info.className='voice-rule-hint';bank.querySelector('header').after(info);
-    info.textContent={welcome:'进人后聚合欢迎 · 有评论可提前播 · 一个随机池',intro:'空档约 3 秒 · 主题轮换',quote:'即时车系＋价格 · 私信尾句默认约 1/3',missing:'仅空档 · 昵称前五字＋老板 · 最多每分钟一次'}[scene];
+    info.textContent={welcome:'定时欢迎 · 每分钟最多一次 · 就绪的报价优先',intro:'空档约 3 秒补播 · 当前一句说完再接报价',quote:'提前备音 · 上主卡才播 · 主句播完再换卡',missing:'仅空档 · 昵称前五字＋老板 · 最多每分钟一次'}[scene];
     if(scene==='quote'){
       const ed=document.createElement('textarea');ed.setAttribute('aria-label','报价主句模板，每行一句');ed.rows=3;ed.value=(prefs.templates||rules.templates).join('\n');
       ed.onchange=()=>{const v=ed.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -216,15 +251,18 @@
     catch(e){note('导出失败：'+e.message)}
     finally{busy=false;render()}
   };
-  el('Auto').onchange=()=>{player.setAuto(el('Auto').checked);if(player.auto)warm();else api.endLiveVoices();
+  let announcedRoom='';
+  function announceRoom(){const room=player.auto&&library?player.room:'';
+    if(room!==announcedRoom){announcedRoom=room;api.boardVoice({type:'room',room})}}
+  el('Auto').onchange=()=>{player.setAuto(el('Auto').checked);announceRoom();if(player.auto)warm();else api.endLiveVoices();
     note(player.auto?(player.room?'自动播报已开启。':'已开启，等待直播间进入采集状态。'):'自动播报已关闭。')};
   function sync(s){const capture=s?.process?.capture;
-    player.live(s?.state==='connected'&&capture?.room===s.room&&capture?.phase==='listening'?s.room:'')}
+    player.live(s?.state==='connected'&&capture?.room===s.room&&capture?.phase==='listening'?s.room:'');announceRoom()}
   api.onLiveStatus(s=>{statusEpoch++;sync(s)});
   api.getLiveStatus().then(s=>{if(!statusEpoch)sync(s)}).catch(()=>{});
   api.onVoiceCue(({scene,room,...event})=>player.cue(scene,room,event));
   const timer=setInterval(()=>{player.tick();if(job)drawJob()},1000);
-  window.addEventListener('pagehide',()=>{clearInterval(timer);player.setAuto(false);for(const slot of widgets.keys())clearAudio(slot);observer.disconnect();api.endLiveVoices()},{once:true});
+  window.addEventListener('pagehide',()=>{clearInterval(timer);player.setAuto(false);announceRoom();for(const slot of widgets.keys())clearAudio(slot);observer.disconnect();api.endLiveVoices()},{once:true});
   buttons();api.getVoices().then(state=>{if(!state?.scenes)return;library=state;
     if(!prefs.templates&&state.quoteTemplates?.length){const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=state.quoteTemplates.join('\n')}
     if(state.reference?.refText)el('RefText').value=state.reference.refText;

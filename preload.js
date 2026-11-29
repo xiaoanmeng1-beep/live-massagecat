@@ -1,8 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
+  getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
+  setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
+  onVoiceChannels: cb=>ipcRenderer.on('voice:channels-changed',(_event,status)=>cb(status)),
   warmVoice: p=>ipcRenderer.invoke('voice:warm',p),
+  boardVoice: p=>ipcRenderer.send('live:board-voice',p),
   makeLiveVoice: p=>ipcRenderer.invoke('voice:make-live',p),
+  traceLiveQuote: p=>ipcRenderer.invoke('voice:quote-trace',p),
+  traceLiveStock: p=>ipcRenderer.invoke('voice:stock-trace',p),
   dropLiveVoice: id=>ipcRenderer.invoke('voice:drop-live',id),
   endLiveVoices: ()=>ipcRenderer.invoke('voice:end-live'),
   getVoices: () => ipcRenderer.invoke('voice:get'),
