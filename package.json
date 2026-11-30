@@ -22,6 +22,8 @@
     },
     "files": [
       "main.js",
+      "operational-alerts.js",
+      "feishu-worker.js",
       "windows-quit.js",
       "data-store.js",
       "failure-export.js",
@@ -68,6 +70,7 @@
       "app/**/*"
     ],
     "asarUnpack": [
+      "feishu-worker.js",
       "app/tts/*.py",
       "douyin-bridge-service.mjs",
       "douyin-chat-avatars.mjs",

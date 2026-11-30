@@ -104,7 +104,7 @@ class DouyinBridgeProcess {
       }
       if (child===this.child && this.state!=='stopping' && msg?.type==='capture-status'
         && ['opening','waiting-chat','listening'].includes(msg.phase) && normalizeRoom(msg.room)) {
-        this.capture={room:msg.room,phase:msg.phase};
+        this.capture={room:msg.room,phase:msg.phase,readable:msg.readable===true};
         this.onStatus(this.snapshot());
       }
       if(child===this.child && this.ready && msg?.type==='queued-avatar-result') this.onQueuedAvatar(msg);

@@ -187,7 +187,7 @@ class VoiceLibrary{
     this.commit(next,scene?new Map([[clip,buf]]):undefined);if(!scene)this.draftBytes=buf;return this.snapshot();
   }
 }
-function registerVoiceIpc(ipc,library,window,dialog,log=()=>{}){
+function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>{}){
   library.pool.log=log;
   const handle=(key,fn)=>ipc.handle('voice:'+key,(event,arg)=>{
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
@@ -205,6 +205,7 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{}){
   });
   handle('quote-trace',p=>{
     if(!quoteStages.has(p?.stage)||!Number.isSafeInteger(p.quoteId)||!Number.isFinite(p.elapsedMs))return;
+    onQuoteTrace(p);
     log('直播报价语音：'+p.stage,{id:p.quoteId,耗时毫秒:Math.max(0,Math.round(p.elapsedMs)),
       ...(typeof p.reason==='string'?{原因:p.reason.slice(0,180)}:{})});
   });

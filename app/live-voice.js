@@ -23,14 +23,14 @@ class LivePlayer extends Base{
     this.settings=opts.settings||(()=>({}));this.trace=opts.trace||(()=>{});this.slots=new Map();this.release=opts.release||(()=>{});this.featured=null;
     this.welcomeDue=null;this.idle=this.now();this.lastMissing=-Infinity;
   }
-  mark(entry,stage,reason,terminal=false){
+  mark(entry,stage,reason,terminal=false,reasonCode){
     if(entry?.quoteId==null||entry.terminal)return;
     if(terminal)entry.terminal=true;
-    this.trace({stage,quoteId:entry.quoteId,elapsedMs:this.now()-entry.started,...(reason?{reason:String(reason)}:{})});
+    this.trace({stage,quoteId:entry.quoteId,elapsedMs:this.now()-entry.started,...(reason?{reason:String(reason)}:{}),...(reasonCode?{reasonCode}:{})});
   }
-  settle(entry,stage,reason){
+  settle(entry,stage,reason,reasonCode){
     if(!entry||this.slots.get(entry.quoteId)!==entry)return;
-    this.mark(entry,stage,reason,true);
+    this.mark(entry,stage,reason,true,reasonCode);
     entry.cancelTimeout?.();entry.cancelGrace?.();entry.bytes=null;
     this.slots.delete(entry.quoteId);
     this.release({id:entry.quoteId,room:entry.room});
@@ -61,11 +61,11 @@ class LivePlayer extends Base{
     }
     state.last=state.bag.pop();return rows.find(r=>r.id===state.last);
   }
-  kill(r,why='停止或离开房间'){
+  kill(r,why='停止或离开房间',reasonCode){
     if(!r||r.dead)return;
     r.dead=true;r.bytes=null;
     if(r.pending)this.abort(r.key);
-    this.settle(r,'取消',why);
+    this.settle(r,'取消',why,reasonCode);
   }
   stop(clear=true){
     if(this.current?.scene==='quote')this.settle(this.current.slot,'取消','当前报价播放已停止');
@@ -87,7 +87,7 @@ class LivePlayer extends Base{
   }
   expire(entry){
     if(!entry.pending||entry.dead)return;
-    this.kill(entry,`生成超过 ${entry.timeoutSeconds} 秒`);this.drain();
+    this.kill(entry,`生成超过 ${entry.timeoutSeconds} 秒`,'SYNTH_TIMEOUT');this.drain();
   }
   async prepare(entry,scene){
     entry.pending=true;

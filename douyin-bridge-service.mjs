@@ -342,11 +342,11 @@ export function attachCDP(target,tap) {
 let currentRoom = '';
 let hubRef=null,cdpRef=null,historySkipped=false;
 let seen=new Set();
-let captureRoom='',capturePhase='';
-function reportCapture(phase) {
-  if (captureRoom===currentRoom && capturePhase===phase) return;
-  captureRoom=currentRoom;capturePhase=phase;
-  if(process.connected)process.send({type:'capture-status',room:currentRoom,phase},()=>{});
+let captureRoom='',capturePhase='',captureReadable=false;
+function reportCapture(phase,readable=phase==='listening') {
+  if (captureRoom===currentRoom && capturePhase===phase && captureReadable===readable) return;
+  captureRoom=currentRoom;capturePhase=phase;captureReadable=readable;
+  if(process.connected)process.send({type:'capture-status',room:currentRoom,phase,readable},()=>{});
 }
 // Only a parent-process admission can consume a recently emitted comment ticket.
 export function avatarAdmissions() {
@@ -412,6 +412,9 @@ async function run(hub) {
       const rows=r?.result?.value?.rows;
       if(!active||targetRoom!==currentRoom||generation!==tap?.generation)return;
       if(!Array.isArray(rows)){reportCapture('waiting-chat');return;}
+      // A successful poll of the target room can return zero comments after
+      // reconnect. Report transport health without advancing the UI to listening.
+      if(!rows.length && capturePhase!=='listening')reportCapture('waiting-chat',true);
       for(const result of avatars.resolve(grants,rows)){
         if(process.connected)process.send(result,()=>{});
       }

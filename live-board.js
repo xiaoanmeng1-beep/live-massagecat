@@ -24,8 +24,8 @@ function pauseUntilChanged(ms, signal) {
 }
 
 class QuoteBoard {
-  constructor({ quote, change = () => {}, completed = () => {}, prepareVoice = () => false, readCachedPhoto, restored = [], log = () => {}, pause = pauseUntilChanged, holdMs = HOLD_MS, now = Date.now }) {
-    Object.assign(this,{quote,change,completed,prepareVoice,readCachedPhoto,log,pause,holdMs,now});
+  constructor({ quote, change = () => {}, completed = () => {}, queueEvent = () => {}, prepareVoice = () => false, readCachedPhoto, restored = [], log = () => {}, pause = pauseUntilChanged, holdMs = HOLD_MS, now = Date.now }) {
+    Object.assign(this,{quote,change,completed,queueEvent,prepareVoice,readCachedPhoto,log,pause,holdMs,now});
     // Display only. Restored cards must not enter admission, repeat detection, or speech.
     this.restored=restored.slice(0,MAX_HISTORY);
     this.seen = new Set();
@@ -172,6 +172,7 @@ class QuoteBoard {
             this.blocked = result.code;
             this.current = null;
             this.pending.unshift(job);
+            this.queueEvent({type:'blocked',code:result.code,waiting:this.pending.length});
             this.log(job.id, result.code);
             this.publish();
             break;
@@ -184,6 +185,7 @@ class QuoteBoard {
           this.current = null;
           const picture=boardPhoto(result.vehicle?.imageData || result.vehicle?.imageUrl,this.readCachedPhoto);
           this.stage({...job, car:result.providerModel?.name || job.car, low:price.low, high:price.high,...picture});
+          this.queueEvent({type:'priced',id:job.id});
         } catch (e) {
           this.log(job.id,e.message);
           this.current = null;

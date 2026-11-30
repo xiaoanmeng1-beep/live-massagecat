@@ -16,13 +16,13 @@ class GuaziAccounts {
       .map(a=>({id:a.id,label:a.label,active:!!a.active,status:'unchecked',requests:Number(a.requests)||0}));
   }
   snapshot(){return this.accounts.map(({id,label,active,status,requests,errorMessage})=>({id,label,active,status,requests,errorMessage}));}
-  publish(){this.change(this.snapshot());}
+  publish(probe){this.change(this.snapshot(),probe);}
   save(){this.store.setSetting(ACCOUNT_KEY,this.accounts.map(({id,label,active,requests})=>({id,label,active,requests})));this.publish();}
   async restore(){
     for(const a of this.accounts){
       try{
         const cookies=await this.session.fromPartition(this.partition(a)).cookies.get({url:'https://www.guazi.com/'});
-        if(cookies.some(c=>c.name==='CHDSSO'))await this.refresh(a.id);
+        if(cookies.some(c=>c.name==='CHDSSO'))await this.refresh(a.id,true);
         else{a.status='signed-out';this.publish();}
       }catch{a.status='unchecked';this.publish();}
     }
@@ -123,7 +123,7 @@ class GuaziAccounts {
     }catch{a.status='error';this.loginPanel?.setPhase('failed');this.publish();}
     return this.snapshot();
   }
-  async refresh(id) {
+  async refresh(id,hadSession=false) {
     const a=this.get(id),r=await this.raw(a,'user');
     a.errorMessage=r.ok?'':String(r.message||'登录检查尚未完成').slice(0,180);
     if(!r.ok)this.log('瓜子登录验证未完成',{code:r.code,message:a.errorMessage});
@@ -132,7 +132,8 @@ class GuaziAccounts {
       await this.session.fromPartition(this.partition(a)).cookies.flushStore();
       if(this.loginAccountId===id)this.closeLogin();
     }
-    this.publish();return this.snapshot();
+    const anonymous = r.ok ? r.data?.authenticated===false : AUTH_CODES.has(String(r.code));
+    this.publish(anonymous ? {anonymousId:a.id,hadSession} : undefined);return this.snapshot();
   }
   async call(method,params) {
     let a=this.accounts.find(a=>a.active);

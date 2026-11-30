@@ -149,3 +149,14 @@ test('修改生成上限只影响后续报价，在途任务保留原截止时�
   r.advance(1);assert.deepEqual(r.cancelled,['j1','j0']);
   assert.deepEqual(r.traces.filter(x=>x.stage==='取消').map(x=>x.reason),['生成超过 5 秒','生成超过 24 秒']);
 });
+
+test('飞书收到的是报价合成的终态：报错、空音频和超时，正常取消不计',async()=>{
+  const {quoteVoiceAlert}=require('../operational-alerts');
+  const r=rig();r.prep(1);r.jobs[0].reject(Error('模型未就绪'));await turn();
+  r.prep(2);r.jobs[1].resolve(null);await turn();
+  r.prep(3);r.advance(15000);await r.ready(2);
+  r.prep(4);r.p.stop();await r.ready(3);
+  const alerts=r.traces.map(quoteVoiceAlert).filter(Boolean);
+  assert.equal(alerts.length,3);
+  assert.match(alerts[0],/#1.*生成失败/);assert.match(alerts[1],/#2.*未返回音频/);assert.match(alerts[2],/#3.*超过 15 秒/);
+});

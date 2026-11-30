@@ -22,7 +22,7 @@ async function run(){
  fs.writeFileSync(path.join(src,'app/installed-defaults.js'),"'use strict';(()=>{const p="+JSON.stringify(prefs)+";window.valuationInstallBanner=p.banner;try{if(!localStorage.getItem('win-install-initialized-v1')){for(const [k,v] of Object.entries(p.settings))if(localStorage.getItem(k)===null)localStorage.setItem(k,v);localStorage.setItem('win-install-initialized-v1','1');}}catch{}})();");
  const html=path.join(src,'app/index.html');fs.writeFileSync(html,fs.readFileSync(html,'utf8').replace('<script src="./board-banner.js">','<script src="./installed-defaults.js"></script>\n  <script src="./board-banner.js">'));
  const resources=path.join(out,'resources');fs.rmSync(path.join(resources,'default_app.asar'),{force:true});
- await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{douyin-bridge-service.mjs,douyin-chat-avatars.mjs,bridge-ws.mjs,bridge-browser.cjs}'});
+ await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,bridge-ws.mjs,bridge-browser.cjs}'});
  cp(path.join(tools,'obj/valuation-voice.exe'),path.join(resources,'voice-win/valuation-voice.exe'));
  for(const [from,name] of [['LICENSE','qwentts-LICENSE.txt'],['ggml/LICENSE','ggml-LICENSE.txt']])cp(path.join(tools,'qwentts',from),path.join(resources,'voice-win',name));
  const yy=fs.readFileSync(path.join(tools,'qwentts/vendor/yyjson/yyjson.h'),'utf8');fs.writeFileSync(path.join(resources,'voice-win/yyjson-notice.txt'),yy.slice(0,yy.indexOf('*/')+2));

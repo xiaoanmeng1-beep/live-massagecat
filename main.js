@@ -101,6 +101,8 @@ let workerCategory = '';
 let workerBrandId = '';
 let browserQueue = Promise.resolve();
 let catalogQueue = Promise.resolve();
+const { startMonitor, quoteVoiceAlert } = require('./operational-alerts');
+let monitor;
 let runtimeLogFile;
 let dataStore;
 let board, parseComment, lastTestMatch;
@@ -142,6 +144,8 @@ function emitLog(message, details) {
 }
 
 function publishLiveStatus(status) {
+  if(douyinBridgeSession?.active)monitor?.capture.status(status,douyinBridge?.socket?.readyState===1);
+  else monitor?.capture.select('');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:status', status);
 }
 
@@ -184,6 +188,7 @@ function handleDouyinComment(comment) {
 }
 
 async function startDouyinBridge(room) {
+  monitor?.capture.select(room);
   const status = await douyinBridgeSession.connect(room);
   publishLiveStatus(status);
   return status;
@@ -200,6 +205,7 @@ function initializeQuoteBoard() {
   let restored=[];try{restored=history.load(dataStore,runtimeLogFile)}catch(e){emitLog('读取上次直播报价失败',{message:e.message})}
   board = new QuoteBoard({
     restored,
+    queueEvent:event=>monitor?.queue(event),
     readCachedPhoto:url=>dataStore.getVehiclePhoto(url),
     holdMs: readQuoteInterval(dataStore) * 1000,
     change: snapshot => {
@@ -379,6 +385,7 @@ function createMainWindow() {
   });
 
   quitPolicy.bindMain(mainWindow);
+  monitor?.bind(mainWindow);
   const resetBoardVoice=()=>{if(!quitPolicy.exiting){boardSpeech.reset();voiceLibrary?.endLive()}};
   mainWindow.webContents.on('did-start-navigation',(_e,_url,inPlace,main)=>{if(main&&!inPlace)resetBoardVoice()});
   mainWindow.webContents.on('render-process-gone',resetBoardVoice);
@@ -1890,7 +1897,8 @@ function initializeGuazi() {
   catalogPhotos=new CatalogPhotos({store:dataStore,fetch:(url,options)=>session.defaultSession.fetch(url,options),log:emitLog,
     decode:bytes=>{const image=nativeImage.createFromBuffer(bytes);const size=image.getSize();if(image.isEmpty()||size.width<64||size.height<40)throw Error('车型图片内容无效');return (size.width>420?image.resize({width:420,quality:'best'}):image).toPNG();}});
   guaziAccounts = new GuaziAccounts({store:dataStore,BrowserWindow,session,dialog,EmbeddedLogin,managed:true,parent:()=>mainWindow,
-    log:emitLog,change:snapshot=>{
+    log:emitLog,change:(snapshot,probe)=>{
+      monitor?.accounts('瓜子',snapshot,probe);
       if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('guazi:accounts',snapshot);
       quoteRecovery.changed();
       if(snapshot.some(a=>a.status==='authenticated')&&quoteReplay?.report?.state==='blocked'&&quoteReplay.report.blocked==='CAPTCHA_REQUIRED')
@@ -1928,6 +1936,8 @@ function initializeQuotePool(){
     request:async(a,input,scope)=>{
       if(a.provider==='guazi'){
         const result=await guaziService.quote(input,scope);
+        if(result.code==='RATE_LIMITED')monitor?.alert(result.limitScope==='account'
+          ? '瓜子｜'+a.label+' 估价次数受限，已进入冷却。' : '瓜子平台限流，非单个账号限制。');
         const status=result.code==='CAPTCHA_REQUIRED'?'verification-required':
           ['AUTH_REQUIRED','NO_ACCOUNT'].includes(result.code)?'signed-out':null;
         if(status && guaziAccounts.get(a.id).status!==status){
@@ -2003,6 +2013,7 @@ function accountSnapshot() {
 }
 
 function publishAccounts() {
+  monitor?.accounts('车300',accounts);
   quoteRecovery.changed();
 
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('che300:accounts', accountSnapshot());
@@ -2131,6 +2142,7 @@ function recordAccountRequest() {
 function markAccountRateLimited(id) {
   const account = accounts.find(item => item.id === id);
   if (!account) return;
+  monitor?.alert('车300｜'+account.label+' 估价频率受限，进入一小时冷却。');
   account.cooldownUntil = Date.now() + 60 * 60 * 1000;
   account.status = 'cooldown';
   dataStore.db.prepare('UPDATE service_accounts SET cooldown_until = ? WHERE id = ?')
@@ -2252,10 +2264,12 @@ async function getSessionState() {
 
 app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIconPath);
+  monitor=startMonitor(applicationDataDir,emitLog);
+  ipcMain.on('health:pong',event=>monitor?.pong(event));
   initializeDataStore();
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
-    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog,emitLog);
+    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog,emitLog,p=>monitor?.alert(quoteVoiceAlert(p)));
   } catch (error) {
     // Preserve damaged or read-only operator data without taking the quote board down.
     emitLog('语音库未打开，估价功能不受影响',{message:error.message});
@@ -2390,6 +2404,7 @@ app.whenReady().then(async () => {
 const quitPolicy = require('./windows-quit').windowQuitPolicy({
   app, platform: process.platform, windows: () => BrowserWindow.getAllWindows(),
   tasks: [
+    ['停止飞书告警', () => monitor?.close()],
     ['停止报价恢复', () => quoteRecovery.close()],
     ['停止语音子进程', () => voiceLibrary?.close()],
     ['停止直播采集', () => douyinBridgeSession?.disconnect()],

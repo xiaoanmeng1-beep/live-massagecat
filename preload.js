@@ -1,5 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+ipcRenderer.on('health:ping',()=>ipcRenderer.send('health:pong'));
+
 contextBridge.exposeInMainWorld('desktop', {
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
