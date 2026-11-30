@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(valuation_voice LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_subdirectory("${QWEN_SOURCE}" qwentts)
+add_executable(valuation-voice worker.cpp)
+target_compile_definitions(valuation-voice PRIVATE GGML_MAX_NAME=128)
+target_link_libraries(valuation-voice PRIVATE qwen-core yyjson)
+target_include_directories(qwen-core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/qwentts")

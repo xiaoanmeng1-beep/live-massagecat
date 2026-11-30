@@ -280,6 +280,16 @@
     </section>
     </details>
 
+    <details class="settings-group"><summary>估价学习模型</summary>
+      <div class="settings-body">
+        <div class="failure-tools">
+          <button type="button" id="quoteModelExport">导出模型</button>
+          <button type="button" id="quoteModelImport">导入并接着学</button>
+        </div>
+        <p>换电脑前导出 .qmodel 文件，在另一台导入。学完再次导出，带走最新成果。</p>
+        <p id="quoteModelStatus" role="status"></p>
+      </div>
+    </details>
     <details class="settings-group diagnostics">
     <summary>运行日志</summary>
     <section class="log-panel">
@@ -336,6 +346,7 @@
   <script src="./board-height.js"></script>
   <script src="./guazi-view.js"></script>
   <script src="./quote-settings-view.js"></script>
+  <script src="./quote-model-view.js"></script>
   <script src="./failure-view.js"></script>
   <script src="./voice-playback.js"></script>
   <script src="./live-voice.js"></script>

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { CaptureBrowserOwner } = require('./bridge-browser.cjs');
 
 function normalizeRoom(room) {
   const raw = String(room || '').trim();
@@ -35,6 +36,7 @@ class DouyinBridgeProcess {
     this.ready = false;
     this.capture = null;
     this.readyWaiters = new Set();
+    this.privateBrowser = process.platform === 'win32' ? new CaptureBrowserOwner(dataDirectory) : null;
   }
 
   get roomFile() {
@@ -88,12 +90,18 @@ class DouyinBridgeProcess {
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
+        DOUYIN_MANAGED_BROWSER: this.privateBrowser ? '1' : '0',
         DOUYIN_BRIDGE_DATA_DIR: this.dataDirectory
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc']
     });
     this.child = child;
     child.on('message', msg => {
+      if (child===this.child && this.state!=='stopping' && msg?.type==='open-private-browser'
+        && /^\d{5,25}$/.test(msg.room) && typeof msg.room==='string') {
+        const report=error=>this.onOutput('打开专用直播窗口失败：'+error.message,'stderr');
+        try { this.privateBrowser?.open(msg.room,report); } catch(error) { report(error); }
+      }
       if (child===this.child && this.state!=='stopping' && msg?.type==='capture-status'
         && ['opening','waiting-chat','listening'].includes(msg.phase) && normalizeRoom(msg.room)) {
         this.capture={room:msg.room,phase:msg.phase};
@@ -194,6 +202,8 @@ class DouyinBridgeProcess {
       }
     });
   }
+
+  closeOwnedBrowser() { this.privateBrowser?.close(); }
 
   stop() {
     const child = this.child;

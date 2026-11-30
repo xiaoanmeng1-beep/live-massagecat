@@ -10,7 +10,10 @@ class Lane{
   start(){
     if(this.child)return;
     const script=path.join(__dirname,'app','tts','resident.py').replace(/\.asar([/\\])/i,'.asar.unpacked$1');
-    const c=this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    this.nativeWin=process.platform==='win32'&&typeof this.lib.windowsWorker==='function';
+    this.winRef=null;
+    const c=this.nativeWin?this.spawnChild(this.lib.windowsWorker(),[],{cwd:this.lib.engine,stdio:['pipe','pipe','pipe'],windowsHide:true}):
+      this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.child=c;let errors='';
     c.stderr.on('data',d=>{errors=(errors+d).slice(-1200)});c.stdin.on('error',()=>{});
     const lost=()=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.profile=null;this.finish(Error(errors.trim().split('\n').pop()||'本地语音进程已退出'))};
@@ -20,8 +23,8 @@ class Lane{
       const job=this.job;if(!job||job.req.id!==m.id)return;
       if(m.stage){if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
-      else if(m.error)this.finish(Error(m.error));
-      else{this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
+      else if(m.error){this.winRef=null;this.finish(Error(m.error))}
+      else{this.winRef=job.req.refId;this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
     });
   }
   begin(job){
@@ -29,7 +32,8 @@ class Lane{
     try{this.start();if(this.loaded!==job.req.engine)this.loaded=null;
       if(this.profile!==profileKey(job.req))this.profile=null;
       this.timer=setTimeout(()=>this.child?.kill('SIGKILL'),360000);this.timer.unref();
-      this.child.stdin.write(JSON.stringify(job.req)+'\n');
+      const payload=this.nativeWin&&this.winRef!==job.req.refId?{...job.req,refWav:this.lib.referenceAudio(job.req.refId).toString('base64')}:job.req;
+      this.child.stdin.write(JSON.stringify(payload)+'\n');
     }catch(e){this.finish(e)}
   }
   finish(err,bytes){const job=this.job;if(!job)return;this.job=null;clearTimeout(this.timer);clearTimeout(this.abortTimer);this.notify(job,err,bytes)}

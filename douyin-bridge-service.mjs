@@ -4,7 +4,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import browserLauncher from './bridge-browser.cjs';
+const {spawnPrivateBrowser}=browserLauncher;
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startWSServer } from './bridge-ws.mjs';
 import { RoomChatAvatars,roomWireTap } from './douyin-chat-avatars.mjs';
@@ -14,17 +15,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_DATA_DIR = process.env.DOUYIN_BRIDGE_DATA_DIR || __dirname;
 fs.mkdirSync(BRIDGE_DATA_DIR, { recursive: true });
 const ROOM_FILE = path.join(BRIDGE_DATA_DIR, '.bridge-room');
-const CHROME_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-];
+
 
 // —— 纯解析函数（供测试） ——
 
@@ -297,19 +288,13 @@ async function findTarget(room) {
 }
 
 async function launchStandaloneChrome(room) {
-  const exe = CHROME_CANDIDATES.find(p => fs.existsSync(p));
-  if (!exe) throw new Error('没有可用的 CDP 浏览器，也未找到 Chrome/Edge 可执行文件');
-  const dir = path.join(BRIDGE_DATA_DIR, '.bridge-profile');
-  fs.mkdirSync(dir, { recursive: true });
   console.log('[' + stamp() + '] 弹出直播间窗口(:9223)…用于显示直播间');
-  spawn(exe, [
-    '--remote-debugging-port=9223', '--user-data-dir=' + dir,
-    '--no-first-run', '--no-default-browser-check', '--lang=zh-CN',
-    '--window-position=120,90', '--window-size=1180,800',
-    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-    '--disable-background-timer-throttling', '--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion',
-    'https://live.douyin.com/' + room
-  ], { detached: true, stdio: 'ignore' }).unref();
+  if(process.platform==='win32' && process.send && process.env.DOUYIN_MANAGED_BROWSER==='1'){
+    // The desktop parent owns this private browser even across room disconnects.
+    process.send({type:'open-private-browser',room});
+  }else{
+    spawnPrivateBrowser(BRIDGE_DATA_DIR,room,true).unref();
+  }
   for (let i = 0; i < 50; i++) {
     await sleep(500);
     try { await getJson('http://127.0.0.1:9223/json/version'); return } catch { }

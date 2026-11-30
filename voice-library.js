@@ -51,8 +51,13 @@ class VoiceLibrary{
     this.state=next;
   }
   refs(state){return state?[state.draft?.clip,...scenes.flatMap(s=>state.scenes[s].rows.map(r=>r.clip))].filter(Boolean):[]}
+  windowsWorker(){return path.join(process.resourcesPath||__dirname,'voice-win','valuation-voice.exe')}
   python(){return path.join(this.engine,'.venv','bin','python')}
   installed(engine='design'){
+    if(process.platform==='win32'){
+      if(engine!=='base'||!fs.existsSync(this.windowsWorker()))return false;
+      try{return require('./app/tts/windows-model.json').files.every(f=>fs.statSync(path.join(this.engine,f.name)).size===f.size)}catch{return false}
+    }
     const folder=engine==='base'?'model-base':'model';
     return process.platform==='darwin'&&fs.existsSync(this.python())&&fs.existsSync(path.join(this.engine,'generate.py'))
       &&['model.safetensors','speech_tokenizer/model.safetensors'].every(f=>fs.existsSync(path.join(this.engine,folder,f)));

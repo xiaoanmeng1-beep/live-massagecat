@@ -1,18 +1,31 @@
 const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { resolveDataDirectory, configureWindowsStorage, initializePortableDatabase } = require('./portable-data');
 const appIconPath = path.join(__dirname, 'app', 'icon.png');
-// Keep the same Electron profile (including login sessions) across the display-name change.
-const profilePath = app.getPath('userData');
-const sessionPath = app.getPath('sessionData');
-app.setName('2CatPrice');
-app.setPath('userData', profilePath);
-app.setPath('sessionData', sessionPath);
+const applicationDataDir = resolveDataDirectory({packaged:app.isPackaged, platform:process.platform,
+  executable:app.getPath('exe'), projectRoot:__dirname, portableDirectory:process.env.PORTABLE_EXECUTABLE_DIR});
+if (app.isPackaged && process.platform === 'win32') {
+  app.setName('2CatPrice');
+  try {
+    configureWindowsStorage(app, applicationDataDir);
+  } catch (error) {
+    dialog.showErrorBox('估价应用的数据目录不可用',
+      '请检查安装位置的可用空间及读写权限，或选一个当前用户可写的目录安装。\n' + applicationDataDir + '\n' + error.message);
+    app.exit(1);
+    return; // Do not bring up a session using Electron's default storage.
+  }
+} else {
+  // Keep existing macOS and source-run profiles across the display-name change.
+  const profile = app.getPath('userData'), sessions = app.getPath('sessionData');
+  app.setName('2CatPrice');
+  app.setPath('userData', profile);
+  app.setPath('sessionData', sessions);
+}
 const { decodePriceImage, selfTest } = require('./price-decoder');
 const { DataStore } = require('./data-store');
 const { applyCatalogAdditions } = require('./catalog-additions');
 const { randomUUID } = require('node:crypto');
-const { resolveDataDirectory, initializePortableDatabase } = require('./portable-data');
 const { QuoteBoard, boardVoiceLink, makeParser, attemptLiveMatch } = require('./live-board');
 const { registerFailureIpc } = require('./failure-ipc');
 const { reasonLabels: voiceReasonLabels } = require('./app/live-voice');
@@ -36,6 +49,7 @@ const { readQuoteInterval, registerQuoteSettingsIpc } = require('./quote-setting
 const { GuaziAccounts, registerGuaziLoginIpc } = require('./guazi-electron');
 const { GuaziService, sourceVehicle } = require('./guazi-service');
 const { QuoteLearning } = require('./quote-learning');
+const { registerQuoteModelIpc } = require('./quote-model-ipc');
 const { QuoteAccountPool } = require('./quote-account-pool');
 const { quoteAvailability } = require('./quote-availability');
 const { QuoteReplay } = require('./quote-replay');
@@ -364,7 +378,8 @@ function createMainWindow() {
     }
   });
 
-  const resetBoardVoice=()=>{boardSpeech.reset();voiceLibrary?.endLive()};
+  quitPolicy.bindMain(mainWindow);
+  const resetBoardVoice=()=>{if(!quitPolicy.exiting){boardSpeech.reset();voiceLibrary?.endLive()}};
   mainWindow.webContents.on('did-start-navigation',(_e,_url,inPlace,main)=>{if(main&&!inPlace)resetBoardVoice()});
   mainWindow.webContents.on('render-process-gone',resetBoardVoice);
   mainWindow.webContents.once('destroyed',resetBoardVoice);
@@ -1284,10 +1299,10 @@ async function getVehiclePhoto(window, defer = false) {
 }
 
 function initializeDataStore() {
-  const directory = resolveDataDirectory({ packaged: app.isPackaged, platform: process.platform,
-    executable: app.getPath('exe'), projectRoot: __dirname,
-    portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR });
-  const bundledDatabase = path.join(__dirname, 'app', 'catalog-seed.sqlite');
+  const directory = applicationDataDir;
+  const bundledDatabase = app.isPackaged && process.platform === 'win32'
+    ? path.join(process.resourcesPath, 'defaults', 'catalog-seed.sqlite')
+    : path.join(__dirname, 'app', 'catalog-seed.sqlite');
   const databaseFile = initializePortableDatabase(directory,
     path.join(app.getPath('userData'), 'valuation.sqlite'), bundledDatabase);
   dataStore = new DataStore(databaseFile);
@@ -1889,7 +1904,9 @@ function initializeGuazi() {
   // Historical real responses may seed the same shared model once. Neither
   // replayed cache reads nor repeated live cache hits create training samples.
   setImmediate(()=>{
-    const rows=dataStore.db.prepare('SELECT cache_key,payload FROM quotes ORDER BY fetched_at DESC LIMIT 1000').all();
+    // An imported checkpoint continues from its own history, not this computer’s old cache.
+    const since=dataStore.getSetting('shadow.portable.backfillSince',0);
+    const rows=dataStore.db.prepare('SELECT cache_key,payload FROM quotes WHERE fetched_at >= ? ORDER BY fetched_at DESC LIMIT 1000').all(since);
     for(const row of rows) {
       try {
         if(row.cache_key.startsWith('guazi:'))continue;
@@ -2289,6 +2306,7 @@ app.whenReady().then(async () => {
     return guaziAccounts.login(id);
   });
   registerQuoteSettingsIpc(ipcMain, dataStore, board);
+  registerQuoteModelIpc(ipcMain, dialog, ()=>mainWindow, quoteLearning, applicationDataDir);
   ipcMain.handle('live:status', getLiveStatus);
   ipcMain.handle('live:connect', connectDouyinBridge);
   ipcMain.handle('live:disconnect', () => douyinBridgeSession.disconnect());
@@ -2365,17 +2383,19 @@ app.whenReady().then(async () => {
   })().catch(error=>emitLog('报价回归启动失败',{message:error.message}));
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (!quitPolicy.exiting && BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
 });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
-
-app.on('before-quit', () => {
-  quoteRecovery.close();
-  voiceLibrary?.close();
-  guaziAccounts?.close();
-  douyinBridgeSession?.disconnect();
+const quitPolicy = require('./windows-quit').windowQuitPolicy({
+  app, platform: process.platform, windows: () => BrowserWindow.getAllWindows(),
+  tasks: [
+    ['停止报价恢复', () => quoteRecovery.close()],
+    ['停止语音子进程', () => voiceLibrary?.close()],
+    ['停止直播采集', () => douyinBridgeSession?.disconnect()],
+    ['关闭专用采集浏览器', () => douyinBridgeProcess?.closeOwnedBrowser()],
+    ['取消当前报价请求', () => { if (process.platform === 'win32') quoteRequests.cancel(); }],
+    ['关闭账号窗口', () => guaziAccounts?.close()]
+  ],
+  onError: (label, e) => console.warn('[quit]', label, e.message)
 });

@@ -89,6 +89,11 @@
     try {
       const record = await imageRecord();
       if (record) await show(record, false);
+      else if (window.valuationInstallBanner) {
+        const {name,mime,data}=window.valuationInstallBanner;
+        const blob=new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:mime});
+        await show({name,blob},true);
+      }
     } catch { hint.textContent = '上次的图片读取失败，请重新选择。'; }
     finally { choose.disabled = false; }
   })();

@@ -1,0 +1,10 @@
+{
+  "model": "Qwen3-TTS-12Hz-1.7B-Base",
+  "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+  "repository": "Serveurperso/Qwen3-TTS-GGUF",
+  "hosts": ["https://hf-mirror.com","https://huggingface.co"],
+  "files": [
+    {"name":"qwen-talker-1.7b-base-Q4_K_M.gguf","size":1219245248,"sha256":"ea393ebaf2167ea23ce9fc18b093822851358a950d7075cd47ab4f6ce23e887d"},
+    {"name":"qwen-tokenizer-12hz-BF16.gguf","size":358980384,"sha256":"cc04d7352ff4cb339435cdccf59cf38e6e92f3cf789bc94a6a1b467093bafa18"}
+  ]
+}

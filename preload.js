@@ -71,6 +71,8 @@ contextBridge.exposeInMainWorld('desktop', {
   getQuoteBoard: () => ipcRenderer.invoke('live:board'),
   getFeaturedPhoto: id => ipcRenderer.invoke('live:featured-photo', id),
   resumeQuotes: () => ipcRenderer.invoke('live:resume-quotes'),
+  exportQuoteModel: () => ipcRenderer.invoke('quote-model:export'),
+  importQuoteModel: () => ipcRenderer.invoke('quote-model:import'),
   getQuoteSettings: () => ipcRenderer.invoke('live:quote-settings'),
   setQuoteInterval: seconds => ipcRenderer.invoke('live:set-quote-interval', seconds),
   onQuoteBoard: cb => ipcRenderer.on('live:board', (_event, snapshot) => cb(snapshot)),
