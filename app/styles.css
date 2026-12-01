@@ -1462,3 +1462,5 @@ button.form-row {
 #voiceHealthStep,#voiceHealthElapsed {margin:5px 0;}
 #voiceHealthElapsed {opacity:.8;}
 .voice-health-verdict[data-outcome="failed"] h4 {color:#a02b27;}
+#voiceHealthCopyFallback {box-sizing:border-box;width:100%;min-height:160px;resize:vertical;font:12px/1.5 monospace;}
+#voiceHealthStep {white-space:pre-line;overflow-wrap:anywhere;}

@@ -9,7 +9,7 @@ const result=(state,title,evidence=[],actions=[])=>({state,title,evidence,action
 function verdict(job,hardware={}){
  const unknown=()=>result('unknown','证据不足，尚未定位',['需要真实任务的连续资源采样；文件校验不代表性能验收。'],['保持应用运行，让当前任务继续采样；卡住时导出报告。']);
  if(!job)return {summary:'等待真实任务，尚未判断 CPU 或内存',cpu:unknown(),memory:unknown(),rules:RULES};
- const code=Number.isInteger(job.exitCode)?job.exitCode>>>0:null,all=job.samples||[];
+ const code=Number.isInteger(job.exitCode)?job.exitCode>>>0:null,all=(job.samples||[]).filter(s=>!number(job.segment)||(s.segment||0)===job.segment);
  // Separate process lifetimes/resumed runs, even if Windows reuses a PID.
  const last=all.at(-1),samples=all.filter(s=>s.pid===last?.pid&&(s.segment||0)===(last?.segment||0));
  let cpuObs=0,cpuTotal=0,computeObs=0,busyRun=0,busyMax=0,systemRun=0,systemMax=0;

@@ -2,6 +2,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include <map>
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
@@ -9,6 +10,26 @@
 static std::mutex output_mutex, health_mutex;
 static std::string health_id;
 static std::atomic<int> health_threads{0};
+using HealthClock=std::chrono::steady_clock;
+static std::string health_operation="idle";
+static HealthClock::time_point health_op_at,health_generation_at,health_frame_at;
+static bool health_generating=false,health_generation_started=false;
+static int health_frames=0;
+static double health_generation_ms=0;
+static std::map<std::string,double> health_costs;
+static double health_ms(HealthClock::time_point at){return std::chrono::duration<double,std::milli>(HealthClock::now()-at).count();}
+static void health_op(const char* op){
+ std::lock_guard<std::mutex> lock(health_mutex);
+ if(health_id.empty())return;
+ health_costs[health_operation]+=health_ms(health_op_at);
+ health_operation=op;health_op_at=HealthClock::now();
+}
+static void health_generation(bool start){
+ std::lock_guard<std::mutex> lock(health_mutex);
+ health_generating=start;
+ if(start){health_generation_started=true;health_generation_at=health_frame_at=HealthClock::now();health_frames=0;}
+ else health_generation_ms=health_ms(health_generation_at);
+}
 static void health_emit(const char* phase, int chunk=0, int total=0) {
  std::lock_guard<std::mutex> lock(health_mutex);
  if(health_id.empty())return;
@@ -18,6 +39,18 @@ static void health_emit(const char* phase, int chunk=0, int total=0) {
  yyjson_mut_obj_add_str(d,h,"phase",phase);
  if(chunk>0){yyjson_mut_obj_add_int(d,h,"chunk",chunk);yyjson_mut_obj_add_int(d,h,"chunks",total);}
  yyjson_mut_obj_add_int(d,h,"threads",health_threads.load());
+ yyjson_mut_obj_add_int(d,h,"diagnosticVersion",1);
+ yyjson_mut_obj_add_strcpy(d,h,"operation",health_operation.c_str());
+ yyjson_mut_obj_add_real(d,h,"operationMs",health_ms(health_op_at));
+ for(const auto& pair:std::initializer_list<std::pair<const char*,const char*>>{{"prompt","promptMs"},{"prefill","prefillMs"},{"talker","talkerMs"},{"predictor-build","predictorBuildMs"},{"predictor","predictorMs"},{"reference","referenceMs"},{"model-load","modelLoadMs"}}){
+  const char* op=pair.first;
+  yyjson_mut_obj_add_real(d,h,pair.second,health_costs[op]+(health_operation==op?health_ms(health_op_at):0));
+ }
+ if(health_generation_started){
+  yyjson_mut_obj_add_int(d,h,"frames",health_frames);
+  yyjson_mut_obj_add_real(d,h,"frameAgeMs",health_ms(health_frame_at));
+  yyjson_mut_obj_add_real(d,h,"generationMs",health_generating?health_ms(health_generation_at):health_generation_ms);
+ }
 #ifdef _WIN32
  auto proc=GetCurrentProcess();FILETIME c,e,k,u;ULARGE_INTEGER v;
  if(GetProcessTimes(proc,&c,&e,&k,&u)){
@@ -53,21 +86,28 @@ static void health_emit(const char* phase, int chunk=0, int total=0) {
 }
 static void health_log(qt_log_level level,const char* text,void*) {
  // Preserve upstream diagnostic output locally, export only structured allowlisted data.
- fprintf(stderr,"%s\n",text);
  int a=0,b=0;
+ char op[32]{};
+ if(sscanf(text,"[VoiceHealth] op %31s",op)==1){health_op(op);return;}
+ if(sscanf(text,"[VoiceHealth] frame %d",&a)==1){
+  std::lock_guard<std::mutex> lock(health_mutex);
+  if(a>health_frames){health_frames=a;health_frame_at=HealthClock::now();}return;
+ }
+ fprintf(stderr,"%s\n",text);
  const char* th=strstr(text,"CPU threads: ");if(th&&sscanf(th,"CPU threads: %d",&a)==1)health_threads=a;
  if(sscanf(text,"[VoiceHealth] chunk-start %d %d",&a,&b)==2)health_emit("chunk-start",a,b);
  else if(sscanf(text,"[VoiceHealth] chunk-end %d %d",&a,&b)==2)health_emit("chunk-end",a,b);
- else if(!strcmp(text,"[VoiceHealth] decode-allocate"))health_emit("decode-allocate");
- else if(!strcmp(text,"[VoiceHealth] decode-compute"))health_emit("decode-compute");
- else if(!strcmp(text,"[VoiceHealth] decode-computed"))health_emit("decode-computed");
- else if(!strcmp(text,"[VoiceHealth] decode-copy"))health_emit("decode-copy");
- else if(strstr(text,"[Pipeline] Generation done"))health_emit("decoding");
+ else if(!strcmp(text,"[VoiceHealth] decode-allocate")){health_op("decode-allocate");health_emit("decode-allocate");}
+ else if(!strcmp(text,"[VoiceHealth] decode-compute")){health_op("decode-compute");health_emit("decode-compute");}
+ else if(!strcmp(text,"[VoiceHealth] decode-computed")){health_op("idle");health_emit("decode-computed");}
+ else if(!strcmp(text,"[VoiceHealth] decode-copy")){health_op("decode-copy");health_emit("decode-copy");}
+ else if(strstr(text,"[Pipeline] Generation done")){health_generation(false);health_op("codec");health_emit("decoding");}
 }
 struct HealthScope {
  std::mutex mutex;std::condition_variable cv;bool done=false;std::thread sampler;
  HealthScope(const std::string&id){
-  {std::lock_guard<std::mutex> lock(health_mutex);health_id=id;}
+  {std::lock_guard<std::mutex> lock(health_mutex);health_id=id;health_operation="idle";
+   health_op_at=HealthClock::now();health_frames=0;health_generation_started=health_generating=false;health_generation_ms=0;health_costs.clear();}
   health_emit("sample");
   sampler=std::thread([this]{std::unique_lock<std::mutex> lock(mutex);
    while(!cv.wait_for(lock,std::chrono::seconds(2),[this]{return done;}))health_emit("sample");});

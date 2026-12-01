@@ -12,11 +12,11 @@ app.whenReady().then(async()=>{
  const job={kind:'selftest',created:10000,phase:'decode-compute',status:'running',samples:Array.from({length:41},(_,i)=>({at:10000+i*2000,pid:4,phase:'decode-compute',threads:2,cpuMs:i*3600,freeMB:300,commitUsedMB:19600,commitLimitMB:20000}))};
  const result=shortReport(job,check,hw,{limited:true,now:90000});
  const html='<!doctype html><meta charset="utf-8"><base href="'+pathToFileURL(path.join(root,'app')+path.sep).href+'"><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="frosted-theme.css"><body style="display:block;overflow:auto;padding:16px"><main class="account-column">'+fragment+'</main>'+
- '<script>window.result='+JSON.stringify(result)+';window.calls=0;window.desktop={voiceHealth:{state:async()=>({diagnostic:{phase:"idle"}}),onState:fn=>window.updateHealth=fn,check:()=>{calls++;return new Promise((r,j)=>{window.finishCheck=r;window.failCheck=j})}}};</script><script src="voice-health-view.js"></script></body>';
+ '<script>window.result='+JSON.stringify(result)+';window.calls=0;window.copies=0;window.desktop={voiceHealth:{state:async()=>({diagnostic:{phase:"idle"}}),copyReport:async()=>{if(window.copyFail)throw Error("fixture");copies++;return true},onState:fn=>window.updateHealth=fn,check:()=>{calls++;return new Promise((r,j)=>{window.finishCheck=r;window.failCheck=j})}}};</script><script src="voice-health-view.js"></script></body>';
  const file=path.join(tmp,'index.html');fs.writeFileSync(file,html);const w=new BrowserWindow({show:false,width:440,height:820,webPreferences:{sandbox:true,backgroundThrottling:false}});
  const js=s=>w.webContents.executeJavaScript(s);await w.loadFile(file);
  assert.equal(await js('voiceHealthPanel.hidden'),false);
- assert.equal(await js('voiceHealthPanel.querySelectorAll("button").length'),1);
+ assert.equal(await js('[...voiceHealthPanel.querySelectorAll("button")].filter(b=>!b.hidden).length'),1);
  assert.equal(await js('voiceHealthPanel.querySelectorAll("select,details").length'),0);
  assert.equal(await js('voiceHealthReport.hidden'),true);
  assert.ok(await js('voiceHealthRun.getBoundingClientRect().height>20'));
@@ -29,12 +29,19 @@ app.whenReady().then(async()=>{
  assert.equal(await js('voiceHealthBar.hasAttribute("value")'),false);assert.match(await js('voiceHealthStep.textContent'),/3\/4.*生成音频/);
  await new Promise(r=>setTimeout(r,1100));assert.match(await js('voiceHealthElapsed.textContent'),/已用 10 秒/);
  fs.writeFileSync(path.join(root,'dist/voice-health-progress-027.png'),(await w.webContents.capturePage()).toPNG());
- await js('finishCheck({phase:"done",message:"检查完成",result})');await js('Promise.resolve()');
+ await js('window.done={phase:"done",message:"检查完成",result,reportText:"VOICE_DIAG_V1 fixture report"};finishCheck(done)');await js('Promise.resolve()');
  assert.equal(await js('voiceHealthRun.disabled'),false);assert.equal(await js('voiceHealthReport.hidden'),false);assert.equal(await js('voiceHealthProgress.hidden'),true);
  assert.equal(await js('voiceHealthReport.dataset.outcome'),'failed');
  assert.equal(await js('voiceHealthVerdict.textContent'),'CPU 和内存都有问题');
  assert.equal(await js('voiceHealthCPU.dataset.state'),'problem');assert.equal(await js('voiceHealthMemory.dataset.state'),'problem');
  assert.match(await js('voiceHealthCPU.textContent'),/建议/);assert.match(await js('voiceHealthMemory.textContent'),/建议/);
+ assert.equal(await js('voiceHealthCopy.hidden'),false);await js('voiceHealthCopy.click()');await js('Promise.resolve()');assert.equal(await js('copies'),1);
+ assert.match(await js('voiceHealthCopyStatus.textContent'),/已复制/);
+ await js('updateHealth({diagnostic:done})');assert.match(await js('voiceHealthCopyStatus.textContent'),/已复制/);
+ await js('window.copyFail=true;voiceHealthCopy.click()');await js('Promise.resolve()');
+ assert.equal(await js('voiceHealthCopyFallback.hidden'),false);assert.equal(await js('voiceHealthCopyFallback.value'),'VOICE_DIAG_V1 fixture report');
+ await js('updateHealth({diagnostic:done})');assert.equal(await js('voiceHealthCopyFallback.hidden'),false);
+ await js('window.copyFail=false;voiceHealthCopyFallback.hidden=true;voiceHealthCopy.click()');await js('Promise.resolve()');
  assert.doesNotMatch(await js('voiceHealthPanel.innerText'),/刷新基础检查|完整校验模型|导出报告|任务记录|SHA-256|Error invoking/);
  assert.ok(await js('document.documentElement.scrollWidth<=innerWidth'));
  await new Promise(r=>setTimeout(r,300));
@@ -42,6 +49,13 @@ app.whenReady().then(async()=>{
  await js('voiceHealthRun.click();failCheck(new Error("Error invoking remote method SECRET"))');await js('Promise.resolve()');
  assert.equal(await js('voiceHealthRun.disabled'),false);assert.doesNotMatch(await js('voiceHealthNotice.textContent'),/SECRET|Error invoking/);
  assert.match(await js('voiceHealthNotice.textContent'),/未响应/);
- console.log('Voice health UI: bottom placement, real progress, live elapsed time, failure result, single button and narrow layout passed.');app.quit();
+ // Check the actual main-window IPC handler without changing the system clipboard.
+ const handlers=new Map();let copied='';const library={pool:{},health:{diagnostic:{reportText:'VOICE_DIAG_V1 main report'},scan:async()=>{}}};
+ require('../voice-library').registerVoiceIpc({handle:(k,f)=>handlers.set(k,f)},library,()=>w,null,()=>{},()=>{},text=>copied=text);
+ const copy=handlers.get('voice:health-copy'),event={sender:w.webContents,senderFrame:w.webContents.mainFrame};
+ assert.throws(()=>copy({...event,senderFrame:{}}),/主窗口/);
+ assert.equal(copy(event,'arbitrary renderer text'),true);assert.equal(copied,'VOICE_DIAG_V1 main report');
+ library.health.diagnostic={};assert.throws(()=>copy(event),/完成一次检查/);
+ console.log('Voice health UI: bottom placement, progress, one primary button, result copy/fallback, IPC guard and narrow layout passed.');app.quit();
 }).catch(e=>{console.error(e);app.exit(1)});
 app.on('quit',()=>fs.rmSync(tmp,{recursive:true,force:true}));

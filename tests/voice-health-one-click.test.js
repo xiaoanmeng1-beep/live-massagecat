@@ -60,14 +60,14 @@ test('缺声音来源直接报告设置原因，不谎报CPU或内存故障',asy
  const r=rig(t);r.lib.options=()=>{throw Error('请先在声音来源选择参考 WAV')};
  const result=await r.h.diagnose();a.equal(result.result.title,'声音来源未就绪');a.equal(result.result.cpu.state,'unknown');a.equal(r.counts().runs,0);
 });
-test('错误和无效音频以结论返回，不展示Electron异常或原始日志',async t=>{
- const r=rig(t);r.lib.pool.run=async()=>{throw Error('secret filesystem crash')};
- const result=await r.h.diagnose();a.equal(result.phase,'done');a.match(result.result.title,/引擎异常/);a.doesNotMatch(JSON.stringify(result),/secret|filesystem/);
+test('错误和无效音频以结论返回，保留脱敏原始错误供定位',async t=>{
+ const r=rig(t);r.lib.pool.run=async()=>{throw Error('ggml graph compute failed /private/path token=SECRET')};
+ const result=await r.h.diagnose();a.equal(result.phase,'done');a.match(result.result.title,/引擎异常/);a.doesNotMatch(JSON.stringify(result),/SECRET|private\/path/);a.match(result.reportText,/ggml graph compute failed/);
  r.lib.pool.run=async()=>Buffer.alloc(0);a.equal((await r.h.diagnose()).result.title,'引擎没有生成有效音频');
 });
 test('重复点击共享检查，优先分析原来的真实失败而非再运行模型',async t=>{
  const r=rig(t);let unblock;r.h.scan=()=>new Promise(resolve=>unblock=()=>{r.h.check={state:'basic-ok',files:[{sizeOK:true}]};resolve()});
- r.h.queued({id:'old'});r.h.finish('old',Error('OOM'));
+ r.h.queued({id:'old'});r.h.telemetry('old',{diagnosticVersion:1,operation:'decode-allocate'});r.h.finish('old',Error('OOM'));
  const first=r.h.diagnose(),second=r.h.diagnose();a.equal(first,second);unblock();await first;
  a.equal(r.h.diagnostic.result.source,'recorded-failure');a.equal(r.h.diagnostic.result.memory.state,'problem');a.equal(r.counts().runs,0);
  const third=r.h.diagnose();a.notEqual(third,first);unblock();await third;a.equal(r.counts().runs,0);
@@ -172,7 +172,7 @@ test('一键真实文件校验的进度来自读取字节，达到文件总长�
  a.ok(seen.every(p=>p.total===bytes.length&&p.completed<=p.total));
 });
 test('预热六分钟超时后点击检查直接分析原始卡点，不让用户再跑一次预热',async t=>{
- const r=rig(t);r.h.queued({id:'warm-timeout',warm:true});r.h.phase('warm-timeout','decode-compute');r.h.finish('warm-timeout',Error('语音任务执行超时（6分钟）'));
+ const r=rig(t);r.h.queued({id:'warm-timeout',warm:true});r.h.phase('warm-timeout','decode-compute');r.h.telemetry('warm-timeout',{diagnosticVersion:1,operation:'codec'});r.h.finish('warm-timeout',Error('语音任务执行超时（6分钟）'));
  const result=(await r.h.diagnose()).result;a.equal(result.source,'recorded-failure');a.equal(result.outcome,'failed');
  a.match(result.title,/预热失败/);a.match(result.detail,/生成已超时/);a.equal(r.counts().runs,0);
 });
@@ -185,7 +185,7 @@ test('有历史失败时，即使另一次测试有音频也不覆盖实际失�
 test('六分钟预热失败使用该次真实采样分开判断CPU、内存和两者并存',async t=>{
  for(const [cores,freeMB,commitUsedMB,cpu,memory] of [[1.8,4000,8000,'problem','not-observed'],[.1,300,19600,'not-observed','problem'],[1.8,300,19600,'problem','problem']]){
   const r=rig(t);active(r,{freeMB,commitUsedMB});const start=r.now();
-  r.onTick(()=>r.h.telemetry('existing',{cpuMs:(r.now()-start)*cores,threads:2,freeMB,commitUsedMB,commitLimitMB:20000}));
+  r.onTick(()=>r.h.telemetry('existing',{diagnosticVersion:1,operation:'codec',cpuMs:(r.now()-start)*cores,threads:2,freeMB,commitUsedMB,commitLimitMB:20000}));
   for(let n=0;n<180;n++)await r.h.pause(2000);
   r.h.finish('existing',Error('语音任务执行超时（6分钟）'));r.lib.pool.active=null;
   const result=(await r.h.diagnose()).result;a.equal(result.source,'recorded-failure');a.equal(result.outcome,'failed');

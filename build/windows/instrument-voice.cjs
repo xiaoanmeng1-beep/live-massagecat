@@ -11,6 +11,20 @@ module.exports=function prepare(root){
   assert.equal(s.split(from).length,count+1,'Instrumentation anchor drift: '+file);
   fs.writeFileSync(p,s.replace(from,to));
  }
+ // Observe the real frame append, not the cooperative cancellation callback.
+ // No sampling parameters, algorithms, model weights or thread counts change.
+ for(const [anchor,op] of [
+  ['    Timer t_build;','prompt'],
+  ['    Timer               t_prefill;','prefill'],
+  ['        Timer               t_talker;','talker'],
+  ['        if (!pipeline_tts_cp_graphs_ensure(pt, N, tail)) {','predictor-build'],
+  ['            Timer              t_pred;','predictor']
+ ])patch('pipeline-tts.cpp',anchor,'    qt_log(QT_LOG_INFO, "[VoiceHealth] op '+op+'");\n'+anchor);
+ for(const anchor of ['    s.perf.build_ms = t_build.ms();','    s.perf.prefill_ms = t_prefill.ms();',
+  '            const double ms = t_talker.ms();','                const double ms = t_pred.ms();'])
+  patch('pipeline-tts.cpp',anchor,'    qt_log(QT_LOG_INFO, "[VoiceHealth] op idle");\n'+anchor);
+ patch('pipeline-tts.cpp','                    s.all_codes.push_back(codes);',
+  '                    s.all_codes.push_back(codes);\n                    qt_log(QT_LOG_INFO, "[VoiceHealth] frame %zu", s.all_codes.size());');
  patch('codec-chunked-decode.h','std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);',
   'qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-start %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);\n        std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);\n        qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-end %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);');
  patch('pipeline-codec.cpp','ggml_backend_sched_reset(pc->sched);\n    if (!ggml_backend_sched_alloc_graph(pc->sched, graph))',

@@ -188,7 +188,7 @@ class VoiceLibrary{
     this.commit(next,scene?new Map([[clip,buf]]):undefined);if(!scene)this.draftBytes=buf;return this.snapshot();
   }
 }
-function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>{}){
+function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>{},copyDiagnostic=text=>require('electron').clipboard.writeText(text)){
   library.pool.log=log;
   const handle=(key,fn)=>ipc.handle('voice:'+key,(event,arg)=>{
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
@@ -198,6 +198,12 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
     const health=library.health;
     handle('health',()=>health.snapshot());
     handle('health-check',()=>health.diagnose());
+    handle('health-copy',()=>{
+      const report=health.diagnostic.reportText;
+      if(!report)throw Error('请先完成一次检查');
+      copyDiagnostic(report);
+      return true;
+    });
     health.onChange=state=>{const w=window();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send('voice:health',state)};
     void health.scan().catch(()=>{});
   }

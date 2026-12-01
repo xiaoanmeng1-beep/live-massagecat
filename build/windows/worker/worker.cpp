@@ -39,8 +39,7 @@ static void msg(const std::string&id,const char*k,const std::string& v="",int to
 static std::string str(yyjson_val*r,const char*k){auto*v=yyjson_get_str(yyjson_obj_get(r,k));return v?v:"";}
 static qt_context* model=nullptr;static qt_voice_ref voice{};static std::string cached;
 static std::atomic<bool> cancel{false};
-struct Meter{std::string id;int n=0;};
-static bool stop(void*user){auto*m=(Meter*)user;if(++m->n%4==0)msg(m->id,"stage","generating",m->n);return cancel.load();}
+static bool stop(void*){return cancel.load();}
 static qt_context* open_model(){qt_init_params cfg;qt_init_default_params(&cfg);
  cfg.talker_path="qwen-talker-1.7b-base-Q4_K_M.gguf";cfg.codec_path="qwen-tokenizer-12hz-BF16.gguf";cfg.device="CPU";cfg.codec_chunk_sec=6;
  return qt_init(&cfg);}
@@ -49,14 +48,14 @@ static void perform(yyjson_doc*d,const std::string&id){
  auto r=yyjson_doc_get_root(d);
  try{
  if(str(r,"engine")!="base")throw std::runtime_error("Windows 此包仅提供 Base");
- if(!model){msg(id,"stage","loading");model=open_model();if(!model)throw std::runtime_error(qt_last_error());}
+ if(!model){msg(id,"stage","loading");health_op("model-load");model=open_model();if(!model)throw std::runtime_error(qt_last_error());health_op("idle");}
  msg(id,"stage","preparing");
  auto refid=str(r,"refId"),text=str(r,"text"),refText=str(r,"refText");bool warm=yyjson_get_bool(yyjson_obj_get(r,"warm"));
  if(refid.empty())throw std::runtime_error("缺少参考音色");
  if(cached!=refid){auto bytes=un64(str(r,"refWav"));int n=0;
  std::unique_ptr<float,decltype(&free)> pcm(audio_read_mono_buf(bytes.data(),bytes.size(),24000,&n),free);
  if(!pcm||!n)throw std::runtime_error("参考 WAV 读取失败");
- qt_voice_ref next{};if(qt_extract_voice_ref(model,pcm.get(),n,&next))throw std::runtime_error(qt_last_error());
+ health_op("reference");qt_voice_ref next{};if(qt_extract_voice_ref(model,pcm.get(),n,&next))throw std::runtime_error(qt_last_error());health_op("idle");
  qt_voice_ref_free(&voice);voice=next;cached=refid;}
  if(warm)text="你好。";
  qt_tts_params p;qt_tts_default_params(&p);p.text=text.c_str();p.lang="chinese";
@@ -64,7 +63,7 @@ static void perform(yyjson_doc*d,const std::string&id){
  p.max_new_tokens=std::min(2048,std::max(60,int(12.5*(4+.65*chars))));p.seed=yyjson_get_int(yyjson_obj_get(r,"seed"));
  p.ref_spk_emb=voice.ref_spk_emb;p.ref_spk_dim=voice.ref_spk_dim;
  if(!refText.empty()){p.ref_codes=voice.ref_codes;p.ref_T=voice.ref_T;p.ref_text=refText.c_str();}
- Meter meter{id};p.cancel=stop;p.cancel_user_data=&meter;msg(id,"stage","generating",0);
+ p.cancel=stop;p.cancel_user_data=nullptr;msg(id,"stage","generating");health_generation(true);health_emit("sample");
  qt_audio a{};struct Release{qt_audio*a;~Release(){qt_audio_free(a);}} cleanup{&a};
  auto result=qt_synthesize(model,&p,&a);if(cancel){msg(id,"cancelled");}else{
  if(result)throw std::runtime_error(qt_last_error());
@@ -73,11 +72,11 @@ static void perform(yyjson_doc*d,const std::string&id){
  float peak=0;int last=0;
  for(int i=0;i<a.n_samples;i++){float x=a.samples[i];if(!std::isfinite(x))throw std::runtime_error("音频异常");peak=std::max(peak,std::abs(x));if(std::abs(x)>.002)last=i;}
  if(peak<.0001f)throw std::runtime_error("生成了静音");
- if(warm)msg(id,"done");else{msg(id,"stage","finishing");
+ if(warm){health_emit("sample");msg(id,"done");}else{health_emit("sample");msg(id,"stage","finishing");
  int n=std::min(a.n_samples,last+a.sample_rate/5+1);float scale=std::min(1.f,.88f/peak),prev=0;
  for(int i=0;i<n;i++){float x=a.samples[i];if(yyjson_get_bool(yyjson_obj_get(r,"clean"))){prev+=.76f*(x-prev);x=prev;}a.samples[i]=x*scale*std::min(1.f,std::min(i,n-1-i)/120.f);}
  msg(id,"done",b64(audio_encode_wav(a.samples,n,a.sample_rate)));}
- }}catch(const std::exception&e){if(cancel)msg(id,"cancelled");else msg(id,"error",e.what());}
+ }}catch(const std::exception&e){health_emit("sample");if(cancel)msg(id,"cancelled");else msg(id,"error",e.what());}
  yyjson_doc_free(d);
 }
 #ifdef _WIN32

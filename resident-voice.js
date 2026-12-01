@@ -1,6 +1,7 @@
 'use strict';
 const {spawn}=require('node:child_process'),path=require('node:path'),readline=require('node:readline');
 const {VoiceCapacity}=require('./voice-capacity');
+const {sanitize}=require('./voice-health-report');
 const {randomUUID}=require('node:crypto');
 const expired=job=>Number.isFinite(job.req.deadline)&&Date.now()>=job.req.deadline;
 const interrupted=()=>Object.assign(Error('已取消'),{cancelled:true});
@@ -14,9 +15,15 @@ class Lane{
     this.winRef=null;
     const c=this.nativeWin?this.spawnChild(this.lib.windowsWorker(),[],{cwd:this.lib.engine,stdio:['pipe','pipe','pipe'],windowsHide:true}):
       this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
-    this.child=c;let errors='';
-    c.stderr.on('data',d=>{errors=(errors+d).slice(-1200)});c.stdin.on('error',()=>{});
-    const lost=(code)=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.profile=null;const err=Error(this.timeoutKilled?'语音任务执行超时（6分钟）':errors.trim().split('\n').pop()||'本地语音进程已退出');if(Number.isInteger(code))err.exitCode=code;this.finish(err)};
+    this.child=c;
+    c.stderr.on('data',d=>{if(this.child!==c||!this.job)return;
+      this.stderrPending+=d.toString();
+      let n;while((n=this.stderrPending.indexOf('\n'))>=0){const line=this.stderrPending.slice(0,n);this.stderrPending=this.stderrPending.slice(n+1);this.captureLog(line)}
+      if(this.stderrPending.length>65536)this.stderrPending='[超长日志已省略]';
+    });c.stdin.on('error',()=>{});
+    const lost=(code,signal)=>{if(this.child!==c)return;this.flushLogs();this.child=null;this.loaded=null;this.profile=null;
+      if(!this.timeoutKilled)this.lib.health?.terminating(this.job?.req.id,code instanceof Error?'spawn-error':'process-exit',signal);
+      const err=code instanceof Error?code:Error(this.timeoutKilled?'语音任务执行超时（6分钟）':this.lastStderr||'本地语音进程已退出');if(Number.isInteger(code))err.exitCode=code;this.finish(err)};
     c.on('error',lost);c.on('exit',lost);
     readline.createInterface({input:c.stdout}).on('line',line=>{
       if(this.child!==c)return;let m;try{m=JSON.parse(line)}catch{return}
@@ -24,21 +31,24 @@ class Lane{
       if(m.health){this.lib.health?.telemetry(job.req.id,m.health);return}
       if(m.stage){this.lib.health?.phase(job.req.id,m.stage,{tokens:m.tokens});if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
-      else if(m.error){this.winRef=null;this.finish(Error(m.error))}
+      else if(m.error){this.winRef=null;this.lib.health?.terminating(job.req.id,'native-error');this.finish(Error(m.error))}
       else if(m.done===true||typeof m.wav==='string'){this.winRef=job.req.refId;this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
     });
   }
   begin(job){
-    this.job=job;this.timeoutKilled=false;
+    this.job=job;this.timeoutKilled=false;this.stderrPending='';this.lastStderr='';
     this.lib.health?.queued(job.req);this.lib.health?.phase(job.req.id,'starting');
     try{this.start();this.lib.health?.phase(job.req.id,'starting',{pid:this.child?.pid});if(this.loaded!==job.req.engine)this.loaded=null;
       if(this.profile!==profileKey(job.req))this.profile=null;
-      this.timer=setTimeout(()=>{this.timeoutKilled=true;this.child?.kill('SIGKILL')},360000);this.timer.unref();
+      this.timer=setTimeout(()=>{this.timeoutKilled=true;this.flushLogs();this.lib.health?.terminating(job.req.id,'execution-timeout','SIGKILL');this.child?.kill('SIGKILL')},360000);this.timer.unref();
       const payload=this.nativeWin&&this.winRef!==job.req.refId?{...job.req,refWav:this.lib.referenceAudio(job.req.refId).toString('base64')}:job.req;
       this.child.stdin.write(JSON.stringify(payload)+'\n');
     }catch(e){this.finish(e)}
   }
-  finish(err,bytes){const job=this.job;if(!job)return;this.job=null;clearTimeout(this.timer);clearTimeout(this.abortTimer);this.notify(job,err,bytes)}
+  captureLog(line){if(!this.job)return;this.lib.health?.nativeLog(this.job.req.id,line);
+    if(line.trim())this.lastStderr=sanitize(line,[this.job.req.text,this.job.req.refText,this.lib.reference?.refText,this.lib.engine]);}
+  flushLogs(){if(this.stderrPending)this.captureLog(this.stderrPending);this.stderrPending=''}
+  finish(err,bytes){const job=this.job;if(!job)return;this.flushLogs();this.job=null;clearTimeout(this.timer);clearTimeout(this.abortTimer);this.notify(job,err,bytes)}
   abort(){
     const job=this.job,c=this.child;if(!job||!c)return;
     c.stdin.write(JSON.stringify({cancel:job.req.id})+'\n');

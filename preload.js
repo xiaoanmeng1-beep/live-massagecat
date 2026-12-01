@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('desktop', {
   }:null,
   voiceHealth:process.platform==='win32'?{
     state:()=>ipcRenderer.invoke('voice:health'),check:()=>ipcRenderer.invoke('voice:health-check'),
+    copyReport:()=>ipcRenderer.invoke('voice:health-copy'),
     onState:cb=>ipcRenderer.on('voice:health',(_e,s)=>cb(s))
   }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),

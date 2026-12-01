@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {createHash,randomUUID}=require('node:crypto'),{execFile}=require('node:child_process');
 const {verdict}=require('./voice-health-verdict');
 const {inspectWav}=require('./voice-health-audio');
+const {OPERATIONS,NUMBERS,sanitize,errorRecord,safeSample,execution,diagnosticReport}=require('./voice-health-report');
 const manifest=require('./app/tts/windows-model.json');
 const stages={queued:'排队等待',starting:'启动引擎',loading:'加载模型',preparing:'准备参考音色',generating:'生成语音编码',decoding:'波形解码',
  'chunk-start':'解码分块开始','chunk-end':'解码分块完成','decode-allocate':'分配解码内存','decode-compute':'计算解码波形','decode-computed':'解码计算完成','decode-copy':'回传解码波形',finishing:'封装 WAV',waiting:'让出通道，等待报价',cancelling:'正在取消'};
@@ -12,16 +13,24 @@ const failureStatuses=new Set(['timeout','engine-error','memory-error','audio-er
 function retainedFailure(j){
  if(!j||!failureStatuses.has(j.status)||!['warm','quote','preview'].includes(j.kind)||!Object.hasOwn(stages,j.phase)||!Number.isFinite(j.created)||!Number.isFinite(j.ended))return null;
  const out={id:typeof j.id==='string'&&/^[\w-]{1,80}$/.test(j.id)?j.id:'previous',kind:j.kind,status:j.status,phase:j.phase,created:j.created,ended:j.ended,samples:[],spans:{}};
- for(const k of ['phaseAt','lastHeartbeatAt','textChars','outputSeconds','chunk','chunks'])if(bounded(j[k])!==undefined)out[k]=j[k];
+ for(const k of ['phaseAt','lastHeartbeatAt','textChars','outputSeconds','chunk','chunks','pid','segment'])if(bounded(j[k])!==undefined)out[k]=j[k];
  if(Number.isInteger(j.exitCode))out.exitCode=j.exitCode;
  for(const [k,v] of Object.entries(j.spans||{}))if(Object.hasOwn(stages,k)&&bounded(v)!==undefined)out.spans[k]=v;
  for(const s of (Array.isArray(j.samples)?j.samples:[]).slice(-180)){
   if(!s||!Object.hasOwn(stages,s.phase))continue;
   const v={phase:s.phase};
-  for(const k of ['at','pid','segment','cpuMs','freeMB','rssMB','privateMB','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB'])if(bounded(s[k])!==undefined)v[k]=s[k];
+  Object.assign(v,safeSample(s));
   if(v.at!==undefined)out.samples.push(v);
  }
  if(j.audio&&['missing','truncated','format','invalid-samples','empty','silent'].includes(j.audio.reason))out.audio={valid:false,reason:j.audio.reason};
+ if(j.native)out.native=safeSample(j.native);
+ if(j.error)out.error=errorRecord({message:j.error.message,code:j.error.code,stack:j.error.applicationStack,exitCode:j.error.exitCode});
+ if(j.termination&&['execution-timeout','process-exit','spawn-error','native-error','cancelled','queue-deadline'].includes(j.termination.reason)){
+  out.termination={reason:j.termination.reason,at:bounded(j.termination.at)};
+  if(/^SIG[A-Z]{2,10}$/.test(j.termination.signal||''))out.termination.signal=j.termination.signal;
+ }
+ out.logs=(Array.isArray(j.logs)?j.logs:[]).slice(-60).filter(x=>bounded(x?.at)!==undefined).map(x=>({at:x.at,message:sanitize(x.message)}));
+ out.timeline=(Array.isArray(j.timeline)?j.timeline:[]).slice(-100).filter(x=>Object.hasOwn(stages,x?.phase)&&bounded(x.at)!==undefined).map(x=>({at:x.at,phase:x.phase}));
  return out;
 }
 function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now(),previousFailure=null}={}){
@@ -95,11 +104,20 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now(),
  if(!job&&!reason&&check.state!=='error'){
   title='未取得语音生成结果，原因尚未定位';detail='基础检查不代表实际生成通过。';
  }
+ const exec=execution(job,now);
+ if(job&&job.status!=='complete'){
+  if(['SLOW_FRAME_PROGRESS','LONG_NATIVE_OPERATION','NO_FRAME_PROGRESS','HEARTBEAT_LOST'].includes(exec.code)){
+   if(!cp&&!mp&&['running','timeout'].includes(job.status))title=exec.title;
+   detail+=' '+exec.detail;
+   if(!cp&&!mp)advice='点击「复制诊断信息」发来，报告已记录具体函数、进度与资源数据，按该执行点继续排查。';
+  }
+  if(job.error?.message)detail+=' 错误：'+job.error.message.slice(0,260);
+ }
  if(reason==='recorded-failure'){
   title=(job?.kind==='warm'?'已确认上次预热失败：':'已确认上次生成失败：')+title;
   detail='以下阶段和资源数据来自上次失败，未重新启动合成。'+detail;
  }
- return {title,detail,cpu,memory,advice,outcome,...(reason==='recorded-failure'?{source:'recorded-failure',failureAt:job?.ended}:{})};
+ return {title,detail,cpu,memory,advice,outcome,execution:exec,...(reason==='recorded-failure'?{source:'recorded-failure',failureAt:job?.ended}:{})};
 }
 function errorKind(e){
  const s=String(e?.message||e||'');
@@ -158,12 +176,12 @@ class VoiceHealth{
  constructor(lib,{platform=process.platform,now=Date.now,save=true,probe=execFile,pause=ms=>new Promise(r=>setTimeout(r,ms)),diagnosticMs=120000,observationMs=90000}={}){
   Object.assign(this,{lib,platform,now,save,probe,pause,diagnosticMs,observationMs});
   this.hardware={cpu:os.cpus()[0]?.model||'未知',logicalCores:os.cpus().length,totalMB:Math.round(os.totalmem()/1048576),os:os.release(),backend:'CPU'};
-  this.tasks=[];this.check={state:'pending',files:[]};this.testing=false;this.closed=false;
+  this.tasks=[];this.secrets=new Map();this.check={state:'pending',files:[]};this.testing=false;this.closed=false;
   this.diagnostic={phase:'idle',message:'',result:null};
   this.file=path.join(path.dirname(lib.engine),'voice-health.json');
   this.lastFailure=null;
   if(save)try{
-   if(fs.statSync(this.file).size<=4*1024*1024){
+   if(fs.statSync(this.file).size<=16*1024*1024){
     const old=JSON.parse(fs.readFileSync(this.file,'utf8'));
     this.lastFailure=retainedFailure(old.lastFailure)||(Array.isArray(old.tasks)?old.tasks.slice(-24).reverse().map(retainedFailure).find(Boolean):null)||null;
    }
@@ -183,7 +201,7 @@ class VoiceHealth{
  }
  persist(){
   if(!this.save)return;
-  // Serialized snapshots only: no text, audio, reference name, account or arbitrary stderr.
+  // Requests and audio are excluded; bounded error evidence is sanitized first.
   const data=JSON.stringify(this.snapshot(),null,2);
   try{fs.writeFileSync(this.file+'.tmp',data);fs.renameSync(this.file+'.tmp',this.file)}catch{this.saveError=true}
  }
@@ -191,8 +209,9 @@ class VoiceHealth{
  queued(req){
   if(this.task(req.id))return;
   const at=this.now();
+  this.secrets.set(req.id,[req.text,req.refText,this.lib.reference?.refText,req.refId,req.refDb,this.lib.engine].filter(x=>typeof x==='string'&&x));
   this.tasks.push({id:req.id,kind:req.healthTest?'selftest':req.warm?'warm':Number.isFinite(req.deadline)?'quote':'preview',
-   textChars:req.warm?3:typeof req.text==='string'?Array.from(req.text).length:null,phase:'queued',created:at,phaseAt:at,status:'running',timeline:[],samples:[],spans:{}});
+   textChars:req.warm?3:typeof req.text==='string'?Array.from(req.text).length:null,phase:'queued',created:at,phaseAt:at,status:'running',timeline:[],samples:[],logs:[],spans:{}});
   // Keep every active task; bound completed history and total by the existing queue size.
   while(this.tasks.length>24){const i=this.tasks.findIndex(j=>j.ended);if(i<0)break;this.tasks.splice(i,1)}
   this.emit();
@@ -201,7 +220,7 @@ class VoiceHealth{
   const j=this.task(id);if(!j||j.ended||!Object.hasOwn(stages,phase))return;
   const at=this.now();
   if(j.phase!==phase){j.spans[j.phase]=(j.spans[j.phase]||0)+at-j.phaseAt;j.phase=phase;j.phaseAt=at}
-  if(phase==='starting'&&bounded(extra.pid)!==undefined)j.segment=(j.segment||0)+1;
+  if(phase==='starting'&&bounded(extra.pid)!==undefined){j.segment=(j.segment||0)+1;delete j.native;}
   const entry={at,phase};
   for(const k of ['chunk','chunks','pid','tokens']){const v=bounded(extra[k]);if(v!==undefined){j[k]=v;entry[k]=v}}
   j.timeline.push(entry);if(j.timeline.length>300)j.timeline.shift();
@@ -212,17 +231,35 @@ class VoiceHealth{
   if(Object.hasOwn(stages,h.phase))this.phase(id,h.phase,h);
   j.lastHeartbeatAt=this.now();
   const sample={at:this.now(),pid:j.pid,phase:j.phase,segment:j.segment||0};
-  for(const k of ['cpuMs','freeMB','rssMB','privateMB','pageFaults','ioReadBytes','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB']){const n=bounded(h[k]);if(n!==undefined)sample[k]=n}
+  for(const k of NUMBERS){const n=bounded(h[k]);if(n!==undefined)sample[k]=n}
+  if(Object.hasOwn(OPERATIONS,h.operation))sample.operation=h.operation;
+  if(sample.diagnosticVersion===1)j.native=sample;
   // Fast token/phase events don't inflate sample memory; keep up to 6 min at 2s.
   if(sample.cpuMs!==undefined&&(!j.samples.length||sample.at-j.samples.at(-1).at>=1500)){
    j.samples.push(sample);if(j.samples.length>180)j.samples.shift();
   }
   this.emit();
  }
+ nativeLog(id,line){
+  const j=this.task(id);if(!j||j.ended)return;
+  // Per-frame instrumentation already has structured counters; keep errors and
+  // upstream load/performance context rather than filling the ring with frames.
+  if(/^\[VoiceHealth\] (op|frame) /.test(line))return;
+  const message=sanitize(line,this.secrets.get(id));if(!message.trim())return;
+  j.logs.push({at:this.now(),message});if(j.logs.length>60)j.logs.shift();
+ }
+ terminating(id,reason,signal){
+  const j=this.task(id);if(!j||j.ended)return;
+  j.termination={reason,at:this.now(),...(signal?{signal}:{})};
+  // Preserve the last received native sample before the watchdog terminates it.
+  this.emit();this.persist();
+ }
  finish(id,err,meta={}){
   const j=this.task(id);if(!j||j.ended)return;
   const at=this.now();j.spans[j.phase]=(j.spans[j.phase]||0)+at-j.phaseAt;j.ended=at;
   j.status=err?errorKind(err):'complete';
+  if(err)j.error=errorRecord(err,this.secrets.get(id));
+  this.secrets.delete(id);
   if(j.kind!=='warm'&&!err){
    j.audio=inspectWav(meta.bytes);
    if(j.audio.seconds>0)j.outputSeconds=j.audio.seconds;
@@ -249,12 +286,15 @@ class VoiceHealth{
   this.check={state:'checking',files:[],profile:'unknown',engine:'pending'};this.emit();
   for(const f of manifest.files){
    try{const s=await fs.promises.stat(path.join(this.lib.engine,f.name));this.check.files.push({name:f.name,size:s.size,expected:f.size,sizeOK:s.size===f.size,hash:'not-checked'})}
-   catch{this.check.files.push({name:f.name,sizeOK:false,hash:'not-checked'})}
+   catch(e){this.check.files.push({name:f.name,sizeOK:false,hash:'not-checked',error:errorRecord(e,[this.lib.engine])})}
   }
-  const run=args=>new Promise(resolve=>this.probe(this.lib.windowsWorker(),args,{windowsHide:true,timeout:10000,maxBuffer:8192},(err,out)=>resolve({err,out:String(out||'').trim()})));
+  const run=args=>new Promise(resolve=>this.probe(this.lib.windowsWorker(),args,{windowsHide:true,timeout:10000,maxBuffer:8192},(err,out,stderr)=>resolve({err,out:String(out||'').trim(),stderr:sanitize(stderr,[this.lib.engine])})));
   const p=await run(['--cpu-profile']);
   if(!p.err&&['compat-x64','fast-avx2'].includes(p.out))this.check.profile=p.out;
   const v=await run(['--version']);this.check.engine=v.err?'failed':'started';
+  if(!v.err)this.check.engineVersion=sanitize(v.out).slice(0,100);
+  if(v.err)this.check.error=errorRecord(v.err,[this.lib.engine]);
+  if(v.stderr)this.check.stderr=v.stderr;
   if(v.err&&Number.isInteger(v.err.code))this.check.exitCode=v.err.code;
   try{const d=await fs.promises.statfs(this.lib.engine);this.check.freeDiskMB=Math.round(d.bavail*d.bsize/1048576)}catch{this.check.freeDiskMB=null}
   this.check.state=this.check.files.every(f=>f.sizeOK)&&!v.err?'basic-ok':'error';this.emit();
@@ -280,7 +320,7 @@ class VoiceHealth{
       if(this.now()-lastProgress>=200||completed===total){lastProgress=this.now();this.progress(2,'校验模型文件',{completed,total})}
      }
      f.hash=h.digest('hex')===manifest.files.find(x=>x.name===f.name).sha256?'ok':'mismatch';
-    }catch(e){if(e.name==='AbortError'){f.hash='not-checked';return 'timed-out'}f.hash='read-error'}
+    }catch(e){if(e.name==='AbortError'){f.hash='not-checked';return 'timed-out'}f.hash='read-error';f.error=errorRecord(e,[this.lib.engine])}
     if(f.hash!=='ok')this.check.state='error';
     this.emit();
    }
@@ -293,14 +333,15 @@ class VoiceHealth{
   this.diagnosing=this.runDiagnosis().finally(()=>{this.diagnosing=null});return this.diagnosing;
  }
  async runDiagnosis(){
-  const deadline=this.now()+this.diagnosticMs;let job=null,ownId=null,limited=false,reason='';
+  const deadline=this.now()+this.diagnosticMs;let job=null,ownId=null,limited=false,reason='',modelVerified=false;
   const observe=async(id,done=()=>false)=>{
    const until=Math.min(deadline,this.now()+this.observationMs);
    while(!this.closed&&!done()){
     const j=this.task(id);if(j?.ended)break;
     if(this.now()>=until){limited=true;break}
-    const chunks=j?.chunks||0,complete=j?.phase==='chunk-end'?j.chunk:Math.max(0,(j?.chunk||1)-1);
-    this.progress(3,'检查生成：'+plainStage(j?.phase),{stepAt:j?.phaseAt||this.now(),...(chunks?{completed:complete,total:chunks,unit:'段'}:{})});
+    const chunks=j?.chunks||0,complete=j?.phase==='chunk-end'?j.chunk:Math.max(0,(j?.chunk||1)-1),n=j?.native;
+    const progressNote=n?.diagnosticVersion===1?('执行：'+(OPERATIONS[n.operation]||plainStage(j.phase))+(Number.isFinite(n.frames)?' · 已生成 '+n.frames+' 帧 · '+Math.round((n.frameAgeMs||0)/1000)+' 秒未新增帧':'')):'';
+    this.progress(3,'检查生成：'+plainStage(j?.phase),{stepAt:j?.phaseAt||this.now(),note:progressNote,...(chunks?{completed:complete,total:chunks,unit:'段'}:{})});
     await this.pause(Math.min(1000,until-this.now()));
    }
    // Freeze before cancelling our probe; cancellation is not the cause of a slow decoder.
@@ -315,8 +356,12 @@ class VoiceHealth{
     job=structuredClone(this.lastFailure);
     this.progress(2,'核对模型与上次失败记录');
     const verified=await this.verify({yieldWhenBusy:true,deadline});
+    modelVerified=verified==='complete';
     if(verified==='timed-out')reason='file-timeout';
-    else if(verified!=='busy'){reason='recorded-failure';this.progress(3,'分析上次失败：'+plainStage(job.phase))}
+    else if(verified!=='busy'&&(job.native?.diagnosticVersion===1||['memory-error','model-error','reference-error'].includes(job.status)||(job.exitCode>>>0)===0xc000001d)){reason='recorded-failure';this.progress(3,'分析上次失败：'+plainStage(job.phase))}
+    // Upgraded apps retain the original failure, but an old resource-only report
+    // must not permanently prevent collecting new native evidence with one probe.
+    else if(verified!=='busy')this.progress(3,'保留旧失败，补采具体执行步骤');
    }
    while(!reason&&this.check.state!=='error'&&!this.closed){
     const busy=this.lib.pool.active||this.lib.pool.queue[0];
@@ -329,7 +374,8 @@ class VoiceHealth{
      continue;
     }
     this.progress(2,'校验模型文件');
-    const verified=await this.verify({yieldWhenBusy:true,deadline});
+    const verified=modelVerified?'complete':await this.verify({yieldWhenBusy:true,deadline});
+    modelVerified=verified==='complete';
     if(verified==='busy')continue;
     if(verified==='timed-out'){reason='file-timeout';break}
     if(this.check.state==='error'||this.closed)break;
@@ -344,7 +390,7 @@ class VoiceHealth{
     if(outcome){
      this.progress(4,'验证声音数据与分析失败原因');
      if(outcome.err){
-      job=job||{created:this.now(),phase:'starting',samples:[]};job.status=errorKind(outcome.err);
+      job=job||{created:this.now(),phase:'starting',samples:[]};job.status=errorKind(outcome.err);job.error=job.error||errorRecord(outcome.err,[this.lib.engine,this.lib.reference?.refText]);
       if(Number.isInteger(outcome.err.exitCode))job.exitCode=outcome.err.exitCode;
      }else{
       const audio=inspectWav(outcome.bytes);
@@ -358,12 +404,13 @@ class VoiceHealth{
     }
     break;
    }
-  }catch(e){job={...(job||{created:this.now(),phase:'starting',samples:[]}),status:errorKind(e)};if(Number.isInteger(e.exitCode))job.exitCode=e.exitCode}
+  }catch(e){job={...(job||{created:this.now(),phase:'starting',samples:[]}),status:errorKind(e),error:errorRecord(e,[this.lib.engine,this.lib.reference?.refText])};if(Number.isInteger(e.exitCode))job.exitCode=e.exitCode}
   finally{
    if(ownId&&this.task(ownId)&&!this.task(ownId).ended)this.lib.pool.cancel(ownId);
    this.progress(4,'汇总检查结果');
    const result=shortReport(job,this.check,this.hardware,{limited,reason,now:this.now(),previousFailure:this.lastFailure});
-   this.diagnostic={...this.diagnostic,phase:'done',message:'检查结束，不代表故障已解决',result,endedAt:this.now()};this.emit();
+   const reportText=diagnosticReport({version:require('./package.json').version,hardware:this.hardware,reference:this.lib.reference,check:this.check,job,previousFailure:this.lastFailure,result,now:this.now(),limited,reason});
+   this.diagnostic={...this.diagnostic,phase:'done',message:'检查结束，诊断信息已整理，可直接复制发送',result,reportText,endedAt:this.now()};this.emit();this.persist();
   }
   return this.diagnostic;
  }
