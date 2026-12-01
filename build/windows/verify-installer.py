@@ -1,13 +1,13 @@
 """Cross-build static integrity check: NSIS CRC and every staged payload's decompressed digest."""
 import hashlib, mmap, pathlib, struct, sys, zlib
-exe,stage,fetch=map(pathlib.Path,sys.argv[1:4])
+exe,stage=map(pathlib.Path,sys.argv[1:3])
 def digest(p):
     h=hashlib.sha256()
     with p.open('rb') as f:
         while b:=f.read(512*1024):h.update(b)
     return h.hexdigest()
 want={digest(p):str(p.relative_to(stage)) for p in stage.rglob('*') if p.is_file()}
-want[digest(fetch)]='model-fetch.exe'
+if len(sys.argv)>3: want[digest(pathlib.Path(sys.argv[3]))]='model-fetch.exe'
 with exe.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as m:
     assert m[:2]==b'MZ'
     head=m.find(b'\xef\xbe\xad\xdeNullsoftInst')-4
@@ -24,4 +24,4 @@ with exe.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as m:
         if z: h.update(z.flush());assert z.eof
         want.pop(h.hexdigest(),None);pos+=n
 assert not want, str(list(want.values()))
-print('Verified NSIS CRC and every embedded program file, database, worker and downloader.')
+print('Verified NSIS CRC and all expected embedded payloads.')

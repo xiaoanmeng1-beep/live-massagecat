@@ -1,6 +1,6 @@
 {
   "name": "used-car-valuation",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "macOS used-car purchase price estimator",
   "main": "main.js",
@@ -8,6 +8,7 @@
     "start": "electron .",
     "build:seed": "node scripts/run-build-seed.js",
     "build:mac": "npm run build:seed && electron-builder --mac dir",
+    "build:win:update": "node build/windows/update-release.cjs",
     "build:win": "node build/windows/release.cjs"
   },
   "devDependencies": {
@@ -25,6 +26,7 @@
       "operational-alerts.js",
       "feishu-worker.js",
       "windows-quit.js",
+      "windows-update.js",
       "data-store.js",
       "failure-export.js",
       "failure-ipc.js",

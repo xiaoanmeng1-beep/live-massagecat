@@ -9,9 +9,9 @@
     if(frame)return;
     frame=requestAnimationFrame(()=>{
       frame=0;
-      const hidden=panel.hidden || host.hidden || !byId('accountSettings').open || document.body.classList.contains('resizing-panels');
+      const hidden=document.body.classList.contains('update-modal-open') || panel.hidden || host.hidden || !byId('accountSettings').open || document.body.classList.contains('resizing-panels');
       const r=hidden?{x:0,y:0,width:0,height:0}:host.getBoundingClientRect();
-      api.setGuaziLoginBounds({x:r.x,y:r.y,width:r.width,height:r.height});
+      api.setGuaziLoginBounds({x:r.x,y:r.y,width:r.width,height:document.body.classList.contains('has-win-update')?Math.max(0,Math.min(r.height,innerHeight-44-r.y)):r.height});
     });
   }
   api.onGuaziLoginState(({phase})=>{

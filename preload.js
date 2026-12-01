@@ -3,6 +3,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 ipcRenderer.on('health:ping',()=>ipcRenderer.send('health:pong'));
 
 contextBridge.exposeInMainWorld('desktop', {
+  winUpdate:process.platform==='win32'?{
+    state:()=>ipcRenderer.invoke('win-update:state'),check:()=>ipcRenderer.invoke('win-update:check'),
+    download:()=>ipcRenderer.invoke('win-update:download'),install:()=>ipcRenderer.invoke('win-update:install'),
+    skip:()=>ipcRenderer.invoke('win-update:skip'),onState:cb=>ipcRenderer.on('win-update:state',(_e,s)=>cb(s))
+  }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
   onVoiceChannels: cb=>ipcRenderer.on('voice:channels-changed',(_event,status)=>cb(status)),

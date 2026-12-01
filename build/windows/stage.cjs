@@ -1,7 +1,8 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const asar=require('@electron/asar'),pe=require('resedit');
-const root=path.resolve(__dirname,'../..'),D=path.join(root,'dist'),work=path.join(D,'windows-work'),tools=path.join(D,'win-tools'),src=path.join(work,'source'),out=path.join(work,'program');
+const updateOnly=process.argv.includes('--update-only');
+const root=path.resolve(__dirname,'../..'),D=path.join(root,'dist'),work=path.join(D,'windows-work'),tools=path.join(D,'win-tools'),src=path.join(work,updateOnly?'update-source':'source'),out=path.join(work,updateOnly?'update-program':'program');
 const pkg=require('../../package.json');
 async function run(){
  for(const p of [src,out]){fs.rmSync(p,{recursive:true,force:true});fs.mkdirSync(p,{recursive:true});}
@@ -11,16 +12,24 @@ async function run(){
  const cp=(a,b)=>{fs.mkdirSync(path.dirname(b),{recursive:true});fs.cpSync(a,b,{recursive:true,dereference:true,filter:p=>!p.endsWith('.DS_Store')&&!p.includes('__pycache__')});};
  for(const f of pkg.build.files){if(f.includes('*'))continue;cp(path.join(root,f),path.join(src,f));}
  // Do not ever stage the old, unsanitized seed or a raw live database.
- for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
- cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
+ if(updateOnly){
+   // Public payload: never sweep local recordings, screenshots or untracked files into a release.
+   const files=execFileSync('git',['ls-files','-z','--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+   for(const f of new Set([...files,'app/windows-update.css','app/windows-update-view.js'])){
+     if(!f.includes('.sqlite')&&fs.existsSync(path.join(root,f)))cp(path.join(root,f),path.join(src,f));
+   }
+ }else for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
+ if(!updateOnly)cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
  for(const name of ['@paper-design/shaders','pinyin-pro'])cp(path.join(root,'node_modules',name),path.join(src,'node_modules',name));
  fs.writeFileSync(path.join(src,'package.json'),JSON.stringify({name:pkg.name,productName:'2CatPrice',version:pkg.version,main:'main.js'}));
+ if(!updateOnly){
  const prefs=JSON.parse(fs.readFileSync(path.join(work,'defaults/screen.json'),'utf8'));
  // Windows ships only Base. Preserve existing user-edited settings on upgrades.
  const voice=JSON.parse(prefs.settings['live-voice-rules-v2']||'{}');voice.engine='base';
  prefs.settings['live-voice-rules-v2']=JSON.stringify(voice);
  fs.writeFileSync(path.join(src,'app/installed-defaults.js'),"'use strict';(()=>{const p="+JSON.stringify(prefs)+";window.valuationInstallBanner=p.banner;try{if(!localStorage.getItem('win-install-initialized-v1')){for(const [k,v] of Object.entries(p.settings))if(localStorage.getItem(k)===null)localStorage.setItem(k,v);localStorage.setItem('win-install-initialized-v1','1');}}catch{}})();");
  const html=path.join(src,'app/index.html');fs.writeFileSync(html,fs.readFileSync(html,'utf8').replace('<script src="./board-banner.js">','<script src="./installed-defaults.js"></script>\n  <script src="./board-banner.js">'));
+ }
  const resources=path.join(out,'resources');fs.rmSync(path.join(resources,'default_app.asar'),{force:true});
  await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,bridge-ws.mjs,bridge-browser.cjs}'});
  cp(path.join(tools,'obj/valuation-voice.exe'),path.join(resources,'voice-win/valuation-voice.exe'));

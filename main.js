@@ -2267,6 +2267,7 @@ app.whenReady().then(async () => {
   monitor=startMonitor(applicationDataDir,emitLog);
   ipcMain.on('health:pong',event=>monitor?.pong(event));
   initializeDataStore();
+  require('./windows-update').registerWindowsUpdater({app,ipcMain,net:require('electron').net,getWindow:()=>mainWindow,store:dataStore,dir:applicationDataDir});
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
     registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog,emitLog,p=>monitor?.alert(quoteVoiceAlert(p)));

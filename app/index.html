@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./frosted-theme.css">
   <link rel="stylesheet" href="./host-guide.css">
   <link rel="stylesheet" href="./voice.css">
+  <link rel="stylesheet" href="./windows-update.css">
 </head>
 <body>
   <div class="titlebar-drag-region" aria-hidden="true"></div>
@@ -303,6 +304,17 @@
     </aside>
   </main>
 
+  <button id="winUpdateEntry" type="button" aria-haspopup="dialog" hidden>检查更新</button>
+  <dialog id="winUpdateDialog" aria-labelledby="wuTitle">
+    <header class="wu-head"><img src="./icon.png" width="35" height="35" alt=""><h2 id="wuTitle">软件更新</h2><button id="wuClose" aria-label="关闭" type="button">×</button></header>
+    <div class="wu-body">
+      <strong id="wuVersion"></strong><p id="wuStatus" role="status"></p>
+      <progress id="wuProgress" max="100" hidden aria-label="更新包下载进度"></progress>
+      <section id="wuChanges" hidden><h3>更新内容</h3><div id="wuNotes" tabindex="0"></div></section>
+    </div>
+    <footer><button id="wuCancel" type="button">取消</button><button id="wuSkip" type="button" hidden>跳过此版本</button><button id="wuAction" type="button">检查更新</button></footer>
+  </dialog>
+
   <dialog class="vehicle-dialog" id="vehicleDialog">
     <form class="picker-dialog" method="dialog">
       <header class="picker-header">
@@ -351,5 +363,6 @@
   <script src="./voice-playback.js"></script>
   <script src="./live-voice.js"></script>
   <script src="./voice-view.js"></script>
+  <script src="./windows-update-view.js"></script>
 </body>
 </html>

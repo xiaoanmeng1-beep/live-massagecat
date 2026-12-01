@@ -138,12 +138,12 @@ function syncLoginPanelBounds() {
   loginPanelFrame = requestAnimationFrame(() => {
     loginPanelFrame = 0;
     if (loginPanel.hidden || panelResizePointer !== null) return;
-    if (!$('#accountSettings').open) {
+    if (!$('#accountSettings').open || document.body.classList.contains('update-modal-open')) {
       window.desktop.setLoginPanelBounds({x:0,y:0,width:0,height:0});
       return;
     }
     const { x, y, width, height } = loginPanelHost.getBoundingClientRect();
-    window.desktop.setLoginPanelBounds({ x, y, width, height });
+    window.desktop.setLoginPanelBounds({ x, y, width, height:document.body.classList.contains('has-win-update')?Math.max(0,Math.min(height,innerHeight-44-y)):height });
   });
 }
 window.desktop.onLoginPanelState(({ phase }) => {
@@ -163,6 +163,7 @@ $('#retryLoginPanel').addEventListener('click', () => window.desktop.retryLoginP
 new ResizeObserver(syncLoginPanelBounds).observe(loginPanelHost);
 document.querySelectorAll('.settings-group').forEach(group=>group.addEventListener('toggle',syncLoginPanelBounds));
 window.addEventListener('resize', syncLoginPanelBounds);
+window.addEventListener('update-modal-change', syncLoginPanelBounds);
 window.addEventListener('scroll', syncLoginPanelBounds, true);
 
 const panelShell = $('.app-shell');
