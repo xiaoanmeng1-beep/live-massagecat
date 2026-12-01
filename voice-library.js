@@ -34,6 +34,7 @@ class VoiceLibrary{
     if(!stored&&this.state.draft)this.draftBytes=this.legacyAudio(this.state.draft.clip);
     if(!stored||migrated)this.store.save(stageLegacy?{...this.state,pendingLegacySync:true}:this.state,id=>this.legacyAudio(id));
     this.pool=new ResidentVoice(this,{maxChannels:this.store.channelLimit()});
+    if(process.platform==='win32')this.health=new (require('./voice-health').VoiceHealth)(this);
   }
   setChannelLimit(count){
     this.store.saveChannelLimit(count);
@@ -147,7 +148,7 @@ class VoiceLibrary{
   }
   cancelLive(id){if(this.transient.has(id))this.pool.cancel(id)}
   endLive(){for(const id of this.transient)this.pool.cancel(id)}
-  close(){this.pool.close();this.endLive();this.draftBytes=null;this.state.draft=null;this.store.close()}
+  close(){this.pool.close();this.health?.close();this.endLive();this.draftBytes=null;this.state.draft=null;this.store.close()}
   async generate({text,style,engine='design',reference,refText,cleanAudio=true}={}){
     if(!['design','base'].includes(engine))throw Error('未知的生成模型');
     if(this.busy)throw Error('正在生成上一条语音');if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
@@ -162,7 +163,7 @@ class VoiceLibrary{
     }
     const clip=randomUUID(),seed=randomInt(0x7fffffff);
     this.busy=true;
-    this.job={id:clip,stage:'loading',started:Date.now(),tokens:0};this.publish('loading');
+    this.job={id:clip,stage:'queued',started:Date.now(),tokens:0};this.publish('queued');
     try{
       const bytes=await this.pool.run({...this.options({engine,style,reference,refText}),id:clip,text,seed,clean:!!cleanAudio},1,(s,n)=>this.publish(s,n));
       if(this.job.stage==='cancelling')throw Error('已取消');
@@ -193,6 +194,21 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
     return fn(arg);
   });
+  if(library.health){
+    const health=library.health;
+    handle('health',()=>health.snapshot());
+    handle('health-scan',()=>{void health.scan().catch(()=>{});return health.snapshot()});
+    handle('health-verify',()=>health.verify());
+    handle('health-test',()=>health.test());
+    handle('health-cancel',()=>health.cancelTest());
+    handle('health-export',async()=>{
+      const {canceled,filePath}=await dialog.showSaveDialog(window(),{title:'导出语音健康报告',defaultPath:'VoiceHealth-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json',filters:[{name:'诊断报告',extensions:['json']}]});
+      if(canceled||!filePath)return null;
+      await fs.promises.writeFile(filePath,JSON.stringify(health.snapshot(),null,2));return path.basename(filePath);
+    });
+    health.onChange=state=>{const w=window();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send('voice:health',state)};
+    void health.scan().catch(()=>{});
+  }
   handle('channels',()=>library.pool.channelStatus());
   handle('set-channels',count=>library.setChannelLimit(count));
   library.pool.onChannels=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:channels-changed',status)};

@@ -16,22 +16,24 @@ class Lane{
       this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.child=c;let errors='';
     c.stderr.on('data',d=>{errors=(errors+d).slice(-1200)});c.stdin.on('error',()=>{});
-    const lost=()=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.profile=null;this.finish(Error(errors.trim().split('\n').pop()||'本地语音进程已退出'))};
+    const lost=(code)=>{if(this.child!==c)return;this.child=null;this.loaded=null;this.profile=null;const err=Error(this.timeoutKilled?'语音任务执行超时（6分钟）':errors.trim().split('\n').pop()||'本地语音进程已退出');if(Number.isInteger(code))err.exitCode=code;this.finish(err)};
     c.on('error',lost);c.on('exit',lost);
     readline.createInterface({input:c.stdout}).on('line',line=>{
       if(this.child!==c)return;let m;try{m=JSON.parse(line)}catch{return}
       const job=this.job;if(!job||job.req.id!==m.id)return;
-      if(m.stage){if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
+      if(m.health){this.lib.health?.telemetry(job.req.id,m.health);return}
+      if(m.stage){this.lib.health?.phase(job.req.id,m.stage,{tokens:m.tokens});if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
       else if(m.error){this.winRef=null;this.finish(Error(m.error))}
       else{this.winRef=job.req.refId;this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
     });
   }
   begin(job){
-    this.job=job;
-    try{this.start();if(this.loaded!==job.req.engine)this.loaded=null;
+    this.job=job;this.timeoutKilled=false;
+    this.lib.health?.queued(job.req);this.lib.health?.phase(job.req.id,'starting');
+    try{this.start();this.lib.health?.phase(job.req.id,'starting',{pid:this.child?.pid});if(this.loaded!==job.req.engine)this.loaded=null;
       if(this.profile!==profileKey(job.req))this.profile=null;
-      this.timer=setTimeout(()=>this.child?.kill('SIGKILL'),360000);this.timer.unref();
+      this.timer=setTimeout(()=>{this.timeoutKilled=true;this.child?.kill('SIGKILL')},360000);this.timer.unref();
       const payload=this.nativeWin&&this.winRef!==job.req.refId?{...job.req,refWav:this.lib.referenceAudio(job.req.refId).toString('base64')}:job.req;
       this.child.stdin.write(JSON.stringify(payload)+'\n');
     }catch(e){this.finish(e)}
@@ -112,6 +114,7 @@ class ResidentVoice{
   run(req,priority,progress){
     if(this.closed)return Promise.reject(interrupted());
     if(req.warm&&this.lanes[0].profile===profileKey(req)&&!this.lanes[0].job)return Promise.resolve(null);
+    this.lib?.health?.queued(req);
     return new Promise((resolve,reject)=>{this.queue.push({req,priority,progress,resolve,reject,queued:Date.now(),ran:0});this.pump()});
   }
   pump(){
@@ -121,11 +124,11 @@ class ResidentVoice{
     this.queue.sort((a,b)=>a.priority-b.priority);
     while(this.queue.length){
       const first=this.queue[0];
-      if(expired(first)){this.queue.shift();first.reject(interrupted());this.deadlineMiss(first);continue}
+      if(expired(first)){this.queue.shift();this.lib?.health?.finish(first.req.id,interrupted(),{timedOut:true});first.reject(interrupted());this.deadlineMiss(first);continue}
       // A queued request may outlive a source replacement. A cached waveform
       // must not make a reference ID valid again after it left the database.
       if(first.req.engine==='base'&&first.req.refId&&this.lib&&first.req.refId!==this.lib.reference?.id){
-        this.queue.shift().reject(Error('参考录音已更换，请使用当前声音来源'));continue;
+        this.queue.shift();this.lib?.health?.finish(first.req.id,Error('参考录音已更换'));first.reject(Error('参考录音已更换，请使用当前声音来源'));continue;
       }
       const warming=this.lanes.some(l=>l.job?.req.warm&&l.job.req.engine===first.req.engine);
       let lane=this.lanes.find(l=>!l.job&&l.profile===profileKey(first.req))||
@@ -143,7 +146,7 @@ class ResidentVoice{
       if(!lane){
         if(first.priority===0&&!this.lanes.some(l=>l.job?.yielded||l.job?.cancelled)){
           const busy=this.lanes.filter(l=>l.job&&!l.job.req.warm&&l.job.priority>0).sort((a,b)=>b.job.priority-a.job.priority)[0];
-          if(busy){busy.job.yielded=true;busy.job.progress?.('waiting',0);busy.abort()}
+          if(busy){busy.job.yielded=true;this.lib?.health?.phase(busy.job.req.id,'waiting');busy.job.progress?.('waiting',0);busy.abort()}
         }
         break;
       }
@@ -163,6 +166,7 @@ class ResidentVoice{
     this.publishChannels();
   }
   done(job,error,bytes){
+    if(!job.yielded||job.cancelled||expired(job))this.lib?.health?.finish(job.req.id,job.cancelled?interrupted():error,{exitCode:error?.exitCode,timedOut:expired(job),bytes});
     if(job.internal){
       if(error)this.retire('辅助通道预热失败',true);
     }else{
@@ -181,13 +185,13 @@ class ResidentVoice{
   }
   cancel(id){
     const i=this.queue.findIndex(j=>j.req.id===id);
-    if(i>=0){const [j]=this.queue.splice(i,1);j.reject(interrupted());this.deadlineMiss(j);this.pump();return}
+    if(i>=0){const [j]=this.queue.splice(i,1);this.lib?.health?.finish(id,interrupted(),{timedOut:expired(j)});j.reject(interrupted());this.deadlineMiss(j);this.pump();return}
     const lane=this.lanes.find(l=>l.job?.req.id===id),j=lane?.job;
     if(j&&!j.cancelled){j.cancelled=true;this.deadlineMiss(j);if(lane.job===j)lane.abort();this.pump()}
   }
   close(){if(this.closed)return;this.closed=true;clearTimeout(this.idleTimer);this.capacity.close();
-    for(const job of this.queue.splice(0))job.reject(interrupted());
-    for(const lane of this.lanes){lane.job?.reject?.(interrupted());lane.close()}
+    for(const job of this.queue.splice(0)){this.lib?.health?.finish(job.req.id,interrupted());job.reject(interrupted())}
+    for(const lane of this.lanes){if(lane.job)this.lib?.health?.finish(lane.job.req.id,interrupted());lane.job?.reject?.(interrupted());lane.close()}
   }
 }
 module.exports=ResidentVoice;

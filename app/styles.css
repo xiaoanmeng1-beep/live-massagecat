@@ -1446,3 +1446,17 @@ button.form-row {
 #addGuaziAccount {margin-bottom:8px}
 #guaziLoginHost {height:230px}
 #guaziLoginHost.has-challenge {height:440px}
+
+.voice-health-body pre {white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.65 system-ui;margin:10px 0;padding:10px;border:1px solid #839ab644;border-radius:10px;max-height:360px;overflow:auto;}
+.voice-health-body p {font-size:12px;line-height:1.6;}
+#voiceHealthBadge {font-size:11px;font-weight:400;}
+#voiceHealthTask {max-width:100%;}
+.voice-health-body .voice-actions {display:flex;flex-wrap:wrap;gap:6px;}
+.voice-health-body button,.voice-health-body select {font:12px/1.4 system-ui;color:var(--text,#263946);background:var(--glass-field,#f3f7fa);border:1px solid var(--glass-edge,#c3d0db);border-radius:8px;padding:7px 9px;cursor:pointer;}
+.voice-health-body button:disabled {opacity:.5;cursor:default;}
+.voice-health-body button:focus-visible,.voice-health-body select:focus-visible {outline:2px solid #3189ef;outline-offset:2px;}
+
+.voice-health-verdict h4 {font-size:14px;line-height:1.6;margin:12px 0;}
+.voice-health-verdict pre[data-state="problem"] {border-left:4px solid #bc3a32;}
+.voice-health-verdict pre[data-state="suspected"] {border-left:4px solid #b47a13;}
+.voice-health-verdict pre[data-state="not-observed"] {border-left:4px solid #22795a;}

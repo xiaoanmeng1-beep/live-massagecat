@@ -13,6 +13,7 @@
 #include <io.h>
 #include <fcntl.h>
 #endif
+#include "health.h"
 static const char abc[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static std::string b64(const std::string& s){
  std::string o;o.reserve((s.size()+2)/3*4);
@@ -33,7 +34,7 @@ static void msg(const std::string&id,const char*k,const std::string& v="",int to
  else yyjson_mut_obj_add_strcpy(d,r,k,v.c_str());
  if(!strcmp(k,"done")&&!v.empty())yyjson_mut_obj_add_strcpy(d,r,"wav",v.c_str());
  if(tokens>=0)yyjson_mut_obj_add_int(d,r,"tokens",tokens);
- char*p=yyjson_mut_write(d,0,nullptr);if(p){std::cout<<p<<'\n'<<std::flush;free(p);}yyjson_mut_doc_free(d);
+ char*p=yyjson_mut_write(d,0,nullptr);if(p){std::lock_guard<std::mutex> lock(output_mutex);std::cout<<p<<'\n'<<std::flush;free(p);}yyjson_mut_doc_free(d);
 }
 static std::string str(yyjson_val*r,const char*k){auto*v=yyjson_get_str(yyjson_obj_get(r,k));return v?v:"";}
 static qt_context* model=nullptr;static qt_voice_ref voice{};static std::string cached;
@@ -44,6 +45,7 @@ static qt_context* open_model(){qt_init_params cfg;qt_init_default_params(&cfg);
  cfg.talker_path="qwen-talker-1.7b-base-Q4_K_M.gguf";cfg.codec_path="qwen-tokenizer-12hz-BF16.gguf";cfg.device="CPU";cfg.codec_chunk_sec=6;
  return qt_init(&cfg);}
 static void perform(yyjson_doc*d,const std::string&id){
+ HealthScope health(id);
  auto r=yyjson_doc_get_root(d);
  try{
  if(str(r,"engine")!="base")throw std::runtime_error("Windows 此包仅提供 Base");
@@ -78,12 +80,17 @@ static void perform(yyjson_doc*d,const std::string&id){
  }}catch(const std::exception&e){if(cancel)msg(id,"cancelled");else msg(id,"error",e.what());}
  yyjson_doc_free(d);
 }
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int tc_voice_main(int argc,char**argv){
+#else
 int main(int argc,char**argv){
+#endif
  if(argc==2&&!strcmp(argv[1],"--version")){std::cout<<qt_version()<<"\n";return 0;}
 if(argc==2&&!strcmp(argv[1],"--check-model")){auto* q=open_model();if(!q){std::cerr<<qt_last_error()<<"\n";return 1;}const bool base=std::string(qt_model_type(q))=="base";qt_free(q);std::cout<<(base?"1.7B Base ready":"Unexpected model type")<<"\n";return base?0:1;}
 #ifdef _WIN32
  _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
 #endif
+ qt_log_set(health_log,nullptr);
  std::thread worker;std::string line,id;
  while(std::getline(std::cin,line)){auto*d=yyjson_read(line.data(),line.size(),0);if(!d)continue;
  auto*r=yyjson_doc_get_root(d);auto c=str(r,"cancel");if(!c.empty()){if(c==id)cancel=true;yyjson_doc_free(d);continue;}

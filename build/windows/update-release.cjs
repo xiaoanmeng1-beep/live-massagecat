@@ -3,6 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{execFileSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../..'),dist=path.join(root,'dist'),work=path.join(dist,'windows-work');
 const run=(cmd,args,env={})=>execFileSync(cmd,args,{cwd:root,stdio:'inherit',env:{...process.env,...env}});
+run(process.execPath,[path.join(__dirname,'build-voice.cjs')]);
 run(process.execPath,[path.join(__dirname,'stage.cjs'),'--update-only']);
 const program=path.join(work,'update-program'),v=require('../../package.json').version,setup=path.join(dist,'2CatPrice-Update-'+v+'-win-x64.exe');
 const asar=require('@electron/asar'),entries=asar.listPackage(path.join(program,'resources/app.asar'));

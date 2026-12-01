@@ -34,6 +34,7 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "2CatPrice"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+Var VoiceProfile
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "需要 64 位 Windows 10 或 Windows 11。"
@@ -53,10 +54,27 @@ Section
   File /oname=model-fetch.exe "${FETCHER}"
   ; Probe the CPU before the large download, without touching the old install.
   File /oname=voice-probe.exe "${PROGRAM}/resources/voice-win/valuation-voice.exe"
+  File /oname=voice-compat.dll "${PROGRAM}/resources/voice-win/voice-compat.dll"
+  File /oname=voice-fast.dll "${PROGRAM}/resources/voice-win/voice-fast.dll"
+  nsExec::ExecToStack '"$PLUGINSDIR\voice-probe.exe" --cpu-profile'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" 0 profileFail
+  StrCmp $1 "compat-x64" 0 +3
+    StrCpy $VoiceProfile "兼容版（compat-x64）"
+    Goto probe
+  StrCmp $1 "fast-avx2" 0 profileFail
+    StrCpy $VoiceProfile "快速版（fast-avx2）"
+    Goto probe
+  profileFail:
+    MessageBox MB_ICONSTOP "语音引擎启动检查失败（$0）。请查看安装详情。"
+    Goto fail
+  probe:
+  DetailPrint "已选择语音引擎：$VoiceProfile"
   nsExec::ExecToLog '"$PLUGINSDIR\voice-probe.exe" --version'
   Pop $0
   StrCmp $0 "0" writable
-    MessageBox MB_ICONSTOP "Windows 语音引擎未能在本机启动（$0）。请确认系统与 x64 CPU 支持 AVX2 / FMA。"
+    MessageBox MB_ICONSTOP "语音引擎 $VoiceProfile 启动失败（$0）。请查看安装详情中的 Windows 错误。"
     Goto fail
   writable:
     ClearErrors
@@ -81,7 +99,7 @@ Section
     nsExec::ExecToLog '"$PLUGINSDIR\voice-probe.exe" --check-model'
     Pop $0
     StrCmp $0 "0" checkRunning
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "文件校验已通过，但引擎加载失败（$0）。请检查可用内存以及 CPU 是否支持 AVX2 / FMA。" IDRETRY load
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "模型文件校验已通过，但 $VoiceProfile 加载失败（$0）。请先关闭占内存的软件再重试；如仍失败，请保留安装详情。" IDRETRY load
     Goto fail
   checkRunning:
     IfFileExists "$INSTDIR\2CatPrice.exe" 0 installFiles

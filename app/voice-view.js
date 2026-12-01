@@ -101,7 +101,7 @@
   }
   const note=s=>{el('Note').textContent=s};
   let job=null,progressEvents=0;
-  const stages={waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',cancelling:'正在取消'};
+  const stages={queued:'排队等待（含模型预热）',waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',cancelling:'正在取消'};
   function drawJob(){
     el('Job').hidden=!job;if(!job)return;
     const stage=job.stage,secs=Math.max(0,Math.floor((Date.now()-job.started)/1000));

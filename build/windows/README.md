@@ -4,7 +4,7 @@
 不要用旧的全库拷贝脚本做 Windows 发行包。
 
 - Electron 38.8.6 win32-x64 ZIP：`dist/win-tools/downloads/electron-cn.zip`；构建时校验固定 SHA-256。
-- CPU 引擎：`dist/win-tools/qwentts` 为 ServeurpersoCom/qwentts.cpp 的 `2edb35f87b709a070b2d5379f77e5c52a1daa585`，ggml 子模块为 `ef4555b7aede4467a5de803b103615e0a5f30dd8`。使用 Zig 0.13.0 的 x86_64-windows-gnu 编译器包装在 `zig-bin/`；CMake 和 Ninja 位于 `toolsvenv/bin/`。编译为 AVX2 / FMA / F16C 单个原生 EXE，不依赖另装 Python。
+- CPU 引擎：`dist/win-tools/qwentts` 为 ServeurpersoCom/qwentts.cpp 的 `2edb35f87b709a070b2d5379f77e5c52a1daa585`，ggml 子模块为 `ef4555b7aede4467a5de803b103615e0a5f30dd8`。使用 Zig 0.13.0 的 x86_64-windows-gnu 编译器包装在 `zig-bin/`；CMake 和 Ninja 位于 `toolsvenv/bin/`。自 0.2.3 起，一个基线 x64 启动程序按 CPU 和 Windows 的向量寄存器支持自动选择快速版（AVX2 / FMA / F16C）或兼容版（无需 AVX）。安装加载检查与实际播报使用同一入口、同一份模型和音色；无需另装 Python。
 - 需要 Go、Python 3、项目 npm 依赖，以及原生 NSIS（预备位置 `dist/win-tools/makensis/3.13/`，也支持环境变量 MAKENSIS、NSISDIR）。
 - 发行模型版本、文件大小和 SHA-256 以 `app/tts/windows-model.json` 为准。Go 编译时嵌入同一清单（构建入口检查二者相同）。模型下载缓存不进入 EXE。
 - 发行默认数据库从允许发布的表新建，而不是复制原 SQLite 文件。公屏图及白名单偏好从临时本地配置副本提取。真实登录态、观众记录、试听草稿不随包。这个安装包带个人配置、学习成果及声音来源，不是空白公版。
@@ -12,10 +12,35 @@
 - 完整性校验：`verify-installer.py` 验证归档 CRC，并比对解压后每个应用文件、原生引擎、下载器及数据库的 SHA-256。同源码语音测试入口 `worker-smoke.py`，不保存测试音频。
 - 真机验收要另测：用普通用户安装到含中文和空格的目录、首次打开、生成及试听、同目录升级后保留操作数据。开发机交叉构建和测试不能代替 Windows 真机测试。
 
+G6400 等旧 CPU：退出旧安装器，运行 **0.2.3 或更新的完整 Setup**，选回之前的安装目录。查看安装详情应出现“兼容版（compat-x64）”；请再用一条实际报价确认能出声、等待时间适合直播。
+
 ## Windows 应用内更新（从 0.2.2 开始）
 
-- 直播机首次升级：退出旧程序，运行个人完整包 `2CatPrice-Setup-0.2.2-win-x64.exe`，安装到原目录。以后启动时和运行中每 4 小时检查 GitHub 正式 Release，只提示按钮，不自动退出。右下角可随时手动检查；跳过仅隐藏该版本提醒，不影响手动安装。
-- 发布下一版：同步修改 package.json 和 package-lock.json 的版本（例如 0.2.3）。在已准备好的 Windows 交叉构建环境先生成最新原生依赖（涉及引擎升级时运行完整构建），再运行 `npm run build:win:update`。用对应标签（如 v0.2.3）在 xiaoanmeng1-beep/live-massagecat 建立草稿 Release，填写更新说明，上传 **2CatPrice-Update-0.2.3-win-x64.exe**（可同时附 .sha256），最后发布为 latest 正式版。推送源码或只打 tag 不触发客户端更新。不要上传个人 Setup 安装包。
+- 直播机首次升级：退出旧程序，运行个人完整包 `2CatPrice-Setup-0.2.3-win-x64.exe`，安装到原目录。以后启动时和运行中每 4 小时检查 GitHub 正式 Release，只提示按钮，不自动退出。右下角可随时手动检查；跳过仅隐藏该版本提醒，不影响手动安装。
+- 发布下一版：同步修改 package.json 和 package-lock.json 的版本（例如 0.2.3）。在已准备好的 Windows 交叉构建环境运行 `npm run build:win:update`。用对应标签（如 v0.2.3）在 xiaoanmeng1-beep/live-massagecat 建立草稿 Release，填写更新说明，上传 **2CatPrice-Update-0.2.3-win-x64.exe**（可同时附 .sha256），最后发布为 latest 正式版。推送源码或只打 tag 不触发客户端更新。不要上传个人 Setup 安装包。
 - 更新包只包含程序；保留旧安装目录中 data 和 resources/defaults，不带个性化安装种子，不调用模型下载器。它面向已安装的 Windows x64 实例，不是首次安装包。若未来版本变更模型或初始数据库格式，需要另加兼容迁移。
 - 版本、说明、精确文件名、大小和 SHA-256 都取自固定仓库的 GitHub Release API。缺少摘要或校验不一致时不运行安装器；说明只按文本展示。此 SHA-256 校验不是 Windows Authenticode 签名。当前项目分发未作代码签名。
 - 应用只在“重启并安装”后退出。更新器等旧进程退出，在原目录暂存程序并替换，文件占用等常规替换错误会尝试回滚，安装成功后重开应用。建议在 Windows 普通用户、含空格/中文路径下，用两个不同版本实际验证下载、退出、替换、重启及数据保留后再正式发布。
+
+## 0.2.4 语音健康检查
+
+- 应用内“语音健康检查”默认自动记录预热、试听和报价任务。不连直播也生效，不为自动观察启动额外模型。
+- 开机基础检查核对清单大小、CPU 引擎选择、DLL 启动和磁盘剩余空间；大小符合不冒充 SHA-256 校验。空闲时点“完整校验模型”逐文件流式校验。
+- 同一原生进程上报真实阶段、解码分块、分配/计算/拷贝节点；每两秒上报进程 CPU 累计时间、工作集/私有内存、可用内存、I/O 读取和整机 CPU 累计计数。部分数据缺失时保持未知。
+- “空闲时合成自检”复用应用的现有队列，固定同句连续测两次，可能沿用预热模型，不声称是冷启动对照。只生成到内存，不播放、不入库；沿用原来的六分钟执行上限。现有任务正在执行时直接查看其自动记录，不并开第三份模型。
+- 取消自检仅取消自己的任务；不改报价超时、合成通道数、模型、音色或直播规则。
+- 当前会话报告自动覆盖保存于安装目录的 data/voice-health.json，也可用按钮导出 JSON。不含音频、报价正文、音色原话、账号、Webhook 或原始 stderr。
+- 证据层次：已观察到的阶段/退出码/文件损坏；CPU或内存压力为疑似；磁盘延迟/硬分页/温度/降频未采集时明确未知。GPU 未参与此版 Windows CPU 推理，不能凭显存大小判断瓶颈。
+- 原始 qwentts/ggml checkout 保留不改。build/windows/instrument-voice.cjs 从固定源生成 qwentts-health，锚点不匹配则构建失败，只增加诊断事件，不改变生成或解码算法。
+- 本机测试和交叉构建不等于 G6400 Windows 真机通过，更新后需回收真机健康报告。
+
+## 0.2.5 CPU / 内存分项结论
+
+- 结果区固定显示“总判断、CPU、内存”，每项有状态、数字证据和处理建议。两项均有证据时总判断明确列出两项；不强迫所有故障都归于硬件。
+- Native 增加 GetPerformanceInfo 的系统提交量/提交上限，按 PageSize 换算 MiB；不把提交量当作实际物理占用。指标定义：[Microsoft PERFORMANCE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-performance_information)。
+- 诊断判据属于本应用的启发式规则，不是硬件厂商标准：CPU 计算阶段有效采样累计 ≥60 秒，且存在连续 ≥20 秒窗口平均使用 ≥80% 引擎计算线程容量，报告 CPU 执行阶段性能问题；区分“CPU硬件算力、内存带宽、算法效率”仍需进一步剖析，不声称硬件损坏。
+- 可用物理内存持续 ≥20 秒低于 max(1 GiB, 总内存5%)，或系统提交量持续 ≥20 秒达到95%且余量不足1 GiB，报告内存容量压力。引擎分配错误或明确 Windows 内存退出码单独报告，不等候20秒。
+- 有效样本间隔上限6秒，按 PID 和本次执行段隔离累计 CPU 数据；排队不算计算，采样缺失不算正常，短时压力不算持续不足。普通 PageFaultCount 不用于推断硬分页或换页原因。
+- “未见内存容量不足”仅针对观测时段和容量维度；不包含内存带宽/延迟/物理故障检测。CPU低占用同样不代表CPU性能合格。
+- 建议与结论对应：CPU竞争先关高占用程序后同句复测；持续计算慢先优化兼容引擎、实测其他机器再决定换机；内存压力先释放容量/减少并发，检查系统管理分页文件与磁盘空间；两者都有则分别处理。此版不自动改通道/系统设置，也不承诺扩容或换机能提升多少。
+- 高 CPU 还需同时有“慢”的依据才归入性能问题：固定预热/自检短句、40字符以内短句、任务实际超时，或真实 WAV 时长短于计算采样耗时。已完成长话术且速度快于音频时长时，不仅因 CPU 繁忙就判故障。仅导出字符数和 WAV 秒数，不导出文字/音频。

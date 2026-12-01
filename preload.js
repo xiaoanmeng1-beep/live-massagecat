@@ -8,6 +8,12 @@ contextBridge.exposeInMainWorld('desktop', {
     download:()=>ipcRenderer.invoke('win-update:download'),install:()=>ipcRenderer.invoke('win-update:install'),
     skip:()=>ipcRenderer.invoke('win-update:skip'),onState:cb=>ipcRenderer.on('win-update:state',(_e,s)=>cb(s))
   }:null,
+  voiceHealth:process.platform==='win32'?{
+    state:()=>ipcRenderer.invoke('voice:health'),scan:()=>ipcRenderer.invoke('voice:health-scan'),
+    verify:()=>ipcRenderer.invoke('voice:health-verify'),test:()=>ipcRenderer.invoke('voice:health-test'),
+    cancel:()=>ipcRenderer.invoke('voice:health-cancel'),export:()=>ipcRenderer.invoke('voice:health-export'),
+    onState:cb=>ipcRenderer.on('voice:health',(_e,s)=>cb(s))
+  }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
   onVoiceChannels: cb=>ipcRenderer.on('voice:channels-changed',(_event,status)=>cb(status)),
