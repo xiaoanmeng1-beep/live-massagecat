@@ -25,7 +25,7 @@ class Lane{
       if(m.stage){this.lib.health?.phase(job.req.id,m.stage,{tokens:m.tokens});if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
       else if(m.error){this.winRef=null;this.finish(Error(m.error))}
-      else{this.winRef=job.req.refId;this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
+      else if(m.done===true||typeof m.wav==='string'){this.winRef=job.req.refId;this.loaded=job.req.engine;this.profile=profileKey(job.req);this.finish(null,m.wav?Buffer.from(m.wav,'base64'):null)}
     });
   }
   begin(job){

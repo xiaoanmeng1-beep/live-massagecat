@@ -2,12 +2,34 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {createHash,randomUUID}=require('node:crypto'),{execFile}=require('node:child_process');
 const {verdict}=require('./voice-health-verdict');
+const {inspectWav}=require('./voice-health-audio');
 const manifest=require('./app/tts/windows-model.json');
 const stages={queued:'排队等待',starting:'启动引擎',loading:'加载模型',preparing:'准备参考音色',generating:'生成语音编码',decoding:'波形解码',
  'chunk-start':'解码分块开始','chunk-end':'解码分块完成','decode-allocate':'分配解码内存','decode-compute':'计算解码波形','decode-computed':'解码计算完成','decode-copy':'回传解码波形',finishing:'封装 WAV',waiting:'让出通道，等待报价',cancelling:'正在取消'};
 const bounded=(n,max=1e15)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=max?n:undefined;
-const plainStage=p=>({queued:'等待生成开始',starting:'启动语音引擎',loading:'加载模型',preparing:'读取声音来源',generating:'生成语音',finishing:'整理音频',waiting:'等待生成通道'}[p]||(/decode|chunk/.test(p||'')?'生成音频':'语音生成'));
-function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now()}={}){
+const plainStage=p=>({queued:'等待生成开始',starting:'启动语音引擎',loading:'加载模型',preparing:'读取声音来源',generating:'生成语音内容',decoding:'将语音转成声音','decode-allocate':'为音频分配内存','decode-compute':'计算声音波形','decode-computed':'完成波形计算','decode-copy':'回传声音数据',finishing:'整理音频',waiting:'等待生成通道'}[p]||(/decode|chunk/.test(p||'')?'生成音频':'语音生成'));
+const failureStatuses=new Set(['timeout','engine-error','memory-error','audio-error','reference-error','model-error']);
+function retainedFailure(j){
+ if(!j||!failureStatuses.has(j.status)||!['warm','quote','preview'].includes(j.kind)||!Object.hasOwn(stages,j.phase)||!Number.isFinite(j.created)||!Number.isFinite(j.ended))return null;
+ const out={id:typeof j.id==='string'&&/^[\w-]{1,80}$/.test(j.id)?j.id:'previous',kind:j.kind,status:j.status,phase:j.phase,created:j.created,ended:j.ended,samples:[],spans:{}};
+ for(const k of ['phaseAt','lastHeartbeatAt','textChars','outputSeconds','chunk','chunks'])if(bounded(j[k])!==undefined)out[k]=j[k];
+ if(Number.isInteger(j.exitCode))out.exitCode=j.exitCode;
+ for(const [k,v] of Object.entries(j.spans||{}))if(Object.hasOwn(stages,k)&&bounded(v)!==undefined)out.spans[k]=v;
+ for(const s of (Array.isArray(j.samples)?j.samples:[]).slice(-180)){
+  if(!s||!Object.hasOwn(stages,s.phase))continue;
+  const v={phase:s.phase};
+  for(const k of ['at','pid','segment','cpuMs','freeMB','rssMB','privateMB','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB'])if(bounded(s[k])!==undefined)v[k]=s[k];
+  if(v.at!==undefined)out.samples.push(v);
+ }
+ if(j.audio&&['missing','truncated','format','invalid-samples','empty','silent'].includes(j.audio.reason))out.audio={valid:false,reason:j.audio.reason};
+ return out;
+}
+function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now(),previousFailure=null}={}){
+ if(previousFailure&&previousFailure.id!==job?.id&&job?.status==='complete'&&job.kind!=='warm'&&job.audio?.valid&&check.state!=='error'){
+  const prior=shortReport(previousFailure,{files:[]},hardware,{now});
+  return {...prior,source:'recorded-failure',title:'实际生成失败记录仍保留：'+prior.title,
+   detail:'最近一次实际生成失败：'+prior.detail+' CPU／内存结论来自该次记录。本次只生成了测试音频，未复现原先故障。'};
+ }
  const d=verdict(job||(!job&&check.exitCode!==undefined?{exitCode:check.exitCode}:null),hardware);
  const compact=(v,key)=>({state:v.state,title:v.state==='unknown'?'本次证据不足，尚未确定':v.title,
   evidence:v.state==='unknown'?'':(v.evidence||[]).slice(0,key==='memory'?2:1).join(' '),
@@ -17,7 +39,7 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now()}
   const incompatible=/指令/.test(cpu.title);cpu.title=incompatible?'指令兼容异常':'计算速度过慢';
   cpu.evidence=incompatible?'语音引擎执行了本机不支持的指令。':'计算阶段已观察 '+Math.round(m.observedComputeSeconds)+' 秒，计算线程持续高负载。';
   cpu.advice=incompatible?'重新安装匹配本机 CPU 的兼容版本。':'关闭其他高 CPU 占用程序后再检查；仍慢则检查引擎性能，再评估是否换机。';
- }else if(cpu.state==='not-observed')cpu.title='本次未发现计算过慢的证据';
+ }else if(cpu.state==='not-observed')cpu.title='未定位到 CPU 原因，不等于生成正常';
  if(memory.state==='problem'){
   const allocation=/申请/.test(memory.title);memory.title=allocation?'申请内存失败':'内存余量不足';
   memory.evidence=allocation?'引擎或 Windows 已报告内存分配错误。':
@@ -25,11 +47,11 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now()}
    (m.nearCommitLimitSeconds>=20?'系统可分配内存已接近上限。':'');
   memory.advice='关闭高内存占用程序，使用单条合成通道；检查 Windows 分页文件是否设为系统管理。';
  }else if(memory.state==='not-observed'){
-  memory.title='本次未见内存不足';memory.evidence='最低可用内存约 '+(m.minFreeMB/1024).toFixed(1)+' GB。';
+  memory.title='未见容量不足，不等于生成正常';memory.evidence='最低可用内存约 '+(m.minFreeMB/1024).toFixed(1)+' GB。';
  }
  const cp=cpu.state==='problem',mp=memory.state==='problem';
  let title=cp&&mp?'CPU 和内存都有问题':cp?'发现 CPU 侧问题':mp?'发现内存问题':'本次尚未确定具体原因';
- let detail='',advice='';
+ let detail='',advice='',outcome='inconclusive';
  const files=check.files||[];
  if(files.some(f=>!f.sizeOK||['mismatch','read-error'].includes(f.hash))){
   title='模型文件缺失、损坏或读取失败';detail='语音模型文件检查未通过。';advice='重新运行完整安装包，选择原安装目录，让安装器补齐并校验模型。';
@@ -42,11 +64,18 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now()}
   const seconds=Math.max(0,((job.ended||now)-job.created)/1000);
   detail='检查位置：'+plainStage(job.phase)+'。'+(Number.isFinite(seconds)?'本次生成已用 '+seconds.toFixed(0)+' 秒。':'');
   if(job.status==='complete'){
-   if(!cp&&!mp)title=cpu.state==='suspected'||memory.state==='suspected'?'语音生成成功，但有资源压力':'本次语音生成成功';
-   detail='已生成测试音频'+(Number.isFinite(seconds)?'，用时 '+seconds.toFixed(1)+' 秒':'')+'；未播放、未保存到话术库。';
-   if(job.kind!=='selftest')detail='已观察到语音生成完成'+(Number.isFinite(seconds)?'，用时 '+seconds.toFixed(1)+' 秒':'')+'。';
+   if(job.kind==='warm'){
+    title='只完成预热，语音输出尚未验证';detail='模型预热结束不代表实际语音已生成。';
+   }else if(!job.audio?.valid){
+    title='没有取得有效声音，生成检查未通过';detail='仅有结束标记或文件头，尚无完整、非静音的音频证据。';outcome='failed';
+   }else{
+    outcome=cp||mp?'failed':'probe-only';
+    if(!cp&&!mp)title='本次有音频输出，原先故障尚未复现';
+    detail='本次产出 '+job.audio.seconds.toFixed(1)+' 秒非静音音频'+(Number.isFinite(seconds)?'，用时 '+seconds.toFixed(1)+' 秒':'')+'。这不代表原先故障已解决，也未验证扬声器播放。';
+   }
   }else if(limited||job.status==='timeout'){
-   if(!cp&&!mp)title='语音生成停在「'+plainStage(job.phase)+'」';
+   outcome='failed';
+   if(!cp&&!mp)title='未生成完成，停在「'+plainStage(job.phase)+'」';
    detail+=(limited?'检查已结束，语音尚未生成完成。':'语音生成已超时。');
    if(!cp&&!mp)advice='已记录停住的位置；本次证据尚不足以判定 CPU 或内存是原因，先不要据此更换硬件。';
   }else if(job.status==='reference-error'){
@@ -54,14 +83,23 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now()}
   }else if(job.status==='model-error'){
    title='模型加载失败';advice='重新运行完整安装包，选择原目录检查模型文件。';
   }else if(job.status==='audio-error'){
-   title='引擎没有生成有效音频';advice='重新选择已有的声音来源后再检查；若重复出现，按已记录的生成阶段排查引擎。';
+   title=job.audio?.reason==='silent'?'只生成了静音，生成检查未通过':'引擎没有生成有效音频';
+   detail+='未取得完整、非静音的声音数据。';advice='按记录的生成阶段检查引擎和声音来源；文件检查通过不代表声音生成通过。';
   }else if(job.status==='engine-error'){
    if(!cp&&!mp)title='语音引擎异常退出';advice='重启应用后再检查；本次已记录退出位置，不凭这一项就判断硬件损坏。';
   }else if(job.status==='cancelled'){
    title='语音生成已被取消';advice='本次未完成生成，不将取消当作硬件故障。';
   }
  }
- return {title,detail,cpu,memory,advice};
+ if(check.state==='error'||cp||mp||failureStatuses.has(job?.status))outcome='failed';
+ if(!job&&!reason&&check.state!=='error'){
+  title='未取得语音生成结果，原因尚未定位';detail='基础检查不代表实际生成通过。';
+ }
+ if(reason==='recorded-failure'){
+  title=(job?.kind==='warm'?'已确认上次预热失败：':'已确认上次生成失败：')+title;
+  detail='以下阶段和资源数据来自上次失败，未重新启动合成。'+detail;
+ }
+ return {title,detail,cpu,memory,advice,outcome,...(reason==='recorded-failure'?{source:'recorded-failure',failureAt:job?.ended}:{})};
 }
 function errorKind(e){
  const s=String(e?.message||e||'');
@@ -123,7 +161,20 @@ class VoiceHealth{
   this.tasks=[];this.check={state:'pending',files:[]};this.testing=false;this.closed=false;
   this.diagnostic={phase:'idle',message:'',result:null};
   this.file=path.join(path.dirname(lib.engine),'voice-health.json');
-  this.timer=setInterval(()=>{if(this.tasks.some(j=>!j.ended))this.emit()},3000);this.timer.unref();
+  this.lastFailure=null;
+  if(save)try{
+   if(fs.statSync(this.file).size<=4*1024*1024){
+    const old=JSON.parse(fs.readFileSync(this.file,'utf8'));
+    this.lastFailure=retainedFailure(old.lastFailure)||(Array.isArray(old.tasks)?old.tasks.slice(-24).reverse().map(retainedFailure).find(Boolean):null)||null;
+   }
+  }catch{}
+  this.timer=setInterval(()=>{if(this.diagnostic.phase==='checking'||this.tasks.some(j=>!j.ended))this.emit()},1000);this.timer.unref();
+ }
+ progress(step,label,extra={}){
+  if(this.diagnostic.phase!=='checking')return;
+  const old=this.diagnostic.progress;
+  this.diagnostic.progress={step,totalSteps:4,label,startedAt:this.diagnostic.startedAt,stepAt:old?.label===label?old.stepAt:this.now(),...extra};
+  this.diagnostic.message=step+'/4 · '+label;this.emit();
  }
  emit(){if(this.closed)return;try{this.onChange?.(this.snapshot())}catch{}this.scheduleSave()}
  scheduleSave(){
@@ -172,24 +223,21 @@ class VoiceHealth{
   const j=this.task(id);if(!j||j.ended)return;
   const at=this.now();j.spans[j.phase]=(j.spans[j.phase]||0)+at-j.phaseAt;j.ended=at;
   j.status=err?errorKind(err):'complete';
-  const b=meta.bytes;
-  if(Buffer.isBuffer(b)&&b.length>=44&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WAVE'){
-   let rate=0,size=0;
-   for(let i=12;i+8<=b.length;){
-    const n=b.readUInt32LE(i+4),tag=b.toString('ascii',i,i+4);if(n>b.length-i-8)break;
-    if(tag==='fmt '&&n>=16)rate=b.readUInt32LE(i+16);
-    if(tag==='data')size+=n;i+=8+n+(n%2);
-   }
-   if(rate>0&&size>0)j.outputSeconds=size/rate;
+  if(j.kind!=='warm'&&!err){
+   j.audio=inspectWav(meta.bytes);
+   if(j.audio.seconds>0)j.outputSeconds=j.audio.seconds;
+   if(!j.audio.valid)j.status='audio-error';
   }
   if(Number.isInteger(meta.exitCode))j.exitCode=meta.exitCode;
   if(meta.timedOut)j.status='timeout';
+  const failed=retainedFailure(j);
+  if(failed&&(failed.kind!=='warm'||!this.lastFailure||this.lastFailure.kind==='warm'))this.lastFailure=failed;
   this.emit();
  }
  snapshot(){
   return {version:require('./package.json').version,at:this.now(),supported:this.platform==='win32',hardware:this.hardware,
    reference:{present:!!this.lib.reference,seconds:bounded(this.lib.reference?.seconds),hasTranscript:!!this.lib.reference?.refText},check:this.check,testing:this.testing,verifying:!!this.verifying,testMessage:this.testMessage||'',saveError:!!this.saveError,
-   diagnostic:this.diagnostic,tasks:this.tasks.map(j=>({...j,findings:findings(j,this.hardware),diagnosis:verdict(j,this.hardware)}))};
+   diagnostic:this.diagnostic,lastFailure:this.lastFailure,tasks:this.tasks.map(j=>({...j,findings:findings(j,this.hardware),diagnosis:verdict(j,this.hardware)}))};
  }
  async scan(internal=false){
   if(this.verifying&&!internal)return;
@@ -217,6 +265,7 @@ class VoiceHealth{
   this.verifying=true;
   try{
    await this.scan(true);
+   const total=this.check.files.reduce((n,f)=>n+(f.sizeOK?f.size||f.expected||0:0),0);let completed=0,lastProgress=0;
    for(const f of this.check.files){
     if(!f.sizeOK)continue;
     f.hash='checking';this.emit();
@@ -227,7 +276,8 @@ class VoiceHealth{
       if(this.closed)return;
       if(yieldWhenBusy&&(this.lib.pool.active||this.lib.pool.queue.length)){f.hash='not-checked';return 'busy'}
       if(this.now()>=deadline){f.hash='not-checked';return 'timed-out'}
-      h.update(b);
+      h.update(b);completed+=b.length;
+      if(this.now()-lastProgress>=200||completed===total){lastProgress=this.now();this.progress(2,'校验模型文件',{completed,total})}
      }
      f.hash=h.digest('hex')===manifest.files.find(x=>x.name===f.name).sha256?'ok':'mismatch';
     }catch(e){if(e.name==='AbortError'){f.hash='not-checked';return 'timed-out'}f.hash='read-error'}
@@ -239,18 +289,18 @@ class VoiceHealth{
  }
  diagnose(){
   if(this.diagnosing)return this.diagnosing;
-  this.diagnostic={phase:'checking',message:'正在检查语音模型和生成过程…',result:null};this.emit();
+  this.diagnostic={phase:'checking',message:'正在检查语音模型和生成过程…',result:null,startedAt:this.now()};this.progress(1,'检查环境与失败记录');
   this.diagnosing=this.runDiagnosis().finally(()=>{this.diagnosing=null});return this.diagnosing;
  }
  async runDiagnosis(){
   const deadline=this.now()+this.diagnosticMs;let job=null,ownId=null,limited=false,reason='';
-  const progress=message=>{this.diagnostic.message=message;this.emit()};
   const observe=async(id,done=()=>false)=>{
    const until=Math.min(deadline,this.now()+this.observationMs);
    while(!this.closed&&!done()){
     const j=this.task(id);if(j?.ended)break;
     if(this.now()>=until){limited=true;break}
-    progress('正在检查：'+plainStage(j?.phase)+'，请稍候…');
+    const chunks=j?.chunks||0,complete=j?.phase==='chunk-end'?j.chunk:Math.max(0,(j?.chunk||1)-1);
+    this.progress(3,'检查生成：'+plainStage(j?.phase),{stepAt:j?.phaseAt||this.now(),...(chunks?{completed:complete,total:chunks,unit:'段'}:{})});
     await this.pause(Math.min(1000,until-this.now()));
    }
    // Freeze before cancelling our probe; cancellation is not the cause of a slow decoder.
@@ -259,7 +309,16 @@ class VoiceHealth{
   try{
    if(this.platform!=='win32')throw Error('本版自检面向 Windows');
    await this.scan();
-   while(this.check.state!=='error'&&!this.closed){
+   // Analyse the six-minute failure already captured, instead of starting another
+   // short task and using its unrelated success/failure to overwrite that evidence.
+   if(this.lastFailure&&!this.lib.pool.active&&!this.lib.pool.queue.length){
+    job=structuredClone(this.lastFailure);
+    this.progress(2,'核对模型与上次失败记录');
+    const verified=await this.verify({yieldWhenBusy:true,deadline});
+    if(verified==='timed-out')reason='file-timeout';
+    else if(verified!=='busy'){reason='recorded-failure';this.progress(3,'分析上次失败：'+plainStage(job.phase))}
+   }
+   while(!reason&&this.check.state!=='error'&&!this.closed){
     const busy=this.lib.pool.active||this.lib.pool.queue[0];
     if(busy){
      // Startup preheat is real work even with no live connection. Observe it,
@@ -269,7 +328,7 @@ class VoiceHealth{
      if(this.now()>=deadline){limited=true;break}
      continue;
     }
-    progress('正在检查模型文件…');
+    this.progress(2,'校验模型文件');
     const verified=await this.verify({yieldWhenBusy:true,deadline});
     if(verified==='busy')continue;
     if(verified==='timed-out'){reason='file-timeout';break}
@@ -283,11 +342,14 @@ class VoiceHealth{
      .then(bytes=>{outcome={bytes}},err=>{outcome={err}});
     job=await observe(ownId,()=>!!outcome);await Promise.resolve();
     if(outcome){
+     this.progress(4,'验证声音数据与分析失败原因');
      if(outcome.err){
       job=job||{created:this.now(),phase:'starting',samples:[]};job.status=errorKind(outcome.err);
       if(Number.isInteger(outcome.err.exitCode))job.exitCode=outcome.err.exitCode;
-     }else if(!Buffer.isBuffer(outcome.bytes)||outcome.bytes.length<=44||outcome.bytes.toString('ascii',0,4)!=='RIFF'||outcome.bytes.toString('ascii',8,12)!=='WAVE'){
-      job={...job,status:'audio-error'};
+     }else{
+      const audio=inspectWav(outcome.bytes);
+      job={...(job||{kind:'selftest',created:this.now(),ended:this.now(),phase:'finishing',samples:[]}),audio,status:audio.valid?'complete':'audio-error'};
+      if(audio.seconds>0)job.outputSeconds=audio.seconds;
      }
     }else{
      limited=true;this.lib.pool.cancel(ownId);
@@ -299,7 +361,9 @@ class VoiceHealth{
   }catch(e){job={...(job||{created:this.now(),phase:'starting',samples:[]}),status:errorKind(e)};if(Number.isInteger(e.exitCode))job.exitCode=e.exitCode}
   finally{
    if(ownId&&this.task(ownId)&&!this.task(ownId).ended)this.lib.pool.cancel(ownId);
-   this.diagnostic={phase:'done',message:'检查完成',result:shortReport(job,this.check,this.hardware,{limited,reason,now:this.now()})};this.emit();
+   this.progress(4,'汇总检查结果');
+   const result=shortReport(job,this.check,this.hardware,{limited,reason,now:this.now(),previousFailure:this.lastFailure});
+   this.diagnostic={...this.diagnostic,phase:'done',message:'检查结束，不代表故障已解决',result,endedAt:this.now()};this.emit();
   }
   return this.diagnostic;
  }
@@ -324,4 +388,4 @@ class VoiceHealth{
  cancelTest(){if(!this.testing)return;this.stopTest=true;if(this.testId)this.lib.pool.cancel(this.testId)}
  close(){this.closed=true;clearInterval(this.timer);clearTimeout(this.saveTimer);this.persist()}
 }
-module.exports={VoiceHealth,findings,errorKind,stages,shortReport};
+module.exports={VoiceHealth,findings,errorKind,stages,shortReport,retainedFailure};

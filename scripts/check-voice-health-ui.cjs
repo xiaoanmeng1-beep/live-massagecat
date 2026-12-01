@@ -4,7 +4,9 @@ const root=path.resolve(__dirname,'..'),tmp=fs.mkdtempSync(path.join(os.tmpdir()
 app.setPath('userData',tmp);app.setPath('sessionData',tmp);
 app.whenReady().then(async()=>{
  const source=fs.readFileSync(path.join(root,'app/index.html'),'utf8');
- const fragment='<section class="settings-group" id="voiceHealthPanel"'+source.split('<section class="settings-group" id="voiceHealthPanel"')[1].split('<details class="settings-group" id="voicePanel">')[0];
+ const fragment='<section class="settings-group" id="voiceHealthPanel"'+source.split('<section class="settings-group" id="voiceHealthPanel"')[1].split('<details class="settings-group diagnostics">')[0];
+ assert.ok(source.indexOf('id="voiceHealthPanel"')>source.indexOf('id="quoteModelStatus"'));
+ assert.ok(source.indexOf('id="voiceHealthPanel"')<source.indexOf('<summary>运行日志</summary>'));
  const {shortReport}=require('../voice-health');
  const hw={logicalCores:4,totalMB:16384},check={state:'basic-ok',engine:'started',files:[{sizeOK:true,hash:'ok'}]};
  const job={kind:'selftest',created:10000,phase:'decode-compute',status:'running',samples:Array.from({length:41},(_,i)=>({at:10000+i*2000,pid:4,phase:'decode-compute',threads:2,cpuMs:i*3600,freeMB:300,commitUsedMB:19600,commitLimitMB:20000}))};
@@ -21,9 +23,15 @@ app.whenReady().then(async()=>{
  await new Promise(r=>setTimeout(r,300));
  fs.writeFileSync(path.join(root,'dist/voice-health-one-click-idle.png'),(await w.webContents.capturePage()).toPNG());
  await js('voiceHealthRun.click();voiceHealthRun.click()');assert.equal(await js('calls'),1);assert.equal(await js('voiceHealthRun.disabled'),true);
- await js('updateHealth({diagnostic:{phase:"checking",message:"正在检查：生成音频，请稍候…"}})');assert.match(await js('voiceHealthNotice.textContent'),/生成音频/);
+ await js('updateHealth({diagnostic:{phase:"checking",progress:{step:2,totalSteps:4,label:"校验模型文件",completed:512,total:1024,startedAt:Date.now()-8000,stepAt:Date.now()-3000}}})');
+ assert.equal(await js('voiceHealthProgress.hidden'),false);assert.equal(await js('voiceHealthBar.value'),50);assert.match(await js('voiceHealthStep.textContent'),/2\/4.*50%/);assert.match(await js('voiceHealthElapsed.textContent'),/已用 8 秒/);
+ await js('updateHealth({diagnostic:{phase:"checking",progress:{step:3,totalSteps:4,label:"检查生成：生成音频",startedAt:Date.now()-9000,stepAt:Date.now()-2000}}})');
+ assert.equal(await js('voiceHealthBar.hasAttribute("value")'),false);assert.match(await js('voiceHealthStep.textContent'),/3\/4.*生成音频/);
+ await new Promise(r=>setTimeout(r,1100));assert.match(await js('voiceHealthElapsed.textContent'),/已用 10 秒/);
+ fs.writeFileSync(path.join(root,'dist/voice-health-progress-027.png'),(await w.webContents.capturePage()).toPNG());
  await js('finishCheck({phase:"done",message:"检查完成",result})');await js('Promise.resolve()');
- assert.equal(await js('voiceHealthRun.disabled'),false);assert.equal(await js('voiceHealthReport.hidden'),false);
+ assert.equal(await js('voiceHealthRun.disabled'),false);assert.equal(await js('voiceHealthReport.hidden'),false);assert.equal(await js('voiceHealthProgress.hidden'),true);
+ assert.equal(await js('voiceHealthReport.dataset.outcome'),'failed');
  assert.equal(await js('voiceHealthVerdict.textContent'),'CPU 和内存都有问题');
  assert.equal(await js('voiceHealthCPU.dataset.state'),'problem');assert.equal(await js('voiceHealthMemory.dataset.state'),'problem');
  assert.match(await js('voiceHealthCPU.textContent'),/建议/);assert.match(await js('voiceHealthMemory.textContent'),/建议/);
@@ -34,6 +42,6 @@ app.whenReady().then(async()=>{
  await js('voiceHealthRun.click();failCheck(new Error("Error invoking remote method SECRET"))');await js('Promise.resolve()');
  assert.equal(await js('voiceHealthRun.disabled'),false);assert.doesNotMatch(await js('voiceHealthNotice.textContent'),/SECRET|Error invoking/);
  assert.match(await js('voiceHealthNotice.textContent'),/未响应/);
- console.log('Voice health one-click UI: single visible button, busy/progress/result/retry, plain error, narrow layout passed.');app.quit();
+ console.log('Voice health UI: bottom placement, real progress, live elapsed time, failure result, single button and narrow layout passed.');app.quit();
 }).catch(e=>{console.error(e);app.exit(1)});
 app.on('quit',()=>fs.rmSync(tmp,{recursive:true,force:true}));

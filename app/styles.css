@@ -1457,4 +1457,8 @@ button.form-row {
 .voice-health-verdict h4 {font-size:14px;line-height:1.6;margin:12px 0;}
 .voice-health-verdict pre[data-state="problem"] {border-left:4px solid #bc3a32;}
 .voice-health-verdict pre[data-state="suspected"] {border-left:4px solid #b47a13;}
-.voice-health-verdict pre[data-state="not-observed"] {border-left:4px solid #22795a;}
+.voice-health-verdict pre[data-state="not-observed"] {border-left:4px solid #718096;}
+#voiceHealthBar {display:block;width:100%;height:9px;margin:12px 0 6px;accent-color:#2685cb;}
+#voiceHealthStep,#voiceHealthElapsed {margin:5px 0;}
+#voiceHealthElapsed {opacity:.8;}
+.voice-health-verdict[data-outcome="failed"] h4 {color:#a02b27;}

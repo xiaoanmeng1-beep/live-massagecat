@@ -3,14 +3,33 @@
  const api=window.desktop?.voiceHealth,panel=document.getElementById('voiceHealthPanel');
  if(!api||!panel)return;
  const el=k=>document.getElementById('voiceHealth'+k);
- let revision=0,pending=false;
+ let revision=0,pending=false,timer=null,current=null;
  panel.hidden=false;
+ function elapsed(){
+  const p=current?.progress;if(!p)return;
+  const seconds=t=>Math.max(0,Math.floor((Date.now()-t)/1000));
+  el('Elapsed').textContent='检查已用 '+seconds(p.startedAt)+' 秒 · 当前阶段 '+seconds(p.stepAt)+' 秒';
+ }
  function render(s){
   const d=s.diagnostic||{phase:'idle'},busy=d.phase==='checking',r=d.result;
+  current=d;
   el('Run').disabled=busy||pending;el('Run').textContent=busy?'正在检查…':'检查语音问题';
-  el('Notice').textContent=d.message||'点一下，检查结束后直接显示原因和处理建议。不需要连接直播。';
+  el('Notice').textContent=busy?'正在排查语音生成故障…':d.message||'点一下，检查结束后直接显示原因和处理建议。不需要连接直播。';
+  el('Progress').hidden=!busy;
+  clearInterval(timer);timer=null;
+  if(busy){
+   const p=d.progress||{step:1,totalSteps:4,label:'准备检查',startedAt:Date.now(),stepAt:Date.now()};current={...d,progress:p};
+   let suffix='';
+   if(p.total>0&&Number.isFinite(p.completed)){
+    const percent=Math.min(100,Math.max(0,Math.floor(p.completed/p.total*100)));el('Bar').value=percent;
+    suffix=p.unit?' · '+p.completed+'/'+p.total+' '+p.unit:' · 本步骤 '+percent+'%';
+   }else el('Bar').removeAttribute('value');
+   el('Step').textContent='步骤 '+p.step+'/'+p.totalSteps+' · '+p.label+suffix;
+   elapsed();timer=setInterval(elapsed,1000);
+  }
   el('Report').hidden=!r;
   if(!r)return;
+  el('Report').dataset.outcome=r.outcome||'inconclusive';
   el('Verdict').textContent=r.title;el('Detail').textContent=r.detail;
   for(const [id,key,label] of [['CPU','cpu','CPU'],['Memory','memory','内存']]){
    const v=r[key];el(id).dataset.state=v.state;
@@ -22,7 +41,7 @@
   if(pending)return;pending=true;revision++;
   render({diagnostic:{phase:'checking',message:'正在检查语音生成…'}});
   try{const d=await api.check();pending=false;render({diagnostic:d})}
-  catch{pending=false;el('Run').disabled=false;el('Run').textContent='检查语音问题';el('Notice').textContent='检查服务未响应，请重启应用后再点一次检查。'}
+  catch{pending=false;clearInterval(timer);el('Progress').hidden=true;el('Run').disabled=false;el('Run').textContent='检查语音问题';el('Notice').textContent='检查服务未响应，本次未完成排查。请重启应用后重试。'}
  };
  api.onState(s=>{revision++;render(s)});
  const r=revision;api.state().then(s=>{if(revision===r)render(s)}).catch(()=>{el('Notice').textContent='检查服务未连接，请重启应用后重试。'});
