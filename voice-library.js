@@ -197,15 +197,7 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
   if(library.health){
     const health=library.health;
     handle('health',()=>health.snapshot());
-    handle('health-scan',()=>{void health.scan().catch(()=>{});return health.snapshot()});
-    handle('health-verify',()=>health.verify());
-    handle('health-test',()=>health.test());
-    handle('health-cancel',()=>health.cancelTest());
-    handle('health-export',async()=>{
-      const {canceled,filePath}=await dialog.showSaveDialog(window(),{title:'导出语音健康报告',defaultPath:'VoiceHealth-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json',filters:[{name:'诊断报告',extensions:['json']}]});
-      if(canceled||!filePath)return null;
-      await fs.promises.writeFile(filePath,JSON.stringify(health.snapshot(),null,2));return path.basename(filePath);
-    });
+    handle('health-check',()=>health.diagnose());
     health.onChange=state=>{const w=window();if(w&&!w.isDestroyed()&&!w.webContents.isDestroyed())w.webContents.send('voice:health',state)};
     void health.scan().catch(()=>{});
   }

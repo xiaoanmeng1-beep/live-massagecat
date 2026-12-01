@@ -202,31 +202,19 @@
       </div>
     </section>
     </details>
-    <details class="settings-group" id="voiceHealthPanel" hidden>
-      <summary>语音健康检查 <span id="voiceHealthBadge"></span></summary>
+    <section class="settings-group" id="voiceHealthPanel" hidden>
       <div class="settings-body voice-health-body">
-        <p>自动观察预热、试听及报价任务，不要求连接直播，不另开模型抢资源。自检不播放声音、不改话术库。</p>
-        <div class="voice-actions">
-          <button type="button" id="voiceHealthScan">刷新基础检查</button>
-          <button type="button" id="voiceHealthVerify">完整校验模型</button>
-          <button type="button" id="voiceHealthTest">空闲时合成自检</button>
-          <button type="button" id="voiceHealthCancel" hidden>取消自检</button>
-          <button type="button" id="voiceHealthExport">导出报告</button>
-        </div>
-        <p id="voiceHealthNotice" role="status"></p>
-        <pre id="voiceHealthHardware"></pre>
-        <pre id="voiceHealthFiles"></pre>
-        <label>任务记录 <select id="voiceHealthTask" aria-label="语音诊断任务"><option value="">跟随正在执行的任务</option></select></label>
-        <section class="voice-health-verdict" aria-label="CPU 与内存诊断结论">
-          <h4 id="voiceHealthVerdict">等待真实任务</h4>
+        <button type="button" id="voiceHealthRun">检查语音问题</button>
+        <p id="voiceHealthNotice" role="status">点一下，检查结束后直接显示原因和处理建议。不需要连接直播。</p>
+        <section id="voiceHealthReport" class="voice-health-verdict" aria-label="语音检查结果" hidden>
+          <h4 id="voiceHealthVerdict"></h4>
+          <p id="voiceHealthDetail"></p>
           <pre id="voiceHealthCPU"></pre>
           <pre id="voiceHealthMemory"></pre>
+          <p id="voiceHealthAdvice"></p>
         </section>
-        <pre id="voiceHealthResult" aria-live="polite"></pre>
-        <details><summary>阶段时间线</summary><pre id="voiceHealthTimeline"></pre></details>
-        <p>“疑似”是排查线索，不代表硬件损坏。磁盘延迟、硬分页、温度或降频未采到时会明确标为未知。</p>
       </div>
-    </details>
+    </section>
     <details class="settings-group" id="voicePanel">
       <summary>语音配置</summary>
       <div class="settings-body voice-body">

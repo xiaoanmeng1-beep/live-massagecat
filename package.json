@@ -1,6 +1,6 @@
 {
   "name": "used-car-valuation",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "description": "macOS used-car purchase price estimator",
   "main": "main.js",

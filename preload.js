@@ -9,9 +9,7 @@ contextBridge.exposeInMainWorld('desktop', {
     skip:()=>ipcRenderer.invoke('win-update:skip'),onState:cb=>ipcRenderer.on('win-update:state',(_e,s)=>cb(s))
   }:null,
   voiceHealth:process.platform==='win32'?{
-    state:()=>ipcRenderer.invoke('voice:health'),scan:()=>ipcRenderer.invoke('voice:health-scan'),
-    verify:()=>ipcRenderer.invoke('voice:health-verify'),test:()=>ipcRenderer.invoke('voice:health-test'),
-    cancel:()=>ipcRenderer.invoke('voice:health-cancel'),export:()=>ipcRenderer.invoke('voice:health-export'),
+    state:()=>ipcRenderer.invoke('voice:health'),check:()=>ipcRenderer.invoke('voice:health-check'),
     onState:cb=>ipcRenderer.on('voice:health',(_e,s)=>cb(s))
   }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
