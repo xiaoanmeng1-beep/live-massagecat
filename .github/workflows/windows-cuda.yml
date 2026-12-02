@@ -1,0 +1,41 @@
+name: Windows CUDA voice engine
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cuda:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ServeurpersoCom/qwentts.cpp
+          ref: 2edb35f87b709a070b2d5379f77e5c52a1daa585
+          submodules: recursive
+          path: dist/win-tools/qwentts
+      - name: Install Pascal-compatible CUDA compiler
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "cccl"]'
+          use-github-cache: false
+      - name: Build pinned native engine
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          node build/windows/cuda-prepare.cjs
+          if errorlevel 1 exit /b 1
+          cmake -S build/windows/worker -B dist/win-tools/obj-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICE_PROFILE=cuda -DQWEN_SOURCE="%CD%/dist/win-tools/qwentts-health" -DGGML_SOURCE_DIR="%CD%/dist/win-tools/qwentts/ggml" -DBUILD_SHARED_LIBS=OFF -DQWEN_SHARED=OFF -DGGML_STATIC=ON -DGGML_CUDA=ON -DGGML_CUDA_NO_VMM=ON -DCMAKE_CUDA_ARCHITECTURES="61-real;75-virtual;86-real" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_AVX512=OFF -DGGML_OPENMP=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if errorlevel 1 exit /b 1
+          cmake --build dist/win-tools/obj-cuda --target voice-engine -j 2
+          if errorlevel 1 exit /b 1
+          node build/windows/cuda-package.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-cuda-engine
+          path: dist/win-tools/cuda-package/
+          if-no-files-found: error
+          retention-days: 14

@@ -14,6 +14,44 @@
 #include <fcntl.h>
 #endif
 #include "health.h"
+#ifdef TC_VOICE_CUDA
+#include "ggml-backend.h"
+static const char* compute_device="CUDA0";
+static ggml_backend_dev_t cuda_device=nullptr;
+static void cuda_sample(yyjson_mut_doc*d,yyjson_mut_val*h){
+ if(!cuda_device)return;size_t free=0,total=0;ggml_backend_dev_memory(cuda_device,&free,&total);
+ yyjson_mut_obj_add_real(d,h,"gpuFreeMB",free/1048576.0);yyjson_mut_obj_add_real(d,h,"gpuTotalMB",total/1048576.0);
+}
+static bool cuda_ready(){
+ ggml_backend_load_all();cuda_device=ggml_backend_dev_by_name("CUDA0");
+ if(cuda_device&&ggml_backend_dev_type(cuda_device)!=GGML_BACKEND_DEVICE_TYPE_GPU)cuda_device=nullptr;
+ health_device_sample=cuda_sample;return cuda_device!=nullptr;
+}
+static void gpu_info(){
+ auto*d=yyjson_mut_doc_new(nullptr);auto*r=yyjson_mut_obj(d);yyjson_mut_doc_set_root(d,r);
+ auto*a=yyjson_mut_arr(d);yyjson_mut_obj_add_val(d,r,"devices",a);
+ if(cuda_ready()){
+  auto*v=yyjson_mut_obj(d);yyjson_mut_obj_add_str(d,v,"name","CUDA0");
+  yyjson_mut_obj_add_strcpy(d,v,"description",ggml_backend_dev_description(cuda_device));
+  size_t free=0,total=0;ggml_backend_dev_memory(cuda_device,&free,&total);
+  yyjson_mut_obj_add_real(d,v,"totalMB",total/1048576.0);yyjson_mut_obj_add_real(d,v,"freeMB",free/1048576.0);yyjson_mut_arr_add_val(a,v);
+ }
+ char*p=yyjson_mut_write(d,0,nullptr);if(p){std::cout<<p<<std::endl;free(p);}yyjson_mut_doc_free(d);
+}
+#else
+static const char* compute_device="CPU";
+#endif
+static void backend_message(const std::string&id){
+ auto*d=yyjson_mut_doc_new(nullptr);auto*r=yyjson_mut_obj(d);yyjson_mut_doc_set_root(d,r);
+ yyjson_mut_obj_add_strcpy(d,r,"id",id.c_str());auto*b=yyjson_mut_obj(d);yyjson_mut_obj_add_val(d,r,"backend",b);
+ yyjson_mut_obj_add_str(d,b,"device",compute_device);
+#ifdef TC_VOICE_CUDA
+ yyjson_mut_obj_add_strcpy(d,b,"name",ggml_backend_dev_description(cuda_device));
+#else
+ yyjson_mut_obj_add_str(d,b,"name","CPU");
+#endif
+ char*p=yyjson_mut_write(d,0,nullptr);if(p){std::lock_guard<std::mutex> lock(output_mutex);std::cout<<p<<'\n'<<std::flush;free(p);}yyjson_mut_doc_free(d);
+}
 static const char abc[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static std::string b64(const std::string& s){
  std::string o;o.reserve((s.size()+2)/3*4);
@@ -41,7 +79,12 @@ static qt_context* model=nullptr;static qt_voice_ref voice{};static std::string 
 static std::atomic<bool> cancel{false};
 static bool stop(void*){return cancel.load();}
 static qt_context* open_model(){qt_init_params cfg;qt_init_default_params(&cfg);
- cfg.talker_path="qwen-talker-1.7b-base-Q4_K_M.gguf";cfg.codec_path="qwen-tokenizer-12hz-BF16.gguf";cfg.device="CPU";cfg.codec_chunk_sec=6;
+ cfg.talker_path="qwen-talker-1.7b-base-Q4_K_M.gguf";cfg.codec_path="qwen-tokenizer-12hz-BF16.gguf";cfg.device=compute_device;cfg.codec_chunk_sec=6;
+#ifdef TC_VOICE_CUDA
+ // Pascal-compatible attention path; keep the same model and sampling settings.
+ if(!cuda_ready())throw std::runtime_error("未检测到可用的 NVIDIA CUDA 显卡，请检查驱动；本次未切回 CPU。");
+ cfg.use_fa=false;cfg.clamp_fp16=true;
+#endif
  return qt_init(&cfg);}
 static void perform(yyjson_doc*d,const std::string&id){
  HealthScope health(id);
@@ -49,6 +92,7 @@ static void perform(yyjson_doc*d,const std::string&id){
  try{
  if(str(r,"engine")!="base")throw std::runtime_error("Windows 此包仅提供 Base");
  if(!model){msg(id,"stage","loading");health_op("model-load");model=open_model();if(!model)throw std::runtime_error(qt_last_error());health_op("idle");}
+ backend_message(id);
  msg(id,"stage","preparing");
  auto refid=str(r,"refId"),text=str(r,"text"),refText=str(r,"refText");bool warm=yyjson_get_bool(yyjson_obj_get(r,"warm"));
  if(refid.empty())throw std::runtime_error("缺少参考音色");
@@ -83,6 +127,9 @@ static void perform(yyjson_doc*d,const std::string&id){
 extern "C" __declspec(dllexport) int tc_voice_main(int argc,char**argv){
 #else
 int main(int argc,char**argv){
+#endif
+#ifdef TC_VOICE_CUDA
+ if(argc==2&&!strcmp(argv[1],"--gpu-info")){gpu_info();return 0;}
 #endif
  if(argc==2&&!strcmp(argv[1],"--version")){std::cout<<qt_version()<<"\n";return 0;}
 if(argc==2&&!strcmp(argv[1],"--check-model")){auto* q=open_model();if(!q){std::cerr<<qt_last_error()<<"\n";return 1;}const bool base=std::string(qt_model_type(q))=="base";qt_free(q);std::cout<<(base?"1.7B Base ready":"Unexpected model type")<<"\n";return base?0:1;}

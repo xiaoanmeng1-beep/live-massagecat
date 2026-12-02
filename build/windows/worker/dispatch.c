@@ -19,6 +19,9 @@ static int fast_cpu(void){
     return tc_use_fast(features,b,xcr0);
 }
 int main(int argc,char**argv){
+    int gpu=0,kept=1;
+    for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--gpu"))gpu=1;else argv[kept++]=argv[i];}
+    argc=kept;argv[argc]=NULL;
     int fast=fast_cpu();
     const char *profile=fast?"fast-avx2":"compat-x64";
     if(argc==2 && strcmp(argv[1],"--cpu-profile")==0){fputs(profile,stdout);return 0;}
@@ -29,10 +32,10 @@ int main(int argc,char**argv){
     DWORD n=GetModuleFileNameW(NULL,file,32768);
     if(!n||n>=32768)return 2;
     wchar_t *name=wcsrchr(file,L'\\');
-    if(!name || name-file+32>=32768)return 2;
-    wcscpy(name+1,fast?L"voice-fast.dll":L"voice-compat.dll");
+    if(!name || name-file+64>=32768)return 2;
+    wcscpy(name+1,gpu?L"cuda\\voice-cuda.dll":fast?L"voice-fast.dll":L"voice-compat.dll");
     HMODULE dll=LoadLibraryExW(file,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if(!dll){fprintf(stderr,"Error loading %s engine, Windows error %lu\n",profile,GetLastError());return 3;}
+    if(!dll){fprintf(stderr,"Error loading %s engine, Windows error %lu\n",gpu?"CUDA":profile,GetLastError());return 3;}
     typedef int (*voice_fn)(int,char**);
     voice_fn run=(voice_fn)GetProcAddress(dll,"tc_voice_main");
     if(!run){fputs("Missing tc_voice_main\n",stderr);return 4;}

@@ -10,6 +10,7 @@
 static std::mutex output_mutex, health_mutex;
 static std::string health_id;
 static std::atomic<int> health_threads{0};
+static void (*health_device_sample)(yyjson_mut_doc*,yyjson_mut_val*)=nullptr;
 using HealthClock=std::chrono::steady_clock;
 static std::string health_operation="idle";
 static HealthClock::time_point health_op_at,health_generation_at,health_frame_at;
@@ -39,6 +40,7 @@ static void health_emit(const char* phase, int chunk=0, int total=0) {
  yyjson_mut_obj_add_str(d,h,"phase",phase);
  if(chunk>0){yyjson_mut_obj_add_int(d,h,"chunk",chunk);yyjson_mut_obj_add_int(d,h,"chunks",total);}
  yyjson_mut_obj_add_int(d,h,"threads",health_threads.load());
+ if(health_device_sample)health_device_sample(d,h);
  yyjson_mut_obj_add_int(d,h,"diagnosticVersion",1);
  yyjson_mut_obj_add_strcpy(d,h,"operation",health_operation.c_str());
  yyjson_mut_obj_add_real(d,h,"operationMs",health_ms(health_op_at));
