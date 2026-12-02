@@ -9,10 +9,13 @@ const stages={queued:'排队等待',starting:'启动引擎',loading:'加载模�
  'chunk-start':'解码分块开始','chunk-end':'解码分块完成','decode-allocate':'分配解码内存','decode-compute':'计算解码波形','decode-computed':'解码计算完成','decode-copy':'回传解码波形',finishing:'封装 WAV',waiting:'让出通道，等待报价',cancelling:'正在取消'};
 const bounded=(n,max=1e15)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=max?n:undefined;
 const plainStage=p=>({queued:'等待生成开始',starting:'启动语音引擎',loading:'加载模型',preparing:'读取声音来源',generating:'生成语音内容',decoding:'将语音转成声音','decode-allocate':'为音频分配内存','decode-compute':'计算声音波形','decode-computed':'完成波形计算','decode-copy':'回传声音数据',finishing:'整理音频',waiting:'等待生成通道'}[p]||(/decode|chunk/.test(p||'')?'生成音频':'语音生成'));
-const failureStatuses=new Set(['timeout','engine-error','memory-error','audio-error','reference-error','model-error']);
+const failureStatuses=new Set(['timeout','engine-error','memory-error','gpu-error','audio-error','reference-error','model-error']);
 function retainedFailure(j){
  if(!j||!failureStatuses.has(j.status)||!['warm','quote','preview'].includes(j.kind)||!Object.hasOwn(stages,j.phase)||!Number.isFinite(j.created)||!Number.isFinite(j.ended))return null;
  const out={id:typeof j.id==='string'&&/^[\w-]{1,80}$/.test(j.id)?j.id:'previous',kind:j.kind,status:j.status,phase:j.phase,created:j.created,ended:j.ended,samples:[],spans:{}};
+ if(['cpu','cuda'].includes(j.computeMode))out.computeMode=j.computeMode;
+ if(['CPU','CUDA0'].includes(j.backend))out.backend=j.backend;
+ if(typeof j.deviceName==='string')out.deviceName=sanitize(j.deviceName).slice(0,160);
  for(const k of ['phaseAt','lastHeartbeatAt','textChars','outputSeconds','chunk','chunks','pid','segment'])if(bounded(j[k])!==undefined)out[k]=j[k];
  if(Number.isInteger(j.exitCode))out.exitCode=j.exitCode;
  for(const [k,v] of Object.entries(j.spans||{}))if(Object.hasOwn(stages,k)&&bounded(v)!==undefined)out.spans[k]=v;
@@ -117,12 +120,21 @@ function shortReport(job,check,hardware,{limited=false,reason='',now=Date.now(),
   title=(job?.kind==='warm'?'已确认上次预热失败：':'已确认上次生成失败：')+title;
   detail='以下阶段和资源数据来自上次失败，未重新启动合成。'+detail;
  }
+ if(job?.status==='gpu-error'){
+  title='显卡模式生成失败';detail=job.error?.message||'显卡引擎返回异常，详见诊断信息。';
+  advice='先关闭占显存程序、使用单条通道复测，并检查兼容的 NVIDIA 驱动；本次未自动切回 CPU。';outcome='failed';
+ }
+ if(check.requestedBackend==='CUDA0'&&check.engine==='failed'&&!job){
+  title='显卡引擎检查失败';detail=check.error?.message||'显卡检测未通过。';
+  advice='检查 NVIDIA 显卡、兼容驱动和完整更新包。需要继续使用 CPU 时，请手动切换生成方式。';outcome='failed';
+ }
  return {title,detail,cpu,memory,advice,outcome,execution:exec,...(reason==='recorded-failure'?{source:'recorded-failure',failureAt:job?.ended}:{})};
 }
 function errorKind(e){
  const s=String(e?.message||e||'');
  if(e?.cancelled||s==='已取消')return 'cancelled';
  if(/超时|timeout/i.test(s))return 'timeout';
+ if(/CUDA|cuBLAS|显卡|显存/i.test(s))return 'gpu-error';
  if(/内存|alloc|out of memory|bad_alloc|OOM/i.test(s))return 'memory-error';
  if(/未安装|model.*(load|open)|gguf/i.test(s))return 'model-error';
  if(/参考|WAV|音色/.test(s))return 'reference-error';
@@ -165,11 +177,12 @@ function findings(job,hardware={}){
    const cores=(last.cpuMs-first.cpuMs)/(last.at-first.at);
    out.push('观察段引擎平均使用约 '+cores.toFixed(2)+' 个逻辑核；本机 '+(hardware.logicalCores||'?')+' 逻辑核。');
 
-   if(cores<.05&&duration>60000)out.push('疑似等待或停滞：进程 CPU 增量较小；还需线程栈确认，未直接判为死锁。');
+   if(job.computeMode!=='cuda'&&cores<.05&&duration>60000)out.push('疑似等待或停滞：进程 CPU 增量较小；还需线程栈确认，未直接判为死锁。');
   }
 
  }
- out.push('磁盘瓶颈：未测得磁盘延迟/队列证据，暂未定因。GPU：此 Windows 引擎使用 CPU，显卡未参与推理。');
+ out.push('磁盘瓶颈：未测得磁盘延迟/队列证据，暂未定因。'+(job.computeMode==='cuda'?
+  'GPU：请求显卡模式；实际设备 '+(job.backend||'尚未确认')+'。低 CPU 占用不等于显卡卡住。':'GPU：此任务使用 CPU 模式，显卡未参与推理。'));
  return out;
 }
 class VoiceHealth{
@@ -211,6 +224,7 @@ class VoiceHealth{
   const at=this.now();
   this.secrets.set(req.id,[req.text,req.refText,this.lib.reference?.refText,req.refId,req.refDb,this.lib.engine].filter(x=>typeof x==='string'&&x));
   this.tasks.push({id:req.id,kind:req.healthTest?'selftest':req.warm?'warm':Number.isFinite(req.deadline)?'quote':'preview',
+   computeMode:req.computeMode==='cuda'?'cuda':'cpu',
    textChars:req.warm?3:typeof req.text==='string'?Array.from(req.text).length:null,phase:'queued',created:at,phaseAt:at,status:'running',timeline:[],samples:[],logs:[],spans:{}});
   // Keep every active task; bound completed history and total by the existing queue size.
   while(this.tasks.length>24){const i=this.tasks.findIndex(j=>j.ended);if(i<0)break;this.tasks.splice(i,1)}
@@ -225,6 +239,10 @@ class VoiceHealth{
   for(const k of ['chunk','chunks','pid','tokens']){const v=bounded(extra[k]);if(v!==undefined){j[k]=v;entry[k]=v}}
   j.timeline.push(entry);if(j.timeline.length>300)j.timeline.shift();
   this.emit();
+ }
+ backend(id,info){
+  const j=this.task(id);if(!j||j.ended||!['CPU','CUDA0'].includes(info?.device))return;
+  j.backend=info.device;j.deviceName=sanitize(info.name).slice(0,160);this.hardware.backend=info.device;this.emit();
  }
  telemetry(id,h){
   const j=this.task(id);if(!j||j.ended||!h||typeof h!=='object')return;
@@ -258,6 +276,7 @@ class VoiceHealth{
   const j=this.task(id);if(!j||j.ended)return;
   const at=this.now();j.spans[j.phase]=(j.spans[j.phase]||0)+at-j.phaseAt;j.ended=at;
   j.status=err?errorKind(err):'complete';
+  if(j.computeMode==='cuda'&&j.status==='memory-error')j.status='gpu-error';
   if(err)j.error=errorRecord(err,this.secrets.get(id));
   this.secrets.delete(id);
   if(j.kind!=='warm'&&!err){
@@ -289,15 +308,23 @@ class VoiceHealth{
    catch(e){this.check.files.push({name:f.name,sizeOK:false,hash:'not-checked',error:errorRecord(e,[this.lib.engine])})}
   }
   const run=args=>new Promise(resolve=>this.probe(this.lib.windowsWorker(),args,{windowsHide:true,timeout:10000,maxBuffer:8192},(err,out,stderr)=>resolve({err,out:String(out||'').trim(),stderr:sanitize(stderr,[this.lib.engine])})));
+  const mode=this.lib.compute?.mode||'cpu',args=this.lib.compute?.args(mode)||[];
+  this.check.requestedBackend=mode==='cuda'?'CUDA0':'CPU';
   const p=await run(['--cpu-profile']);
   if(!p.err&&['compat-x64','fast-avx2'].includes(p.out))this.check.profile=p.out;
-  const v=await run(['--version']);this.check.engine=v.err?'failed':'started';
+  const v=await run([...args,'--version']);this.check.engine=v.err?'failed':'started';
   if(!v.err)this.check.engineVersion=sanitize(v.out).slice(0,100);
   if(v.err)this.check.error=errorRecord(v.err,[this.lib.engine]);
   if(v.stderr)this.check.stderr=v.stderr;
   if(v.err&&Number.isInteger(v.err.code))this.check.exitCode=v.err.code;
   try{const d=await fs.promises.statfs(this.lib.engine);this.check.freeDiskMB=Math.round(d.bavail*d.bsize/1048576)}catch{this.check.freeDiskMB=null}
-  this.check.state=this.check.files.every(f=>f.sizeOK)&&!v.err?'basic-ok':'error';this.emit();
+  let gpuOK=true;
+  if(mode==='cuda'){
+   const gpu=await this.lib.compute.inspect();gpuOK=gpu.available;
+   if(!gpuOK){this.check.engine='failed';this.check.error=errorRecord(Error(gpu.reason));}
+   this.check.gpu=gpu.devices;
+  }
+  this.check.state=this.check.files.every(f=>f.sizeOK)&&!v.err&&gpuOK?'basic-ok':'error';this.emit();
  }
  async verify({yieldWhenBusy=false,deadline=Infinity}={}){
   if(this.verifying)return;
@@ -352,7 +379,7 @@ class VoiceHealth{
    await this.scan();
    // Analyse the six-minute failure already captured, instead of starting another
    // short task and using its unrelated success/failure to overwrite that evidence.
-   if(this.lastFailure&&!this.lib.pool.active&&!this.lib.pool.queue.length){
+   if(this.lastFailure&&(this.lastFailure.computeMode||'cpu')===(this.lib.compute?.mode||'cpu')&&!this.lib.pool.active&&!this.lib.pool.queue.length){
     job=structuredClone(this.lastFailure);
     this.progress(2,'核对模型与上次失败记录');
     const verified=await this.verify({yieldWhenBusy:true,deadline});

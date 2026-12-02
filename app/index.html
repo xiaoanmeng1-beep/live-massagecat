@@ -214,6 +214,11 @@
         </div>
         <small id="voiceChannelHint" role="status" hidden></small>
         <small id="voiceTimeoutHint" role="status" hidden></small>
+        <div id="voiceComputeRow" hidden>
+          <label for="voiceCompute">语音生成方式</label>
+          <select id="voiceCompute" aria-describedby="voiceComputeHint" disabled><option value="cpu">CPU 生成</option><option value="cuda">NVIDIA 显卡生成</option></select>
+          <small id="voiceComputeHint" role="status"></small>
+        </div>
         <fieldset><legend>场景话术库</legend>
           <div id="voiceBanks"></div>
           <template id="voiceBankTemplate">
@@ -384,6 +389,7 @@
   <script src="./voice-playback.js"></script>
   <script src="./live-voice.js"></script>
   <script src="./voice-view.js"></script>
+  <script src="./voice-compute-view.js"></script>
   <script src="./voice-health-view.js"></script>
   <script src="./windows-update-view.js"></script>
 </body>

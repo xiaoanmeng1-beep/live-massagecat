@@ -10,13 +10,19 @@ async function run(){
  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex'),'366ae2b4aa9e6bc89b98c8b5831d46303e45cd49b2970c2b3921de5f2fcfc2e1');
  execFileSync('tar',['-xf',zip,'-C',out]);
  const cp=(a,b)=>{fs.mkdirSync(path.dirname(b),{recursive:true});fs.cpSync(a,b,{recursive:true,dereference:true,filter:p=>!p.endsWith('.DS_Store')&&!p.includes('__pycache__')});};
- for(const f of pkg.build.files){if(f.includes('*'))continue;cp(path.join(root,f),path.join(src,f));}
+ const cpSource=f=>{
+  if(!updateOnly)return cp(path.join(root,f),path.join(src,f));
+  // Public releases contain committed source only, not concurrent local edits.
+  const bytes=execFileSync('git',['show','HEAD:'+f],{cwd:root,maxBuffer:32*1024*1024});
+  fs.mkdirSync(path.dirname(path.join(src,f)),{recursive:true});fs.writeFileSync(path.join(src,f),bytes);
+ };
+ for(const f of pkg.build.files){if(f.includes('*'))continue;cpSource(f);}
  // Do not ever stage the old, unsanitized seed or a raw live database.
  if(updateOnly){
    // Public payload: never sweep local recordings, screenshots or untracked files into a release.
-   const files=execFileSync('git',['ls-files','-z','--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
-   for(const f of new Set([...files,'app/windows-update.css','app/windows-update-view.js','app/voice-health-view.js'])){
-     if(!f.includes('.sqlite')&&fs.existsSync(path.join(root,f)))cp(path.join(root,f),path.join(src,f));
+   const files=execFileSync('git',['ls-tree','-r','--name-only','-z','HEAD','--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+   for(const f of files){
+     if(!f.includes('.sqlite'))cpSource(f);
    }
  }else for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
  if(!updateOnly)cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
@@ -35,6 +41,7 @@ async function run(){
  for(const [dir,file] of [['obj-compat','valuation-voice.exe'],['obj-compat','voice-compat.dll'],['obj','voice-fast.dll']]){
    cp(path.join(tools,dir,file),path.join(resources,'voice-win',file));
  }
+ require('./stage-cuda.cjs')(root,path.join(resources,'voice-win/cuda'));
  for(const [from,name] of [['LICENSE','qwentts-LICENSE.txt'],['ggml/LICENSE','ggml-LICENSE.txt']])cp(path.join(tools,'qwentts',from),path.join(resources,'voice-win',name));
  const yy=fs.readFileSync(path.join(tools,'qwentts/vendor/yyjson/yyjson.h'),'utf8');fs.writeFileSync(path.join(resources,'voice-win/yyjson-notice.txt'),yy.slice(0,yy.indexOf('*/')+2));
  const apache=fs.readdirSync(path.join(root,'node_modules')).map(n=>path.join(root,'node_modules',n,'LICENSE')).find(p=>fs.existsSync(p)&&fs.statSync(p).isFile()&&/Apache License\s+Version 2.0/.test(fs.readFileSync(p,'utf8')));

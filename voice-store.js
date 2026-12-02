@@ -10,6 +10,11 @@ class VoiceStore{
       CREATE TABLE IF NOT EXISTS voice_catalog(slot INTEGER PRIMARY KEY CHECK(slot=1),json TEXT NOT NULL);`);
   }
   channelLimit(){return this.db.prepare("SELECT value FROM app_settings WHERE key='voice.maxChannels'").get()?.value==='2'?2:1}
+  computeMode(){return this.db.prepare("SELECT value FROM app_settings WHERE key='voice.computeMode'").get()?.value==='cuda'?'cuda':'cpu'}
+  saveComputeMode(mode){
+    if(!['cpu','cuda'].includes(mode))throw Error('未知的语音计算模式');
+    this.db.prepare("INSERT INTO app_settings(key,value) VALUES('voice.computeMode',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(mode);
+  }
   saveChannelLimit(n){
     if(n!==1&&n!==2)throw Error('合成通道数只能选 1 或 2');
     this.db.prepare("INSERT INTO app_settings(key,value) VALUES('voice.maxChannels',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(n));

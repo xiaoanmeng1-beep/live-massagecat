@@ -33,6 +33,7 @@ class VoiceLibrary{
     if(this.state.draft&&retiredSeed(this.state.draft.clip)){this.state.draft=null;migrated=true}
     if(!stored&&this.state.draft)this.draftBytes=this.legacyAudio(this.state.draft.clip);
     if(!stored||migrated)this.store.save(stageLegacy?{...this.state,pendingLegacySync:true}:this.state,id=>this.legacyAudio(id));
+    this.compute=new (require('./voice-compute').VoiceCompute)(this);
     this.pool=new ResidentVoice(this,{maxChannels:this.store.channelLimit()});
     if(process.platform==='win32')this.health=new (require('./voice-health').VoiceHealth)(this);
   }
@@ -126,7 +127,8 @@ class VoiceLibrary{
     if(engine==='design')return {engine,style:clean(p.style,400)||'普通话男声，像车行老板平常说话，价格读清楚。'};
     if(p.reference&&p.reference!==this.reference?.id)throw Error('参考录音已更换');
     if(!this.reference)throw Error('请先在声音来源选择参考 WAV');
-    return {engine,refDb:this.store.file,refId:this.reference.id,refText:clean(p.refText??this.reference.refText,400)||''};
+    return {engine,refDb:this.store.file,refId:this.reference.id,refText:clean(p.refText??this.reference.refText,400)||'',
+      ...(process.platform==='win32'?{computeMode:this.compute.mode}:{})};
   }
   async warm(p){
     const opts=this.options(p,true),key=ResidentVoice.profileKey(opts);
@@ -208,6 +210,11 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
     void health.scan().catch(()=>{});
   }
   handle('channels',()=>library.pool.channelStatus());
+  if(library.compute){
+    handle('compute',()=>library.compute.state());
+    handle('set-compute',mode=>library.compute.set(mode));
+    library.compute.onChange=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:compute-changed',status)};
+  }
   handle('set-channels',count=>library.setChannelLimit(count));
   library.pool.onChannels=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:channels-changed',status)};
   handle('get',()=>library.snapshot());handle('generate',p=>library.generate(p));handle('audio',id=>library.audio(id));

@@ -24,6 +24,10 @@
 #voicePanel #voiceQuoteTimeout{width:4.5em;min-width:0;padding:4px 6px;box-sizing:border-box;border:1px solid var(--glass-edge);border-radius:7px;background:var(--glass-field);color:inherit;font:inherit}
 #voicePanel #voiceChannels{width:auto;padding:4px 6px;font:inherit}
 #voicePanel #voiceChannelHint{font-size:12px;color:var(--text)}
+#voiceComputeRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#voiceComputeRow[hidden]{display:none}
+#voiceCompute{max-width:100%;font:inherit;padding:5px 8px}
+#voiceComputeHint{flex-basis:100%;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 #voicePanel .switch-track{display:inline-flex;align-items:center;width:36px;height:21px;border-radius:20px;background:#687982;padding:3px;box-sizing:border-box}
 #voicePanel .switch-track::before{content:"";width:15px;height:15px;background:white;border-radius:100%;box-shadow:0 1px 3px #27465155}
 #voiceAuto:checked+.switch-track{background:#14665c}

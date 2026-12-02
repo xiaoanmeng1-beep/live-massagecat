@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('desktop', {
     onState:cb=>ipcRenderer.on('voice:health',(_e,s)=>cb(s))
   }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
+  getVoiceCompute: ()=>ipcRenderer.invoke('voice:compute'),
+  setVoiceCompute: mode=>ipcRenderer.invoke('voice:set-compute',mode),
+  onVoiceCompute: cb=>ipcRenderer.on('voice:compute-changed',(_event,status)=>cb(status)),
   setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
   onVoiceChannels: cb=>ipcRenderer.on('voice:channels-changed',(_event,status)=>cb(status)),
   warmVoice: p=>ipcRenderer.invoke('voice:warm',p),

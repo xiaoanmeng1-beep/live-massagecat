@@ -46,6 +46,7 @@
     el('Engine').textContent=warmState='正在预热本机语音模型…';
     api.warmVoice(p).then(()=>{if(seq===warmEpoch)el('Engine').textContent=warmState='模型已预热 · 直播和试听共用'}).catch(e=>{if(seq===warmEpoch)el('Engine').textContent=warmState='预热失败：'+e.message});
   }
+  window.addEventListener('voice-compute-changed',()=>{++warmEpoch;el('Engine').textContent=warmState='生成方式已更新，下一次任务使用新设置。'});
   const player=new rules.LivePlayer({
     trace:event=>{(event.scene?api.traceLiveStock(event):api.traceLiveQuote(event)).catch(()=>{})},
     release:p=>api.boardVoice({type:'release',...p}),

@@ -5,7 +5,7 @@ const {sanitize}=require('./voice-health-report');
 const {randomUUID}=require('node:crypto');
 const expired=job=>Number.isFinite(job.req.deadline)&&Date.now()>=job.req.deadline;
 const interrupted=()=>Object.assign(Error('已取消'),{cancelled:true});
-const profileKey=req=>req.engine==='base'?JSON.stringify(['base',req.refDb,req.refId,req.refText||'']):req.engine;
+const profileKey=req=>req.engine==='base'?JSON.stringify(['base',req.refDb,req.refId,req.refText||'',req.computeMode||'cpu']):req.engine;
 class Lane{
   constructor(lib,notify,spawnChild=spawn){this.spawnChild=spawnChild;this.lib=lib;this.notify=notify;this.child=null;this.job=null;this.loaded=null}
   start(){
@@ -13,7 +13,7 @@ class Lane{
     const script=path.join(__dirname,'app','tts','resident.py').replace(/\.asar([/\\])/i,'.asar.unpacked$1');
     this.nativeWin=process.platform==='win32'&&typeof this.lib.windowsWorker==='function';
     this.winRef=null;
-    const c=this.nativeWin?this.spawnChild(this.lib.windowsWorker(),[],{cwd:this.lib.engine,stdio:['pipe','pipe','pipe'],windowsHide:true}):
+    const c=this.nativeWin?this.spawnChild(this.lib.windowsWorker(),this.lib.compute?.args(this.computeMode)||[],{cwd:this.lib.engine,stdio:['pipe','pipe','pipe'],windowsHide:true}):
       this.spawnChild(this.lib.python(),['-B','-u',script,this.lib.engine],{stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.child=c;
     c.stderr.on('data',d=>{if(this.child!==c||!this.job)return;
@@ -28,6 +28,14 @@ class Lane{
     readline.createInterface({input:c.stdout}).on('line',line=>{
       if(this.child!==c)return;let m;try{m=JSON.parse(line)}catch{return}
       const job=this.job;if(!job||job.req.id!==m.id)return;
+      if(m.backend){
+        this.lib.compute?.observed(m.backend);this.lib.health?.backend(job.req.id,m.backend);
+        if(job.req.computeMode==='cuda'&&m.backend.device!=='CUDA0'){
+          this.child=null;this.loaded=null;this.profile=null;c.kill('SIGTERM');
+          this.finish(Error('显卡模式实际返回了非 CUDA 后端，已停止本次任务，请重新安装显卡引擎。'));
+        }
+        return;
+      }
       if(m.health){this.lib.health?.telemetry(job.req.id,m.health);return}
       if(m.stage){this.lib.health?.phase(job.req.id,m.stage,{tokens:m.tokens});if(!job.cancelled&&!job.yielded)job.progress?.(m.stage,m.tokens);return}
       if(m.cancelled||job.cancelled)this.finish(interrupted());
@@ -36,6 +44,9 @@ class Lane{
     });
   }
   begin(job){
+    const mode=job.req.computeMode||'cpu';
+    if(this.child&&this.computeMode!==mode)this.close();
+    this.computeMode=mode;
     this.job=job;this.timeoutKilled=false;this.stderrPending='';this.lastStderr='';
     this.lib.health?.queued(job.req);this.lib.health?.phase(job.req.id,'starting');
     try{this.start();this.lib.health?.phase(job.req.id,'starting',{pid:this.child?.pid});if(this.loaded!==job.req.engine)this.loaded=null;

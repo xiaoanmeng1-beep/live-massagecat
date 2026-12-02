@@ -23,8 +23,10 @@ static void cuda_sample(yyjson_mut_doc*d,yyjson_mut_val*h){
  yyjson_mut_obj_add_real(d,h,"gpuFreeMB",free/1048576.0);yyjson_mut_obj_add_real(d,h,"gpuTotalMB",total/1048576.0);
 }
 static bool cuda_ready(){
- ggml_backend_load_all();cuda_device=ggml_backend_dev_by_name("CUDA0");
- if(cuda_device&&ggml_backend_dev_type(cuda_device)!=GGML_BACKEND_DEVICE_TYPE_GPU)cuda_device=nullptr;
+ ggml_backend_load_all();auto device=ggml_backend_dev_by_name("CUDA0");
+ if(device&&ggml_backend_dev_type(device)!=GGML_BACKEND_DEVICE_TYPE_GPU)device=nullptr;
+ // The sampler reads both fields under health_mutex; retries share that lock.
+ std::lock_guard<std::mutex> lock(health_mutex);cuda_device=device;
  health_device_sample=cuda_sample;return cuda_device!=nullptr;
 }
 static void gpu_info(){

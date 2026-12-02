@@ -1,0 +1,23 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{execFileSync}=require('node:child_process');
+// Publishing a GPU switch without the engine is a release failure, not a CPU fallback.
+module.exports=function stageCuda(root,destination){
+ const source=path.join(root,'dist/win-tools/cuda-package'),manifest=JSON.parse(fs.readFileSync(path.join(source,'manifest.json'),'utf8'));
+ if(manifest.schema!==1||manifest.cuda!=='12.8.1'||!/^[a-f0-9]{40}$/.test(manifest.commit))throw Error('Invalid CUDA artifact manifest');
+ for(const file of ['build/windows/worker/worker.cpp','build/windows/worker/health.h','build/windows/worker/CMakeLists.txt','build/windows/instrument-voice.cjs']){
+  const built=execFileSync('git',['show',manifest.commit+':'+file],{cwd:root});
+  if(!built.equals(fs.readFileSync(path.join(root,file))))throw Error('CUDA artifact is stale: '+file);
+ }
+ const required=['voice-cuda.dll','cublas64_12.dll','cublasLt64_12.dll','CUDA-EULA.txt'];
+ if(!Array.isArray(manifest.files)||!required.every(n=>manifest.files.some(f=>f.name===n)))throw Error('CUDA runtime missing');
+ const allowed=new Set([...required,'cudart64_12.dll']);
+ fs.mkdirSync(destination,{recursive:true});
+ for(const f of manifest.files){
+  if(!allowed.has(f.name)||!/^[a-f0-9]{64}$/.test(f.sha256))throw Error('Unexpected CUDA artifact file');
+  const data=fs.readFileSync(path.join(source,f.name));
+  if(data.length!==f.size||crypto.createHash('sha256').update(data).digest('hex')!==f.sha256)throw Error('CUDA artifact checksum mismatch: '+f.name);
+  fs.writeFileSync(path.join(destination,f.name),data);
+ }
+ fs.copyFileSync(path.join(source,'manifest.json'),path.join(destination,'manifest.json'));
+ return manifest;
+};

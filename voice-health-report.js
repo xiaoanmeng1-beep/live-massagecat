@@ -5,7 +5,7 @@ const OPERATIONS=Object.freeze({idle:'步骤切换', 'model-load':'加载模型 
  prompt:'构造输入 / prompt_builder_build',prefill:'首轮计算 / talker_forward_prefill',talker:'逐帧主模型计算 / talker_forward_decode',
  'predictor-build':'构建预测图 / pipeline_tts_cp_graphs_ensure',predictor:'语音编码预测 / code_predictor_frame_step',codec:'声音波形解码 / pipeline_codec_decode',
  'decode-allocate':'分配解码内存 / ggml_backend_sched_alloc_graph','decode-compute':'计算解码图 / ggml_backend_sched_graph_compute','decode-copy':'回传解码波形 / pipeline_codec_decode'});
-const NUMBERS=['cpuMs','freeMB','rssMB','privateMB','pageFaults','ioReadBytes','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB',
+const NUMBERS=['gpuFreeMB','gpuTotalMB','cpuMs','freeMB','rssMB','privateMB','pageFaults','ioReadBytes','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB',
  'diagnosticVersion','operationMs','frames','frameAgeMs','generationMs','promptMs','prefillMs','talkerMs','predictorBuildMs','predictorMs','referenceMs','modelLoadMs'];
 const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e15;
 function sanitize(value,secrets=[]){
@@ -69,6 +69,7 @@ function diagnosticReport({version,hardware,reference,check,job,previousFailure,
  const cleanJob=j=>j?{
   id:/^[\w-]{1,80}$/.test(j.id||'')?j.id:undefined,kind:j.kind,status:j.status,created:j.created,ended:j.ended,
   phase:j.phase,phaseAt:j.phaseAt,lastHeartbeatAt:j.lastHeartbeatAt,textChars:j.textChars,exitCode:j.exitCode,
+  computeMode:j.computeMode,backend:j.backend,deviceName:sanitize(j.deviceName).slice(0,160),
   exitHex:Number.isInteger(j.exitCode)?'0x'+(j.exitCode>>>0).toString(16).padStart(8,'0'):undefined,
   termination:j.termination,error:j.error?errorRecord({message:j.error.message,code:j.error.code,stack:j.error.applicationStack,exitCode:j.error.exitCode}):null,
   spans:j.spans,audio:j.audio,native:j.native?safeSample(j.native):null,

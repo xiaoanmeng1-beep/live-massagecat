@@ -26,7 +26,7 @@ int main(int argc,char**argv){
     const char *profile=fast?"fast-avx2":"compat-x64";
     if(argc==2 && strcmp(argv[1],"--cpu-profile")==0){fputs(profile,stdout);return 0;}
     if(argc==2 && (!strcmp(argv[1],"--check-model")||!strcmp(argv[1],"--version"))){
-        fprintf(stderr,"2CatPrice voice engine: %s\n",profile);fflush(stderr);
+        fprintf(stderr,"2CatPrice voice engine: %s\n",gpu?"CUDA":profile);fflush(stderr);
     }
     static wchar_t file[32768];
     DWORD n=GetModuleFileNameW(NULL,file,32768);
