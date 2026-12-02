@@ -16,12 +16,8 @@ jobs:
           submodules: recursive
           path: dist/win-tools/qwentts
       - name: Install Pascal-compatible CUDA compiler
-        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
-        with:
-          cuda: '12.8.1'
-          method: network
-          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "cccl"]'
-          use-github-cache: false
+        shell: pwsh
+        run: ./build/windows/install-cuda.ps1
       - name: Build pinned native engine
         shell: cmd
         run: |
