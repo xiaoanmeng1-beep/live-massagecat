@@ -11,7 +11,7 @@ class VoiceCompute{
   args(mode=this.mode){if(!validMode(mode))throw Error('未知的语音计算模式');return mode==='cuda'?['--gpu']:[]}
   snapshot(){return {supported:this.platform==='win32',mode:this.mode,available:this.devices.length>0,devices:this.devices,reason:this.reason,actual:this.actual}}
   async inspect(){
-    if(this.pending)return this.pending;
+    if(this.pending){await this.pending;return this.snapshot()}
     if(this.platform!=='win32')return this.snapshot();
     this.pending=(async()=>{
       this.devices=[];this.reason='';

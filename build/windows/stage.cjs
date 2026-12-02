@@ -3,7 +3,8 @@ const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('no
 const asar=require('@electron/asar'),pe=require('resedit');
 const updateOnly=process.argv.includes('--update-only');
 const root=path.resolve(__dirname,'../..'),D=path.join(root,'dist'),work=path.join(D,'windows-work'),tools=path.join(D,'win-tools'),src=path.join(work,updateOnly?'update-source':'source'),out=path.join(work,updateOnly?'update-program':'program');
-const pkg=require('../../package.json');
+const sourceRef=process.env.RELEASE_REF||'HEAD';
+const pkg=updateOnly?JSON.parse(execFileSync('git',['show',sourceRef+':package.json'],{cwd:root,encoding:'utf8'})):require('../../package.json');
 async function run(){
  for(const p of [src,out]){fs.rmSync(p,{recursive:true,force:true});fs.mkdirSync(p,{recursive:true});}
  const zip=path.join(tools,'downloads','electron-cn.zip');
@@ -13,14 +14,14 @@ async function run(){
  const cpSource=f=>{
   if(!updateOnly)return cp(path.join(root,f),path.join(src,f));
   // Public releases contain committed source only, not concurrent local edits.
-  const bytes=execFileSync('git',['show','HEAD:'+f],{cwd:root,maxBuffer:32*1024*1024});
+  const bytes=execFileSync('git',['show',sourceRef+':'+f],{cwd:root,maxBuffer:32*1024*1024});
   fs.mkdirSync(path.dirname(path.join(src,f)),{recursive:true});fs.writeFileSync(path.join(src,f),bytes);
  };
  for(const f of pkg.build.files){if(f.includes('*'))continue;cpSource(f);}
  // Do not ever stage the old, unsanitized seed or a raw live database.
  if(updateOnly){
    // Public payload: never sweep local recordings, screenshots or untracked files into a release.
-   const files=execFileSync('git',['ls-tree','-r','--name-only','-z','HEAD','--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+   const files=execFileSync('git',['ls-tree','-r','--name-only','-z',sourceRef,'--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
    for(const f of files){
      if(!f.includes('.sqlite'))cpSource(f);
    }

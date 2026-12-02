@@ -5,7 +5,8 @@ const root=path.resolve(__dirname,'../..'),dist=path.join(root,'dist'),work=path
 const run=(cmd,args,env={})=>execFileSync(cmd,args,{cwd:root,stdio:'inherit',env:{...process.env,...env}});
 run(process.execPath,[path.join(__dirname,'build-voice.cjs')]);
 run(process.execPath,[path.join(__dirname,'stage.cjs'),'--update-only']);
-const program=path.join(work,'update-program'),v=require('../../package.json').version,setup=path.join(dist,'2CatPrice-Update-'+v+'-win-x64.exe');
+const sourcePkg=process.env.RELEASE_REF?JSON.parse(execFileSync('git',['show',process.env.RELEASE_REF+':package.json'],{cwd:root,encoding:'utf8'})):require('../../package.json');
+const program=path.join(work,'update-program'),v=sourcePkg.version,setup=path.join(dist,'2CatPrice-Update-'+v+'-win-x64.exe');
 const asar=require('@electron/asar'),entries=asar.listPackage(path.join(program,'resources/app.asar'));
 if(entries.some(x=>/(\.sqlite($|-)|installed-defaults\.js|feishu-alerts\.json|screen\.json|^[\\/]data[\\/])/i.test(x))||
   fs.existsSync(path.join(program,'resources/defaults'))||fs.existsSync(path.join(program,'data')))throw Error('公开更新包混入本机数据');

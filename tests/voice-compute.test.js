@@ -30,6 +30,11 @@ test('persisted GPU mode remains explicit when hardware disappears; user can sel
  const s=await compute.state();a.equal(s.mode,'cuda');a.equal(s.available,false);a.equal(s.actual,null);
  await compute.set('cpu');a.equal(compute.mode,'cpu');
 });
+test('concurrent hardware probes share one process and all callers receive a state',async t=>{
+ let reply;const {compute}=setup(t,{probe:(e,a,o,cb)=>{reply=cb}});
+ const first=compute.inspect(),second=compute.inspect();reply(null,'{"devices":[]}');
+ const states=await Promise.all([first,second]);for(const s of states){a.equal(s.available,false);a.equal(s.mode,'cpu')}
+});
 test('mode values are allowlisted, Mac hides Windows-only controls, no guessed actual device',async t=>{
  const {lib,compute}=setup(t);for(const value of ['CUDA0','auto','../../bad',null,{}])await a.rejects(compute.set(value));
  const mac=new VoiceCompute(lib,{platform:'darwin'});a.equal((await mac.state()).supported,false);await a.rejects(mac.set('cuda'));
