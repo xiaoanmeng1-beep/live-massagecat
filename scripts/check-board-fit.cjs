@@ -10,7 +10,7 @@ app.setPath('userData',path.join(tmp,'profile'));
 const dir = path.resolve(__dirname,'../app');
 const html = fs.readFileSync(path.join(dir,'index.html'),'utf8')
   .replace('<head>','<head><base href="'+pathToFileURL(dir+'/').href+'">')
-  .replace(/<script src="\.\/(?!quote-amount|board-view|board-height|board-banner|host-guide)[^"]+"><\/script>/g,'')
+  .replace(/<script src="\.\/(?!button-loading|quote-amount|board-view|board-height|board-banner|host-guide)[^"]+"><\/script>/g,'')
   .replace('<script src="./board-view.js">','<script>window.desktop={onQuoteBoard(fn){window.draw=fn},getQuoteBoard(){return Promise.resolve({rev:0,pending:[],history:[]})}}</script><script src="./board-view.js">');
 fs.writeFileSync(path.join(tmp,'screen.html'),html);
 app.whenReady().then(async()=>{

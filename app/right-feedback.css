@@ -1,0 +1,9 @@
+#rightOverlay[hidden],#rightFeedback[hidden]{display:none!important}
+#rightOverlay{position:fixed;z-index:40;box-sizing:border-box;padding:8px;overflow:hidden;pointer-events:auto;-webkit-app-region:no-drag}
+#rightFeedback{position:relative;z-index:2;box-sizing:border-box;width:100%;max-height:100%;overflow:auto;padding:16px;border:1px solid #aebfcb;border-radius:12px;background:#f4f9fc;color:#283d4b;box-shadow:0 4px 12px #203b5026;pointer-events:auto;font:14px/1.6 system-ui}
+#rightFeedback h2{font-size:16px;line-height:1.4;margin:0 0 10px}
+#rightFeedback p{margin:0 0 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#rightFeedback .right-feedback-detail{font-size:12px;color:#596b78}
+.right-feedback-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.right-feedback-buttons button{padding:7px 14px;border:1px solid #afc4d4;border-radius:7px;background:#fff;color:#295d83;font:600 13px/1.4 system-ui;cursor:pointer}
+.right-feedback-buttons button:focus-visible{outline:2px solid #247cd4;outline-offset:1px}

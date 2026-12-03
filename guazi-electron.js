@@ -3,6 +3,8 @@ const {randomUUID}=require('node:crypto');
 const path=require('node:path');
 const {pageCall}=require('./guazi-page-client');
 const {ROUND}=require('./quote-account-pool');
+const {normalizePhone}=require('./app/account-identity');
+const {hasLoginHistory}=require('./app/account-state');
 const ACCOUNT_KEY='guazi.accounts.v1';
 const AUTH_CODES=new Set(['10001','500010','401','403']);
 function isVerificationPage(value){try{const u=new URL(value);return u.hostname==='uc.guazi.com'&&u.pathname==='/guazi-mall-ucenter/captcha';}catch{return false;}}
@@ -10,14 +12,20 @@ function isVerificationPage(value){try{const u=new URL(value);return u.hostname=
 class GuaziAccounts {
   constructor({store,BrowserWindow,session,dialog,parent,EmbeddedLogin,managed=false,change=()=>{},log=()=>{}}) {
     Object.assign(this,{store,BrowserWindow,session,dialog,parent,EmbeddedLogin,managed,change,log});
-    this.loginPanel=null;this.loginAccountId='';
+    this.loginPanel=null;this.loginAccountId='';this.pendingLoginPhone=null;
     this.windows=new Map();this.queues=new Map();this.loading=new Map();
     this.accounts=store.getSetting(ACCOUNT_KEY,[]).filter(a=>/^[a-f0-9-]{36}$/.test(a.id))
-      .map(a=>({id:a.id,label:a.label,active:!!a.active,status:'unchecked',requests:Number(a.requests)||0}));
+      .map(a=>({id:a.id,label:a.label,phone:normalizePhone(a.phone),everAuthenticated:hasLoginHistory(a),active:!!a.active,status:'unchecked',requests:Number(a.requests)||0}));
   }
-  snapshot(){return this.accounts.map(({id,label,active,status,requests,errorMessage})=>({id,label,active,status,requests,errorMessage}));}
-  publish(probe){this.change(this.snapshot(),probe);}
-  save(){this.store.setSetting(ACCOUNT_KEY,this.accounts.map(({id,label,active,requests})=>({id,label,active,requests})));this.publish();}
+  snapshot(){return this.accounts.map(a=>({id:a.id,label:a.label,phone:normalizePhone(a.phone),everAuthenticated:hasLoginHistory(a),active:a.active,status:a.status,requests:a.requests,errorMessage:a.errorMessage,checking:!!a.checking}));}
+  persist(){this.store.setSetting(ACCOUNT_KEY,this.accounts.map(a=>({id:a.id,label:a.label,phone:normalizePhone(a.phone),everAuthenticated:hasLoginHistory(a),active:a.active,requests:a.requests})));}
+  publish(probe){
+    let changed=false;
+    for(const a of this.accounts)if(!a.everAuthenticated&&hasLoginHistory(a)){a.everAuthenticated=true;changed=true;}
+    if(changed)this.persist();
+    this.change(this.snapshot(),probe);
+  }
+  save(){this.persist();this.publish();}
   async restore(){
     for(const a of this.accounts){
       try{
@@ -30,7 +38,7 @@ class GuaziAccounts {
   get(id){const a=this.accounts.find(a=>a.id===id);if(!a)throw Error('瓜子账号不存在');return a;}
   partition(a){return 'persist:guazi-account-'+a.id;}
   add(){const a={id:randomUUID(),label:'瓜子账号 '+(Math.max(0,...this.accounts.map(a=>+a.label.match(/\d+$/)?.[0]||0))+1),
-    active:!this.accounts.length,status:'signed-out',requests:0};this.accounts.push(a);this.save();return a.id;}
+    phone:'',active:!this.accounts.length,status:'signed-out',requests:0};this.accounts.push(a);this.save();return a.id;}
   select(id){this.get(id);for(const a of this.accounts)a.active=a.id===id;this.save();return this.snapshot();}
   async window(a) {
     if(this.loading.has(a.id))return this.loading.get(a.id);
@@ -42,8 +50,9 @@ class GuaziAccounts {
     w.webContents.on('will-navigate',(e,url)=>{try{if(!/(^|\.)guazi\.com$/.test(new URL(url).hostname))e.preventDefault();}catch{e.preventDefault();}});
     const cookies=this.session.fromPartition(this.partition(a)).cookies;
     let timer;
-    const changed=(_e,cookie)=>{if(cookie.name!=='CHDSSO'||!/(^|\.)guazi\.com$/.test(cookie.domain))return;
-      clearTimeout(timer);timer=setTimeout(()=>this.refresh(a.id).catch(()=>{}),800);};
+    const changed=(_e,cookie,_cause,removed)=>{if(cookie.name!=='CHDSSO'||!/(^|\.)guazi\.com$/.test(cookie.domain))return;
+      const candidate=!removed&&cookie.value&&this.pendingLoginPhone?.id===a.id?this.pendingLoginPhone.phone:'';
+      clearTimeout(timer);timer=setTimeout(()=>this.refresh(a.id,false,candidate).catch(()=>{}),800);};
     cookies.on('changed',changed);
     w.on('closed',()=>{clearTimeout(timer);cookies.removeListener('changed',changed);this.windows.delete(a.id);});
     let loadTimer;
@@ -120,15 +129,26 @@ class GuaziAccounts {
         await new Promise(resolve=>setTimeout(resolve,250));
       }
       if(!ready)throw Error('瓜子原始登录表单尚未就绪');
-    }catch{a.status='error';this.loginPanel?.setPhase('failed');this.publish();}
+    }catch(error){a.status='error';this.log('瓜子登录表单打开失败',{message:error.message});this.loginPanel?.setPhase('failed');this.publish();}
     return this.snapshot();
   }
-  async refresh(id,hadSession=false) {
-    const a=this.get(id),r=await this.raw(a,'user');
+  noteSubmittedPhone(value){
+    const phone=normalizePhone(value);
+    this.pendingLoginPhone=phone&&this.loginAccountId?{id:this.loginAccountId,phone}:null;
+  }
+  async refresh(id,hadSession=false,submittedPhone='') {
+    const a=this.get(id);a.checking=true;this.publish();
+    let r;
+    try{r=await this.raw(a,'user');}
+    catch(error){r={ok:false,code:'GUAZI_CONNECTION_FAILED',message:error.message||'瓜子登录检查失败'};}
+    finally{a.checking=false;}
     a.errorMessage=r.ok?'':String(r.message||'登录检查尚未完成').slice(0,180);
     if(!r.ok)this.log('瓜子登录验证未完成',{code:r.code,message:a.errorMessage});
     a.status=r.ok && r.data?.authenticated?'authenticated':r.code==='CAPTCHA_REQUIRED'?'verification-required':AUTH_CODES.has(String(r.code))?'signed-out':'unchecked';
     if(a.status==='authenticated'){
+      if(!a.everAuthenticated){a.everAuthenticated=true;this.persist();}
+      const phone=normalizePhone(submittedPhone);
+      if(phone&&a.phone!==phone){a.phone=phone;this.save();}
       await this.session.fromPartition(this.partition(a)).cookies.flushStore();
       if(this.loginAccountId===id)this.closeLogin();
     }
@@ -173,7 +193,7 @@ class GuaziAccounts {
     if(a.active&&this.accounts.length)this.accounts[0].active=true;
     this.save();return this.snapshot();
   }
-  closeLogin(){this.loginPanel?.close();this.loginPanel=null;this.loginAccountId='';}
+  closeLogin(){this.loginPanel?.close();this.loginPanel=null;this.loginAccountId='';this.pendingLoginPhone=null;}
   close(){this.closeLogin();for(const w of this.windows.values())if(!w.isDestroyed())w.destroy();}
 }
 
@@ -181,13 +201,18 @@ function registerGuaziLoginIpc(ipcMain,getParent,manager) {
   const trusted=event=>event.sender===getParent()?.webContents;
   ipcMain.on('guazi-login:bounds',(event,bounds)=>{if(trusted(event))manager.loginPanel?.setBounds(bounds);});
   ipcMain.on('guazi-login:close',event=>{if(trusted(event))manager.closeLogin();});
-  ipcMain.on('guazi-login:retry',event=>{
-    if(trusted(event)&&manager.loginAccountId)void manager.login(manager.loginAccountId);
+  ipcMain.handle('guazi-login:retry',event=>{
+    if(trusted(event)&&manager.loginAccountId)return manager.login(manager.loginAccountId);
   });
   ipcMain.on('guazi-login:document-state',(event,state)=>{
     const panel=manager.loginPanel;
     if(panel && event.sender===panel.webContents && event.senderFrame===event.sender.mainFrame)
       panel.updateFormState(state);
+  });
+  ipcMain.on('guazi-login:phone-submitted',(event,phone)=>{
+    const panel=manager.loginPanel;
+    if(panel&&event.sender===panel.webContents&&event.senderFrame===event.sender.mainFrame)
+      manager.noteSubmittedPhone(phone);
   });
 }
 module.exports={GuaziAccounts,registerGuaziLoginIpc,isVerificationPage};

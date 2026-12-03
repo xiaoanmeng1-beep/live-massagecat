@@ -6,7 +6,7 @@ const {pathToFileURL}=require('node:url'),root=fs.mkdtempSync(path.join(os.tmpdi
 app.setPath('userData',root);
 app.whenReady().then(async()=>{
   const dir=path.resolve(__dirname,'../app'),input=fs.readFileSync(path.join(dir,'index.html'),'utf8');
-  const html=input.replace('<head>','<head><base href="'+pathToFileURL(dir+'/').href+'">').replace(/<script src="(?!\.\/quote-model-view\.js")[^"]+"><\/script>/g,'');
+  const html=input.replace('<head>','<head><base href="'+pathToFileURL(dir+'/').href+'">').replace(/<script src="(?!\.\/(?:button-loading|quote-model-view)\.js")[^"]+"><\/script>/g,'');
   const screen=path.join(root,'screen.html'),file=path.join(root,'carry.qmodel');fs.writeFileSync(screen,html);
   const s=new DataStore(':memory:'),m=new QuoteLearning(s);
   const learn=id=>m.observe({name:'测试车',catalogPrice:'20万'},{mileage:8,registration:'2018-06'},{ok:true,prices:{good:{low:4,high:6}}},id);

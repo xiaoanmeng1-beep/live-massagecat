@@ -46,7 +46,7 @@ app.whenReady().then(async()=>{
   assert.equal(lib.pool.channelStatus().max,2);
   assert.equal(await run('voiceBanks.children.length'),4);
   assert.ok(await run("voiceAuto.matches('input[type=checkbox][role=switch]') && !document.querySelector('#voiceStop,#voicePolicy')"));
-  await run("voicePanel.open=voiceStudio.open=true;window.confirm=()=>true;window.__progress=[];desktop.onVoiceProgress(p=>__progress.push(p));true");
+  await run("voicePanel.open=voiceStudio.open=true;window.confirm=()=>{throw Error('native confirmation forbidden')};window.__progress=[];desktop.onVoiceProgress(p=>__progress.push(p));true");
   await run("voiceText.value='欢迎来估车，车型和年份发在评论区。';voiceText.dispatchEvent(new Event('input'));true");
   assert.ok(await run('voiceExport.disabled && voiceImport.nextElementSibling===voiceExport'));
   if(process.argv.includes('--base')){
@@ -93,8 +93,13 @@ app.whenReady().then(async()=>{
   await run("b.querySelector('[data-import]').click();true");await wait("b.querySelectorAll('li audio').length===2");
   assert.equal(lib.state.scenes.missing.rows.at(-1).reason,'NO_TRIM');assert.equal(lib.state.draft.clip,originalDraft);
   await run("b.querySelector('li:last-child .voice-actions button').click();true");
+  await wait("!rightFeedback.hidden && rightFeedbackMessage.textContent.includes('替换')");
+  await run("rightFeedback.querySelector('[data-response=\"1\"]').click();true");
   await wait("voiceNote.textContent.includes('已替换')");assert.equal(lib.state.scenes.missing.rows.at(-1).clip,originalDraft);
-  await run("b.querySelector('li:last-child .voice-actions button:last-child').click();true");await wait("b.querySelectorAll('li audio').length===1");
+  await run("b.querySelector('li:last-child .voice-actions button:last-child').click();true");
+  await wait("!rightFeedback.hidden && rightFeedbackMessage.textContent.includes('删除')");
+  assert.equal(lib.state.scenes.missing.rows.filter(r=>r.reason==='NO_TRIM').length,2);
+  await run("rightFeedback.querySelector('[data-response=\"1\"]').click();true");await wait("b.querySelectorAll('li audio').length===1");
   assert.equal(lib.state.scenes.missing.rows.filter(r=>r.reason==='DATE').length,1);
   assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceQuoteTimeout) && voiceQuoteTimeout.value==='15'"));
   await run("voiceQuoteTimeout.value='0';voiceQuoteTimeout.dispatchEvent(new Event('change'));true");

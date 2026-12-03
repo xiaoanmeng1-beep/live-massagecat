@@ -97,7 +97,7 @@
       }).catch(err=>{if(widgets.get(slot)===w)note('录音读取失败：'+err.message);return false}).finally(()=>{w.loading=null});
       return w.loading;
     };
-    replay.onclick=async()=>{if(await w.load()&&widgets.get(slot)===w){audio.currentTime=0;audio.play().catch(e=>note(e.message))}};
+    replay.onclick=window.ButtonLoading.wrap(async()=>{if(await w.load()&&widgets.get(slot)===w){audio.currentTime=0;return audio.play().catch(e=>note(e.message))}});
     widgets.set(slot,w);slot.append(audio,replay);observer.observe(slot);
   }
   const note=s=>{el('Note').textContent=s};
@@ -121,17 +121,17 @@
   }
   api.onVoiceProgress(p=>{progressEvents++;updateJob(p)});
   api.getVoiceProgress().then(p=>{if(!progressEvents&&p)updateJob(p)}).catch(()=>{});
-  el('Cancel').onclick=async()=>{if(!job)return;el('Cancel').disabled=true;try{await api.cancelVoice(job.id)}catch(e){note(e.message);drawJob()}};
+  el('Cancel').onclick=window.ButtonLoading.wrap(async()=>{if(!job)return;el('Cancel').disabled=true;try{await api.cancelVoice(job.id)}catch(e){note(e.message);drawJob()}});
   const base=()=>el('Model').value==='base';
   if(['base','design'].includes(prefs.engine))el('Model').value=prefs.engine;
   el('Model').onchange=()=>{prefs.engine=el('Model').value;save();note('');render();warm()};
   panel.addEventListener('toggle',()=>{if(panel.open)warm()});
   el('RefText').oninput=()=>{buttons();const id=library?.reference?.id;if(id)api.saveVoiceRefText(id,el('RefText').value).catch(e=>note(e.message))};
-  el('PickReference').onclick=()=>work('reference',async()=>{
+  el('PickReference').onclick=window.ButtonLoading.wrap(()=>work('reference',async()=>{
     const next=await api.chooseVoiceReference();
     if(next){el('RefText').value='';setTimeout(warm,0)}
     return next;
-  },'已选参考录音，可以直接生成。');
+  },'已选参考录音，可以直接生成。'));
   for(const key of ['Style','Text']){
     const field=el(key),store='voice-editor-v1-'+key;
     try{const value=localStorage.getItem(store);if(value!==null)field.value=value}catch{}
@@ -140,7 +140,7 @@
   const names={welcome:'欢迎语',intro:'直播间介绍',quote:'估车报价',missing:'信息不足提醒'};
   const banks=new Map();
   function append(scene){
-    if(library?.draft)edit(scene,{op:'append',draft:library.draft.clip,reason:banks.get(scene)?.reason?.value},'试听稿已加入「'+names[scene]+'」。');
+    if(library?.draft)return edit(scene,{op:'append',draft:library.draft.clip,reason:banks.get(scene)?.reason?.value},'试听稿已加入「'+names[scene]+'」。');
   }
   for(const [scene,name] of Object.entries(names)){
     const bank=el('BankTemplate').content.firstElementChild.cloneNode(true);
@@ -167,10 +167,10 @@
 
     for(const key of ['import','append','count'])parts[key]=bank.querySelector('[data-'+key+']');
     parts.rows=bank.querySelector('ol');parts.rows.setAttribute('aria-label',name+'录音列表');
-    parts.import.onclick=()=>work('import',()=>api.importVoice(scene,parts.reason?.value),'录音已添加到「'+name+'」。');
-    parts.append.onclick=()=>append(scene);
+    parts.import.onclick=window.ButtonLoading.wrap(()=>work('import',()=>api.importVoice(scene,parts.reason?.value),'录音已添加到「'+name+'」。'));
+    parts.append.onclick=window.ButtonLoading.wrap(()=>append(scene));
     const target=document.createElement('button');target.type='button';target.textContent=name;
-    target.dataset.target=scene;target.onclick=()=>append(scene);parts.target=target;el('DraftTargets').append(target);
+    target.dataset.target=scene;target.onclick=window.ButtonLoading.wrap(()=>append(scene));parts.target=target;el('DraftTargets').append(target);
     banks.set(scene,parts);el('Banks').append(bank);
   }
   function buttons(){
@@ -228,9 +228,9 @@
       if(list.children[i]!==n.li)list.insertBefore(n.li,list.children[i]||null);
       n.p.textContent=(i+1)+'. '+r.text;showAudio(n.slot,r);
       n.replace.disabled=busy||!library.draft;n.remove.disabled=busy;
-      n.replace.onclick=()=>{if(window.confirm('用当前试听稿替换第 '+(i+1)+' 条？'))
-        edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。')};
-      n.remove.onclick=()=>{if(window.confirm('删除第 '+(i+1)+' 条录音？'))edit(scene,{op:'remove',row:r.id},'已删除。')};
+      n.replace.onclick=window.ButtonLoading.wrap(async()=>{if(await window.RightFeedback.confirm('用当前试听稿替换第 '+(i+1)+' 条？'))
+        return edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。')});
+      n.remove.onclick=window.ButtonLoading.wrap(async()=>{if(await window.RightFeedback.confirm('删除第 '+(i+1)+' 条录音？'))return edit(scene,{op:'remove',row:r.id},'已删除。')});
     });
   }
   async function work(kind,call,msg){
@@ -239,19 +239,19 @@
     finally{busy=false;action='';render()}
   }
   const edit=(scene,payload,msg)=>work('edit',()=>api.editVoice({scene,...payload}),msg);
-  el('Generate').onclick=()=>{const p=base()
+  el('Generate').onclick=window.ButtonLoading.wrap(()=>{const p=base()
     ?{engine:'base',text:el('Text').value,refText:el('RefText').value,reference:library?.reference?.id}
     :{engine:'design',style:el('Style').value,text:el('Text').value};
     p.cleanAudio=el('Clean').checked;
-    work('generate',()=>api.generateVoice(p),'新试听稿已就绪，尚未加入任何场景。')};
-  el('Import').onclick=()=>work('import',()=>api.importVoice(),'录音已导入试听区。');
-  el('Export').onclick=async()=>{
+    return work('generate',()=>api.generateVoice(p),'新试听稿已就绪，尚未加入任何场景。')});
+  el('Import').onclick=window.ButtonLoading.wrap(()=>work('import',()=>api.importVoice(),'录音已导入试听区。'));
+  el('Export').onclick=window.ButtonLoading.wrap(async()=>{
     if(busy||!library?.draft)return;
     busy=true;render();
     try{const name=await api.exportVoice(library.draft.clip);if(name)note('已导出：'+name)}
     catch(e){note('导出失败：'+e.message)}
     finally{busy=false;render()}
-  };
+  });
   let announcedRoom='';
   function announceRoom(){const room=player.auto&&library?player.room:'';
     if(room!==announcedRoom){announcedRoom=room;api.boardVoice({type:'room',room})}}

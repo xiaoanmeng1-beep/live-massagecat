@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const accountState = require('./app/account-state');
 const { resolveDataDirectory, configureWindowsStorage, initializePortableDatabase } = require('./portable-data');
 const appIconPath = path.join(__dirname, 'app', 'icon.png');
 const applicationDataDir = resolveDataDirectory({packaged:app.isPackaged, platform:process.platform,
@@ -24,6 +25,8 @@ if (app.isPackaged && process.platform === 'win32') {
 }
 const { decodePriceImage, selfTest } = require('./price-decoder');
 const { DataStore } = require('./data-store');
+const {normalizePhone}=require('./app/account-identity');
+const {ensurePhoneColumn,saveVerifiedPhone}=require('./account-phone-store');
 const { applyCatalogAdditions } = require('./catalog-additions');
 const { randomUUID } = require('node:crypto');
 const { QuoteBoard, boardVoiceLink, makeParser, attemptLiveMatch } = require('./live-board');
@@ -84,6 +87,7 @@ const CATEGORY_INDEX = {
 const CATALOG_TTL = 3 * 24 * 60 * 60 * 1000;
 
 let mainWindow;
+let panelDialog;
 let loginWindow;
 let loginCheckTimer;
 let loginCompletion;
@@ -93,9 +97,12 @@ let sessionVerified = false;
 let loginReachedLoginPage = false;
 let loginSyncRecoveryAttempted = false;
 let loginLastSyncPhase = '';
-let loginPhoneMask = '';
+let loginPhone = '';
+let loginPhoneAccountId = '';
 let startupSessionRestore = Promise.resolve();
 let guaziSessionRestore = Promise.resolve();
+let startupAccountVerification = Promise.resolve();
+let liveConnectIntent=0;
 let workerWindow;
 let workerCategory = '';
 let workerBrandId = '';
@@ -188,10 +195,22 @@ function handleDouyinComment(comment) {
 }
 
 async function startDouyinBridge(room) {
+  const intent=++liveConnectIntent;
+  const access=await checkLiveAccounts();
+  if(intent!==liveConnectIntent)return getLiveStatus();
+  if(!access.ok)throw Error('LIVE_ACCOUNT_REQUIRED: '+access.message);
   monitor?.capture.select(room);
   const status = await douyinBridgeSession.connect(room);
   publishLiveStatus(status);
   return status;
+}
+
+async function checkLiveAccounts(){
+  let access=accountState.connectionAccess(quotePool?.snapshot());
+  if(access.ok)return access;
+  // Reuse checks already running at startup; never consume a quote to test login.
+  await Promise.allSettled([startupAccountVerification,guaziSessionRestore,...accounts.map(a=>a.checkPromise).filter(Boolean)]);
+  return accountState.connectionAccess(quotePool?.snapshot());
 }
 
 function initializeQuoteBoard() {
@@ -395,7 +414,7 @@ function createMainWindow() {
   mainWindow.webContents.once('did-finish-load', () => {
     publishAccounts();
     publishLiveStatus(getLiveStatus());
-    Promise.race([startupSessionRestore, sleep(1500)])
+    startupAccountVerification=Promise.race([startupSessionRestore, sleep(1500)])
       .then(() => verifyStartupAccounts())
       .catch(error => emitLog('启动登录验证失败', { message: error.message }));
   });
@@ -637,11 +656,7 @@ async function completeLogin(reason, url) {
     emitLog('登录可用于本次查询，但保存会话失败', { message: error.message });
   }
   const account = accounts.find(item => item.id === currentAccountId);
-  if (account && loginPhoneMask && account.phoneMask !== loginPhoneMask) {
-    account.phoneMask = loginPhoneMask;
-    dataStore.db.prepare('UPDATE service_accounts SET phone_mask = ? WHERE id = ?')
-      .run(loginPhoneMask, account.id);
-  }
+  if(account?.id===loginPhoneAccountId)saveVerifiedPhone(dataStore.db,account,loginPhone);
   reportAuthState('authenticated');
   if (loginWindow && !loginWindow.isDestroyed()) loginWindow.close();
   return true;
@@ -713,7 +728,8 @@ async function openChe300Login(targetUrl) {
   loginReachedLoginPage = false;
   loginSyncRecoveryAttempted = false;
   loginLastSyncPhase = '';
-  loginPhoneMask = '';
+  loginPhone = '';
+  loginPhoneAccountId = currentAccountId;
   sessionVerified = false;
   try {
     await clearStaleLoginSession();
@@ -1896,10 +1912,11 @@ function initializeGuazi() {
   quoteLearning = new QuoteLearning(dataStore);
   catalogPhotos=new CatalogPhotos({store:dataStore,fetch:(url,options)=>session.defaultSession.fetch(url,options),log:emitLog,
     decode:bytes=>{const image=nativeImage.createFromBuffer(bytes);const size=image.getSize();if(image.isEmpty()||size.width<64||size.height<40)throw Error('车型图片内容无效');return (size.width>420?image.resize({width:420,quality:'best'}):image).toPNG();}});
-  guaziAccounts = new GuaziAccounts({store:dataStore,BrowserWindow,session,dialog,EmbeddedLogin,managed:true,parent:()=>mainWindow,
+  guaziAccounts = new GuaziAccounts({store:dataStore,BrowserWindow,session,dialog:panelDialog,EmbeddedLogin,managed:true,parent:()=>mainWindow,
     log:emitLog,change:(snapshot,probe)=>{
       monitor?.accounts('瓜子',snapshot,probe);
       if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('guazi:accounts',snapshot);
+      publishAccountPool();
       quoteRecovery.changed();
       if(snapshot.some(a=>a.status==='authenticated')&&quoteReplay?.report?.state==='blocked'&&quoteReplay.report.blocked==='CAPTCHA_REQUIRED')
         setImmediate(()=>{if(!quoteReplay.running)void quoteReplay.start();});
@@ -1980,6 +1997,9 @@ function initializeAccounts() {
   if (!accountColumns.some(column => column.name === 'phone_mask')) {
     dataStore.db.exec("ALTER TABLE service_accounts ADD COLUMN phone_mask TEXT NOT NULL DEFAULT ''");
   }
+  ensurePhoneColumn(dataStore.db);
+  if(!accountColumns.some(column=>column.name==='ever_authenticated'))
+    dataStore.db.exec('ALTER TABLE service_accounts ADD COLUMN ever_authenticated INTEGER NOT NULL DEFAULT 0');
   if (!dataStore.timestamp('service-accounts:initialized')) {
     dataStore.transaction(() => {
       if (!dataStore.db.prepare('SELECT id FROM service_accounts LIMIT 1').get()) {
@@ -1991,7 +2011,7 @@ function initializeAccounts() {
   }
   accounts = dataStore.db.prepare('SELECT * FROM service_accounts ORDER BY rowid').all().map(row => ({
     id: row.id, label: row.label, partition: row.partition,
-    phoneMask: row.phone_mask || '',
+    phone: normalizePhone(row.phone), phoneMask: row.phone_mask || '', everAuthenticated:!!row.ever_authenticated,
     requests: row.request_count, totalRequests: row.total_requests, active: Boolean(row.active),
     cooldownUntil: Number(row.cooldown_until) || 0,
     status: Number(row.cooldown_until) > Date.now() ? 'cooldown' : 'unchecked',
@@ -2005,7 +2025,7 @@ function initializeAccounts() {
 function accountSnapshot() {
   return accounts.map(account => ({
     id: account.id, label: account.label, active: account.id === currentAccountId,
-    phoneMask: account.phoneMask || '',
+    phone: normalizePhone(account.phone), phoneMask: account.phoneMask || '', everAuthenticated:accountState.hasLoginHistory(account),
     requests: account.requests, totalRequests: account.totalRequests,
     status: account.status, cooldownUntil: account.cooldownUntil || 0,
     hasSession: account.hasSession, loginInProgress: Boolean(account.loginInProgress)
@@ -2013,10 +2033,19 @@ function accountSnapshot() {
 }
 
 function publishAccounts() {
+  for(const account of accounts)if(!account.everAuthenticated&&accountState.hasLoginHistory(account)){
+    account.everAuthenticated=true;
+    dataStore.db.prepare('UPDATE service_accounts SET ever_authenticated=1 WHERE id=?').run(account.id);
+  }
   monitor?.accounts('车300',accounts);
   quoteRecovery.changed();
 
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('che300:accounts', accountSnapshot());
+  publishAccountPool();
+}
+
+function publishAccountPool(){
+  if(quotePool&&mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('quote:pool',quotePool.snapshot());
 }
 
 async function listAccounts() {
@@ -2044,10 +2073,13 @@ function activateAccount(id, resetRound = false) {
 }
 
 function addAccount() {
+  // Reuse an unfinished login slot, without deleting any saved account/session.
+  const pending=accounts.find(a=>!accountState.hasLoginHistory(a)&&!a.deleting&&!a.loginInProgress);
+  if(pending)return {id:pending.id,label:pending.label};
   const id = require('node:crypto').randomUUID();
   const account = {
     id, label: '账号 ' + (Math.max(0, ...accounts.map(item => Number(item.label.match(/\d+$/)?.[0]) || 0)) + 1), partition: 'persist:che300-account-' + id,
-    phoneMask: '',
+    phone: '', phoneMask: '',
     requests: 0, totalRequests: 0, status: 'signed-out', checkedAt: 0, lastCheckAt: 0,
     hasSession: false
   };
@@ -2072,7 +2104,7 @@ async function deleteAccount(id) {
     || accounts.some(item => item.loginInProgress)) {
     throw new Error('账号正在使用或验证，请稍后再删除');
   }
-  const { response } = await dialog.showMessageBox(mainWindow, {
+  const { response } = await panelDialog.showMessageBox(mainWindow, {
     type: 'warning', title: '删除账号', message: `确定删除${account.label}？`,
     detail: '将清除该账号在本机保存的登录信息，需要重新添加并登录才能再次使用。车型、图片和报价缓存不会删除。',
     buttons: ['取消', '删除'], defaultId: 0, cancelId: 0, noLink: true
@@ -2263,6 +2295,7 @@ async function getSessionState() {
 }
 
 app.whenReady().then(async () => {
+  panelDialog=require('./right-dialog').createRightDialog({ipcMain,nativeDialog:dialog,getWindow:()=>mainWindow});
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIconPath);
   monitor=startMonitor(applicationDataDir,emitLog);
   ipcMain.on('health:pong',event=>monitor?.pong(event));
@@ -2270,7 +2303,7 @@ app.whenReady().then(async () => {
   require('./windows-update').registerWindowsUpdater({app,ipcMain,net:require('electron').net,getWindow:()=>mainWindow,store:dataStore,dir:applicationDataDir});
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
-    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,dialog,emitLog,p=>monitor?.alert(quoteVoiceAlert(p)));
+    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,panelDialog,emitLog,p=>monitor?.alert(quoteVoiceAlert(p)));
   } catch (error) {
     // Preserve damaged or read-only operator data without taking the quote board down.
     emitLog('语音库未打开，估价功能不受影响',{message:error.message});
@@ -2317,17 +2350,18 @@ app.whenReady().then(async () => {
   ipcMain.handle('guazi:add', async event=>{
     if(event.sender!==mainWindow?.webContents)throw Error('账号操作来源无效');
     loginWindow?.close();
-    const id=guaziAccounts.add();
+    const id=guaziAccounts.accounts.find(a=>!accountState.hasLoginHistory(a)&&a.id!==guaziAccounts.loginAccountId)?.id||guaziAccounts.add();
     return guaziAccounts.login(id);
   });
   registerQuoteSettingsIpc(ipcMain, dataStore, board);
-  registerQuoteModelIpc(ipcMain, dialog, ()=>mainWindow, quoteLearning, applicationDataDir);
+  registerQuoteModelIpc(ipcMain, panelDialog, ()=>mainWindow, quoteLearning, applicationDataDir);
   ipcMain.handle('live:status', getLiveStatus);
+  ipcMain.handle('live:check-accounts', checkLiveAccounts);
   ipcMain.handle('live:connect', connectDouyinBridge);
-  ipcMain.handle('live:disconnect', () => douyinBridgeSession.disconnect());
+  ipcMain.handle('live:disconnect', () => {++liveConnectIntent;return douyinBridgeSession.disconnect();});
   ipcMain.handle('live:set-room', (_event, room) => setDouyinRoom(room));
   ipcMain.handle('live:comments', (_event, limit) => dataStore.listLiveComments(limit));
-  registerFailureIpc(ipcMain,dialog,()=>mainWindow,dataStore);
+  registerFailureIpc(ipcMain,panelDialog,()=>mainWindow,dataStore);
   ipcMain.handle('catalog:regions', getRegions);
   ipcMain.handle('che300:open-login', (_event, targetUrl) => serializeBrowserWork(() => openChe300Login(targetUrl)));
   ipcMain.on('login-panel:bounds', (event, bounds) => {
@@ -2336,16 +2370,16 @@ app.whenReady().then(async () => {
   ipcMain.on('login-panel:close', (event) => {
     if (event.sender === mainWindow?.webContents) loginWindow?.close();
   });
-  ipcMain.on('login-panel:retry', (event) => {
+  ipcMain.handle('login-panel:retry', async (event) => {
     if (event.sender === mainWindow?.webContents) {
-      loginWindow?.retry()?.catch(error => emitLog('授权重试失败', { message: error.message }));
+      try{await loginWindow?.retry();}catch(error){emitLog('授权重试失败',{message:error.message});throw error;}
     }
   });
   ipcMain.on('login-panel:document-state', (event, state) => {
     if (!loginWindow || event.sender !== loginWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
     loginWindow.updateFormState(state);
-    const phone = String(state?.phone || '').replace(/\D/g, '').slice(0, 11);
-    if (/^1\d{10}$/.test(phone)) loginPhoneMask = phone.slice(0, 3) + '****' + phone.slice(-4);
+    // Keep the exact account number locally, never send it to runtime logs.
+    const phone=normalizePhone(state?.phone);if(phone)loginPhone=phone;
     const account = accounts.find(item => item.id === currentAccountId);
     if (account?.loginInProgress && !loginAuthenticated) {
       const phase = state?.loginPhase;

@@ -3,7 +3,7 @@
   const byId = id => document.getElementById(id);
   const card = byId('valuationBanner'), picker = byId('bannerFile'), hint = byId('bannerCopyHint');
   const choose = byId('bannerChoose');
-  choose.addEventListener('click', () => picker.click());
+  choose.addEventListener('click', window.ButtonLoading.wrap(() => picker.click()));
   const sizeKey = 'valuation-banner-image-size-v1';
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(sizeKey)) || {}; } catch {}
@@ -78,11 +78,12 @@
     const file = picker.files[0];
     if (!file || choose.disabled) return;
     choose.disabled = true;
+    window.ButtonLoading.setBusy(choose,true);
     picker.value = '';
     try { await show(await fileRecord(file), true); }
     catch (error) {
       hint.textContent = '未更换图片：' + (error.message || '保存失败');
-    } finally { choose.disabled = false; }
+    } finally { choose.disabled = false; window.ButtonLoading.setBusy(choose,false); }
   });
   (async () => {
     choose.disabled = true;

@@ -3,15 +3,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 ipcRenderer.on('health:ping',()=>ipcRenderer.send('health:pong'));
 
 contextBridge.exposeInMainWorld('desktop', {
+  rightDialog:{onShow:cb=>ipcRenderer.on('right-dialog:show',(_event,data)=>cb(data)),reply:(id,response)=>ipcRenderer.send('right-dialog:reply',{id,response})},
   winUpdate:process.platform==='win32'?{
     state:()=>ipcRenderer.invoke('win-update:state'),check:()=>ipcRenderer.invoke('win-update:check'),
     download:()=>ipcRenderer.invoke('win-update:download'),install:()=>ipcRenderer.invoke('win-update:install'),
     skip:()=>ipcRenderer.invoke('win-update:skip'),onState:cb=>ipcRenderer.on('win-update:state',(_e,s)=>cb(s))
-  }:null,
-  voiceHealth:process.platform==='win32'?{
-    state:()=>ipcRenderer.invoke('voice:health'),check:()=>ipcRenderer.invoke('voice:health-check'),
-    copyReport:()=>ipcRenderer.invoke('voice:health-copy'),
-    onState:cb=>ipcRenderer.on('voice:health',(_e,s)=>cb(s))
   }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   getVoiceCompute: ()=>ipcRenderer.invoke('voice:compute'),
@@ -50,7 +46,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onGuaziAccounts: cb => ipcRenderer.on('guazi:accounts',(_event,accounts)=>cb(accounts)),
   setGuaziLoginBounds: bounds => ipcRenderer.send('guazi-login:bounds',bounds),
   closeGuaziLogin: () => ipcRenderer.send('guazi-login:close'),
-  retryGuaziLogin: () => ipcRenderer.send('guazi-login:retry'),
+  retryGuaziLogin: () => ipcRenderer.invoke('guazi-login:retry'),
   onGuaziLoginState: cb => ipcRenderer.on('guazi-login:state',(_event,state)=>cb(state)),
   onGuaziLoginFormState: cb => ipcRenderer.on('guazi-login:form-state',(_event,state)=>cb(state)),
   openChe300Login: (targetUrl) => ipcRenderer.invoke('che300:open-login', targetUrl),
@@ -62,7 +58,7 @@ contextBridge.exposeInMainWorld('desktop', {
   loginAccount: (id) => ipcRenderer.invoke('che300:login-account', id),
   setLoginPanelBounds: (bounds) => ipcRenderer.send('login-panel:bounds', bounds),
   closeLoginPanel: () => ipcRenderer.send('login-panel:close'),
-  retryLoginPanel: () => ipcRenderer.send('login-panel:retry'),
+  retryLoginPanel: () => ipcRenderer.invoke('login-panel:retry'),
   onLoginPanelState: (callback) => ipcRenderer.on('login-panel:state', (_event, state) => callback(state)),
   onLoginFormState: (callback) => ipcRenderer.on('login-panel:form-state', (_event, state) => callback(state)),
   selectAccount: (id) => ipcRenderer.invoke('che300:select-account', id),
@@ -93,6 +89,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onQuoteBoard: cb => ipcRenderer.on('live:board', (_event, snapshot) => cb(snapshot)),
   getLiveStatus: () => ipcRenderer.invoke('live:status'),
   connectLiveBridge: () => ipcRenderer.invoke('live:connect'),
+  checkLiveAccounts: () => ipcRenderer.invoke('live:check-accounts'),
   disconnectLiveBridge: () => ipcRenderer.invoke('live:disconnect'),
   setLiveRoom: (room) => ipcRenderer.invoke('live:set-room', room),
   getLiveComments: (limit) => ipcRenderer.invoke('live:comments', limit),

@@ -15,7 +15,7 @@ class QuoteAccountPool {
   }
   until(a){return Math.max(Number(a.cooldownUntil)||0,this.holds[key(a)]||0,this.holds[a.provider]||0);}
   ready(provider){return interleave(this.list().filter(a=>(!provider||a.provider===provider)&&a.status==='authenticated'&&!a.deleting&&this.until(a)<=this.now()));}
-  snapshot(){return {...this.state,revision:this.revision,roundSize:ROUND,accounts:interleave(this.list()).map(a=>({provider:a.provider,id:a.id,label:a.label,status:this.until(a)>this.now()?'cooldown':a.status,current:key(a)===this.state.current}))};}
+  snapshot(){return {...this.state,revision:this.revision,roundSize:ROUND,accounts:interleave(this.list()).map(a=>({provider:a.provider,id:a.id,label:a.label,phone:a.phone||'',phoneMask:a.phoneMask||'',everAuthenticated:a.everAuthenticated,loginInProgress:!!a.loginInProgress,checking:!!a.checking,deleting:!!a.deleting,status:this.until(a)>this.now()?'cooldown':a.status,current:key(a)===this.state.current}))};}
   rememberLimit(a,r){
     const id=r.limitScope==='account'?key(a):a.provider;
     this.holds[id]=Math.max(this.holds[id]||0,Number(r.retryAt)>this.now()?Number(r.retryAt):this.now()+HOUR);

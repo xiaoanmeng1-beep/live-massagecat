@@ -37,9 +37,9 @@
     if(!box.open||busy||timer!==null)return;
     timer=setTimeout(()=>{timer=null;load();},300);
   });
-  prev.onclick=()=>{pages.pop();load();};
-  next.onclick=()=>{if(current?.more){pages.push(current.rows.at(-1).id);load();}};
-  refresh.onclick=()=>{reset();load();};
+  prev.onclick=window.ButtonLoading.wrap(()=>{pages.pop();return load();});
+  next.onclick=window.ButtonLoading.wrap(()=>{if(current?.more){pages.push(current.rows.at(-1).id);return load();}});
+  refresh.onclick=window.ButtonLoading.wrap(()=>{reset();return load();});
   async function action(isClear){
     if(busy)return;
     busy=true;++version;loading=false;controls();
@@ -49,7 +49,7 @@
       if(r.canceled)notice.textContent='已取消';
       else {notice.textContent=isClear?'已清空 '+r.count+' 条记录':(r.count?'已导出 '+r.count+' 条记录':'暂无可导出的记录');if(isClear)reset();}
     }catch(e){notice.textContent=(isClear?'清空':'导出')+'失败：'+e.message;}
-    finally{busy=false;controls();load();}
+    finally{busy=false;controls();await load();}
   }
-  exp.onclick=()=>action(false);clear.onclick=()=>action(true);
+  exp.onclick=window.ButtonLoading.wrap(()=>action(false));clear.onclick=window.ButtonLoading.wrap(()=>action(true));
 })();

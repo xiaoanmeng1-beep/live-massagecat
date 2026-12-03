@@ -25,15 +25,15 @@
   async function invoke(method){try{render(await api[method]());}catch{render({...state,phase:'check-error',error:'更新服务未响应，请重试。'});}}
   try{render(await api.state());}catch{return;} // source runs and other platforms have no installed updater
   api.onState(render);entry.hidden=false;document.body.classList.add('has-win-update');
-  function refreshBounds(){window.dispatchEvent(new Event('update-modal-change'));}
-  entry.onclick=()=>{
-    if(!dialog.open){dialog.showModal();document.body.classList.add('update-modal-open');refreshBounds();}
-    if(!['downloading','ready','installing','download-error','checking'].includes(state.phase))void invoke('check');
-  };
-  dialog.addEventListener('close',()=>{document.body.classList.remove('update-modal-open');refreshBounds();entry.focus();});
-  $('wuCancel').onclick=$('wuClose').onclick=()=>dialog.close();
-  $('wuSkip').onclick=async()=>{await invoke('skip');dialog.close();};
-  $('wuAction').onclick=()=>{if(action)void invoke(action);};
+  entry.onclick=window.ButtonLoading.wrap(()=>{
+    if(!dialog.open)window.RightFeedback.openPanel(dialog);
+    if(!['downloading','ready','installing','download-error','checking'].includes(state.phase))return invoke('check');
+  });
+  dialog.addEventListener('close',()=>{window.RightFeedback.closePanel(dialog);entry.focus({preventScroll:true});});
+  dialog.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();dialog.close();}});
+  $('wuCancel').onclick=$('wuClose').onclick=window.ButtonLoading.wrap(()=>dialog.close());
+  $('wuSkip').onclick=window.ButtonLoading.wrap(async()=>{await invoke('skip');dialog.close();});
+  $('wuAction').onclick=window.ButtonLoading.wrap(()=>{if(action)return invoke(action);});
   // Background checks only update the permanent entry; never pop up over the live board.
   void invoke('check');setInterval(()=>{if(!dialog.open&&['current','empty','available','check-error'].includes(state.phase))void invoke('check');},4*3600000);
 })()

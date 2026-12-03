@@ -59,7 +59,7 @@ test('嵌入登录IPC隔离：页面脚本只更新自己的状态，任意远�
   const {registerGuaziLoginIpc}=require('../guazi-electron');
   const listeners=new Map(),main={},frame={},remote={mainFrame:frame},trace=[];
   const manager={loginPanel:{webContents:remote,setBounds:b=>trace.push(['bounds',b]),updateFormState:s=>trace.push(['state',s])},closeLogin:()=>trace.push(['close'])};
-  registerGuaziLoginIpc({on:(k,f)=>listeners.set(k,f)},()=>({webContents:main}),manager);
+  registerGuaziLoginIpc({on:(k,f)=>listeners.set(k,f),handle:(k,f)=>listeners.set(k,f)},()=>({webContents:main}),manager);
   listeners.get('guazi-login:bounds')({sender:remote},{width:3});assert.equal(trace.length,0);
   listeners.get('guazi-login:document-state')({sender:remote,senderFrame:{}},{ready:true});assert.equal(trace.length,0);
   listeners.get('guazi-login:document-state')({sender:remote,senderFrame:frame},{ready:true});assert.equal(trace.length,1);

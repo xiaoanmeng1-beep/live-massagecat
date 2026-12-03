@@ -2,8 +2,8 @@
 const {ipcRenderer}=require('electron');
 
 // Keep the official form and challenge iframe intact, with the same session.
-// This preload changes presentation only. It never reads form values, sends
-// SMS, solves challenges, clicks submit or copies authentication credentials.
+// Keep only the submitted account phone for display after confirmed login.
+// Never read passwords/verification codes, send SMS, or submit the form for the user.
 window.addEventListener('DOMContentLoaded',()=>{
   if(location.hostname==='uc.guazi.com'&&location.pathname==='/guazi-mall-ucenter/captcha'){
     const style=document.createElement('style');style.textContent=`
@@ -36,6 +36,20 @@ window.addEventListener('DOMContentLoaded',()=>{
     .login-box-popup .legal {position:static!important;transform:none!important;font-size:11px!important;line-height:1.5!important;margin-top:10px!important;}
   `;
   document.head.append(style);
+  const submittedPhone=()=>{
+    const value=document.querySelector('.login-box-popup input[name="username"]')?.value||'';
+    const phone=value.replace(/[\s-]/g,'');
+    ipcRenderer.send('guazi-login:phone-submitted',/^1\d{10}$/.test(phone)?phone:'');
+  };
+  document.addEventListener('click',event=>{
+    if(event.target.closest?.('.login-box-popup .form-btn'))submittedPhone();
+  },true);
+  document.addEventListener('submit',event=>{
+    if(event.target.closest?.('.login-box-popup'))submittedPhone();
+  },true);
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&event.target.closest?.('.login-box-popup'))submittedPhone();
+  },true);
   const visible=node=>{
     const r=node.getBoundingClientRect(),s=getComputedStyle(node);
     return r.width>80&&r.height>30&&s.display!=='none'&&s.visibility!=='hidden'&&s.opacity!=='0';

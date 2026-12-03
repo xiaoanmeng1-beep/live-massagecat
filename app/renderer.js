@@ -116,7 +116,7 @@ const earlyQuoteUpdates = new Map();
 const logOutput = $('#logOutput');
 let regions = [];
 let pendingProvinceId = '';
-const cheQuotePool={key:'',revision:-1,accounts:[]};
+const cheQuotePool={key:'',revision:-1,accounts:[],poolAccounts:[]};
 
 const loginPanel = $('#loginPanel');
 const loginPanelHost = $('#loginPanelHost');
@@ -138,7 +138,7 @@ function syncLoginPanelBounds() {
   loginPanelFrame = requestAnimationFrame(() => {
     loginPanelFrame = 0;
     if (loginPanel.hidden || panelResizePointer !== null) return;
-    if (!$('#accountSettings').open || document.body.classList.contains('update-modal-open')) {
+    if (!$('#accountSettings').open || document.body.classList.contains('right-overlay-open')) {
       window.desktop.setLoginPanelBounds({x:0,y:0,width:0,height:0});
       return;
     }
@@ -158,12 +158,12 @@ window.desktop.onLoginPanelState(({ phase }) => {
   }
   syncLoginPanelBounds();
 });
-$('#closeLoginPanel').addEventListener('click', () => window.desktop.closeLoginPanel());
-$('#retryLoginPanel').addEventListener('click', () => window.desktop.retryLoginPanel());
+$('#closeLoginPanel').addEventListener('click', window.ButtonLoading.wrap(() => window.desktop.closeLoginPanel()));
+$('#retryLoginPanel').addEventListener('click', window.ButtonLoading.wrap(() => window.desktop.retryLoginPanel().catch(error=>appendLocalLog('登录页重试失败：'+error.message))));
 new ResizeObserver(syncLoginPanelBounds).observe(loginPanelHost);
 document.querySelectorAll('.settings-group').forEach(group=>group.addEventListener('toggle',syncLoginPanelBounds));
 window.addEventListener('resize', syncLoginPanelBounds);
-window.addEventListener('update-modal-change', syncLoginPanelBounds);
+window.addEventListener('right-overlay-change', syncLoginPanelBounds);
 window.addEventListener('scroll', syncLoginPanelBounds, true);
 
 const panelShell = $('.app-shell');
@@ -312,6 +312,7 @@ function appendLocalLog(message) {
 const douyinRoomInput = $('#douyinRoomInput');
 const connectDouyinBridgeButton = $('#connectDouyinBridge');
 const disconnectDouyinBridgeButton = $('#disconnectDouyinBridge');
+let liveConnectAttempt=0;
 const douyinBridgeMessage = $('#douyinBridgeMessage');
 const douyinBridgeBadge = $('#douyinBridgeBadge');
 const douyinProcessStatus = $('#douyinProcessStatus');
@@ -365,24 +366,35 @@ function renderDouyinBridgeStatus(status = {}) {
 }
 
 async function connectDouyinBridgeFromForm() {
-  const value = douyinRoomInput.value.trim();
-  if (!value) {
-    setDouyinBridgeMessage('请先填写直播间号或直播间链接。', 'error');
-    douyinRoomInput.focus();
-    return;
-  }
+  const attempt=++liveConnectAttempt;
   connectDouyinBridgeButton.disabled = true;
-  setDouyinBridgeMessage('正在启动内置桥接…', 'info');
+  setDouyinBridgeMessage('正在检查登录账号…', 'info');
   try {
+    const access=await window.desktop.checkLiveAccounts();
+    if(attempt!==liveConnectAttempt)return;
+    if(!access.ok){
+      setDouyinBridgeMessage(access.message,'error');
+      return;
+    }
+    const value = douyinRoomInput.value.trim();
+    if (!value) {
+      setDouyinBridgeMessage('请先填写直播间号或直播间链接。', 'error');
+      douyinRoomInput.focus();
+      return;
+    }
+    setDouyinBridgeMessage('正在启动内置桥接…', 'info');
     renderDouyinBridgeStatus(await window.desktop.setLiveRoom(value));
   } catch (error) {
-    setDouyinBridgeMessage(error.message || '直播间配置未保存，请检查格式。', 'error');
+    const accountError=String(error.message||'').split('LIVE_ACCOUNT_REQUIRED: ')[1];
+    const message=accountError||error.message||'连接前检查失败，请重试。';
+    setDouyinBridgeMessage(message, 'error');
   } finally {
     connectDouyinBridgeButton.disabled = false;
   }
 }
 
 async function disconnectDouyinBridgeFromForm() {
+  ++liveConnectAttempt;
   disconnectDouyinBridgeButton.disabled = true;
   try {
     renderDouyinBridgeStatus(await window.desktop.disconnectLiveBridge());
@@ -394,12 +406,12 @@ async function disconnectDouyinBridgeFromForm() {
   }
 }
 
-connectDouyinBridgeButton.addEventListener('click', connectDouyinBridgeFromForm);
-disconnectDouyinBridgeButton.addEventListener('click', disconnectDouyinBridgeFromForm);
+connectDouyinBridgeButton.addEventListener('click', window.ButtonLoading.wrap(connectDouyinBridgeFromForm));
+disconnectDouyinBridgeButton.addEventListener('click', window.ButtonLoading.wrap(disconnectDouyinBridgeFromForm));
 douyinRoomInput.addEventListener('keydown', event => {
   if (event.key === 'Enter') {
     event.preventDefault();
-    connectDouyinBridgeFromForm();
+    window.ButtonLoading.run(connectDouyinBridgeButton,connectDouyinBridgeFromForm);
   }
 });
 window.desktop.onLiveStatus(renderDouyinBridgeStatus);
@@ -461,7 +473,7 @@ function createPickerItem(item, active, onClick) {
     button.replaceChildren(name, price);
     button.title = item.name + ' ' + item.catalogPrice;
   }
-  button.addEventListener('click', onClick);
+  button.addEventListener('click', window.ButtonLoading.wrap(onClick));
   return button;
 }
 
@@ -545,14 +557,14 @@ function renderBrands() {
     indexButton.classList.toggle('unavailable', brands.length === 0);
     indexButton.disabled = brands.length === 0;
     indexButton.setAttribute('aria-label', '跳转到' + initial + '开头的品牌');
-    indexButton.addEventListener('click', () => {
+    indexButton.addEventListener('click', window.ButtonLoading.wrap(() => {
       const heading = document.getElementById(brandGroupId(initial));
       if (!heading) return;
       const top = heading.getBoundingClientRect().top - brandList.getBoundingClientRect().top + brandList.scrollTop;
       brandList.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
       brandIndex.querySelectorAll('button').forEach(button => button.classList.toggle('active', button === indexButton));
       appendLocalLog('品牌列表定位到：' + initial);
-    });
+    }));
     brandIndex.append(indexButton);
 
     if (!brands.length) return;
@@ -765,19 +777,19 @@ async function loadBrands() {
   }
 }
 
-$('#vehicleField').addEventListener('click', async () => {
+$('#vehicleField').addEventListener('click', window.ButtonLoading.wrap(async () => {
   formMessage.textContent = '';
   if (!toggleInlinePicker(vehicleDialog)) return;
   appendLocalLog('打开车型选择器');
   await loadBrands();
   restoreVehiclePickerPosition();
-});
+}));
 
-configurationField.addEventListener('click', async () => {
+configurationField.addEventListener('click', window.ButtonLoading.wrap(async () => {
   if (!state.series || !toggleInlinePicker(configurationDialog)) return;
   await loadModelOptions();
   requestAnimationFrame(() => centerSelectedItem(trimList));
-});
+}));
 
 registrationYearSelect.addEventListener('change', () => {
   state.registrationYear = registrationYearSelect.value;
@@ -1204,69 +1216,68 @@ function renderAccounts(accounts) {
   cheQuotePool.accounts=accounts;
   const container = $('#accountList');
   container.replaceChildren();
-  if (!accounts.length) {
+  const visible=accounts.filter(window.AccountState.hasLoginHistory);
+  if (!visible.length) {
     const empty = document.createElement('p');
     empty.className = 'account-policy';
-    empty.textContent = '未登录，请添加账号';
+    empty.textContent = '暂无账号，请点击上方按钮添加并登录。';
     container.append(empty);
   }
-  const statuses = {
-    authenticated: '登录已确认', unchecked: '正在验证登录', 'signed-out': '需要登录',
-    checking: '正在验证登录', expired: '需要登录', 'login-required': '等待登录',
-    cancelled: '登录未完成', unknown: '登录检查超时', authenticating: '登录中', syncing: '同步登录状态',
-    cooldown: '已登录，估价冷却中', deleting: '删除中'
-  };
-  accounts.forEach(account => {
+  visible.forEach(account => {
+    const view=window.AccountState.view(account,cheQuotePool.poolAccounts?.find(a=>a.provider==='che300'&&a.id===account.id));
     const current=cheQuotePool.key==='che300:'+account.id;
     const card = document.createElement('section');
     card.className = 'account-item' + (current ? ' current' : '');
     const loginBusy = Boolean(account.loginInProgress || ['authenticating', 'syncing'].includes(account.status));
-    if (loginBusy) {
+    if (view.busy) {
       const spinner = document.createElement('span');
       spinner.className = 'account-login-spinner';
       spinner.setAttribute('role', 'status');
-      spinner.setAttribute('aria-label', account.label + '正在登录');
+      spinner.setAttribute('aria-label', account.label + '处理中');
       card.append(spinner);
     }
     const heading = document.createElement('strong');
-    heading.textContent = account.label + (account.phoneMask ? ' · ' + account.phoneMask : '')
+    heading.textContent = window.AccountIdentity.title(account)
       + (current ? ' · 当前使用' : '');
     const status = document.createElement('span');
-    status.className = 'account-item-status' + (['authenticated', 'cooldown'].includes(account.status) ? ' verified' : '');
-    status.textContent = statuses[account.status] || '待验证';
+    status.className = 'account-item-status '+view.kind;
+    status.textContent = view.label;status.title=view.detail;status.hidden=view.busy;
     const actions = document.createElement('div');
     actions.className = 'account-actions';
     const login = document.createElement('button');
+    login.dataset.loadingKey='che300:'+account.id+':login';
     login.type = 'button';
     login.textContent = account.hasSession || ['authenticated', 'cooldown'].includes(account.status) ? '重新登录' : '登录';
-    login.addEventListener('click', () => accountAction(() => window.desktop.loginAccount(account.id)));
+    login.addEventListener('click', window.ButtonLoading.wrap(() => accountAction(() => window.desktop.loginAccount(account.id))));
     const select = document.createElement('button');
+    select.dataset.loadingKey='che300:'+account.id+':select';
     select.type = 'button';
     select.textContent = current ? '使用中' : '切换使用';
     select.dataset.current = String(current);
-    select.dataset.checking=String(account.status!=='authenticated'||loginBusy);
-    select.addEventListener('click', () => accountAction(() => window.desktop.selectAccount(account.id)));
+    select.dataset.checking=String(view.kind!=='authenticated'||loginBusy||view.busy);
+    select.addEventListener('click', window.ButtonLoading.wrap(() => accountAction(() => window.desktop.selectAccount(account.id))));
     const refresh = document.createElement('button');
+    refresh.dataset.loadingKey='che300:'+account.id+':refresh';
     refresh.type = 'button';
     const checking = account.status === 'checking' || account.status === 'unchecked';
-    refresh.textContent = checking ? '验证中…' : '刷新';
+    refresh.textContent = '刷新';
     refresh.dataset.checking = String(checking || account.loginInProgress);
     refresh.setAttribute('aria-label', '刷新' + account.label + '的登录状态');
     refresh.setAttribute('aria-busy', String(checking));
-    refresh.addEventListener('click', async () => {
+    refresh.addEventListener('click', window.ButtonLoading.wrap(async () => {
       if (refresh.disabled) return;
       refresh.disabled = true;
-      refresh.textContent = '验证中…';
       try { renderAccounts(await window.desktop.refreshAccount(account.id)); }
       catch (error) { appendLocalLog('验证账号失败：' + (error.message || '未知错误')); await refreshLoginStatus(); }
-    });
+    }));
     const remove = document.createElement('button');
+    remove.dataset.loadingKey='che300:'+account.id+':remove';
     remove.type = 'button';
     remove.className = 'delete-account-button';
     remove.textContent = '删除';
     remove.setAttribute('aria-label', '删除' + account.label);
     remove.dataset.checking = String(checking || account.loginInProgress || account.status === 'deleting');
-    remove.addEventListener('click', async () => {
+    remove.addEventListener('click', window.ButtonLoading.wrap(async () => {
       if (remove.disabled || estimateRunning || manualLoginRunning) return;
       manualLoginRunning = true;
       updateAccountButtons();
@@ -1278,9 +1289,13 @@ function renderAccounts(accounts) {
         manualLoginRunning = false;
         updateAccountButtons();
       }
-    });
+    }));
     actions.append(login, select, refresh, remove);
     card.append(heading, status, actions);
+    if(!window.AccountIdentity.normalizePhone(account.phone)){
+      const hint=document.createElement('small');hint.className='account-policy';
+      hint.textContent='重新登录一次即可补全并显示手机号。';card.append(hint);
+    }
     container.append(card);
   });
   updateAccountButtons();
@@ -1307,12 +1322,12 @@ async function accountAction(task) {
   }
 }
 
-$('#addAccount').addEventListener('click', () => accountAction(async () => {
+$('#addAccount').addEventListener('click', window.ButtonLoading.wrap(() => accountAction(async () => {
   const account = await window.desktop.addAccount();
   return window.desktop.loginAccount(account.id);
-}));
+})));
 
-$('#updateFullCatalog').addEventListener('click', async event => {
+$('#updateFullCatalog').addEventListener('click', window.ButtonLoading.wrap(async event => {
   const button = event.currentTarget;
   button.disabled = true;
   try {
@@ -1327,7 +1342,7 @@ $('#updateFullCatalog').addEventListener('click', async event => {
       button.textContent = '后台更新车型库';
     }, 1600);
   }
-});
+}));
 
 function renderCatalogUpdateProgress(progress) {
   const panel = $('#catalogUpdateProgress');
@@ -1338,6 +1353,7 @@ function renderCatalogUpdateProgress(progress) {
   $('#catalogUpdatePercent').textContent = percent + '%';
   $('#catalogUpdateLabel').textContent = progress?.label || '正在更新车型数据';
   button.disabled = Boolean(progress?.running);
+  window.ButtonLoading.setBusy(button,Boolean(progress?.running));
   button.textContent = progress?.running ? '后台正在更新' : '后台更新车型库';
   if (!progress?.running) {
     setTimeout(() => { panel.hidden = true; }, 5000);
@@ -1350,6 +1366,7 @@ function syncCheQuotePool(state){
   const revision=Number(state?.revision)||0;
   if(revision<cheQuotePool.revision)return;
   cheQuotePool.key=state.current||'';cheQuotePool.revision=revision;
+  cheQuotePool.poolAccounts=state.accounts||[];
   renderAccounts(cheQuotePool.accounts);
 }
 window.desktop.onQuotePool(syncCheQuotePool);
@@ -1382,10 +1399,10 @@ window.desktop.onModelsUpdated(({ category, brandId, seriesId, items }) => {
   trimList.scrollTop = scrollTop;
 });
 
-$('#clearLog').addEventListener('click', () => {
+$('#clearLog').addEventListener('click', window.ButtonLoading.wrap(() => {
   logOutput.textContent = '';
   seenLogIds.clear();
-});
+}));
 
 window.desktop.onLog(appendLog);
 window.desktop.getLogs()

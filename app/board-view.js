@@ -275,7 +275,7 @@
     revision++;ticket=null;quote.disabled=true;match.disabled=false;
     result.replaceChildren();price.replaceChildren();
   });
-  match.onclick=async()=>{
+  match.onclick=window.ButtonLoading.wrap(async()=>{
     const run=++revision;ticket=null;quote.disabled=true;match.disabled=true;price.replaceChildren();
     result.textContent='匹配中…';
     try{
@@ -287,8 +287,8 @@
       quote.disabled=fetching;
     }catch(e){if(run===revision)result.textContent='匹配失败：'+e.message;}
     finally{if(run===revision)match.disabled=false;}
-  };
-  quote.onclick=async()=>{
+  });
+  quote.onclick=window.ButtonLoading.wrap(async()=>{
     if(!ticket||fetching)return;
     const run=revision;fetching=true;quote.disabled=true;price.textContent='查价中…';
     try{
@@ -300,8 +300,8 @@
       price.replaceChildren(node('strong','','收车参考价 '+amount+' 万'),vehiclePicture(r.vehicle?.imageData||r.vehicle?.imageUrl));
     }catch(e){if(run===revision)price.textContent='查价失败：'+e.message;}
     finally{fetching=false;quote.disabled=!ticket;}
-  };
-  byId('resumeLiveQuotes').onclick=()=>window.desktop.resumeQuotes();
+  });
+  byId('resumeLiveQuotes').onclick=window.ButtonLoading.wrap(()=>window.desktop.resumeQuotes());
   window.desktop.onQuoteBoard(draw);
   window.desktop.getQuoteBoard().then(draw).catch(()=>{if(rev<0){renderCards([]);console.warn('暂未取得报价队列状态')}});
 })();

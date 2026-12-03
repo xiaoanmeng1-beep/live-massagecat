@@ -11,5 +11,5 @@
     }catch(e){msg.textContent='操作失败：'+e.message;}
     finally{exp.disabled=imp.disabled=false;}
   }
-  exp.onclick=()=>operate(false);imp.onclick=()=>operate(true);
+  exp.onclick=window.ButtonLoading.wrap(()=>operate(false));imp.onclick=window.ButtonLoading.wrap(()=>operate(true));
 })();

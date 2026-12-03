@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="./host-guide.css">
   <link rel="stylesheet" href="./voice.css">
   <link rel="stylesheet" href="./windows-update.css">
+  <link rel="stylesheet" href="./right-feedback.css">
 </head>
 <body>
   <div class="titlebar-drag-region" aria-hidden="true"></div>
@@ -296,27 +297,6 @@
         <p id="quoteModelStatus" role="status"></p>
       </div>
     </details>
-    <section class="settings-group" id="voiceHealthPanel" hidden>
-      <div class="settings-body voice-health-body">
-        <button type="button" id="voiceHealthRun">检查语音问题</button>
-        <p id="voiceHealthNotice" role="status">点一下，检查结束后直接显示原因和处理建议。不需要连接直播。</p>
-        <div id="voiceHealthProgress" hidden>
-          <progress id="voiceHealthBar" max="100" aria-label="当前检查步骤进度"></progress>
-          <p id="voiceHealthStep"></p>
-          <p id="voiceHealthElapsed"></p>
-        </div>
-        <section id="voiceHealthReport" class="voice-health-verdict" aria-label="语音检查结果" hidden>
-          <h4 id="voiceHealthVerdict"></h4>
-          <p id="voiceHealthDetail"></p>
-          <pre id="voiceHealthCPU"></pre>
-          <pre id="voiceHealthMemory"></pre>
-          <p id="voiceHealthAdvice"></p>
-          <button type="button" id="voiceHealthCopy" hidden>复制诊断信息</button>
-          <p id="voiceHealthCopyStatus" role="status"></p>
-          <textarea id="voiceHealthCopyFallback" aria-label="完整诊断信息，可全选复制" readonly hidden></textarea>
-        </section>
-      </div>
-    </section>
     <details class="settings-group diagnostics">
     <summary>运行日志</summary>
     <section class="log-panel">
@@ -376,6 +356,10 @@
     </form>
   </dialog>
 
+  <script src="./account-identity.js"></script>
+  <script src="./account-state.js"></script>
+  <script src="./button-loading.js"></script>
+  <script src="./right-feedback.js"></script>
   <script src="./board-banner.js"></script>
   <script src="./host-guide.js"></script>
   <script src="./renderer.js"></script>
@@ -390,7 +374,6 @@
   <script src="./live-voice.js"></script>
   <script src="./voice-view.js"></script>
   <script src="./voice-compute-view.js"></script>
-  <script src="./voice-health-view.js"></script>
   <script src="./windows-update-view.js"></script>
 </body>
 </html>
