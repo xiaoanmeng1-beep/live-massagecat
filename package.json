@@ -8,6 +8,7 @@
     "start": "electron .",
     "build:seed": "node scripts/run-build-seed.js",
     "build:mac": "npm run build:seed && electron-builder --mac dir",
+    "build:mac:release": "node build/mac/release.cjs",
     "build:win:update": "node build/windows/update-release.cjs",
     "build:win": "node build/windows/release.cjs"
   },

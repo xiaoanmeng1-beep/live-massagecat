@@ -1,0 +1,23 @@
+2CatPrice — Apple Silicon Mac 手动安装
+
+本包适用于 M 系列芯片 Mac。应用源码版本与同号 Windows 版本一致；Mac 语音使用 MLX / Metal，默认使用 Apple GPU，不使用 Windows 的 NVIDIA / CUDA 开关。
+
+已有应用、模型和数据时：
+1. 退出正在运行的旧应用或 Electron 开发版。
+2. 打开 DMG，把 2CatPrice.app 拖到原来 data 文件夹旁边，保持 app 和 data 同级。
+3. 双击刚复制的 2CatPrice.app。不要在 DMG 内直接运行，也不要把 data 拖进 app 内。
+4. 同目录换包只替换 app，保留原来的 data。
+
+目录示例：
+  估价目录/
+    2CatPrice.app
+    data/
+      valuation.sqlite
+      qwen3-tts/
+
+Mac 沿用原来的本机会话配置；平台登录状态仍以实际检查结果为准。
+语音环境需要原有 data/qwen3-tts 中的 Python 环境、model-base（Base）或 model（VoiceDesign）、generate.py 和 speech_cleanup.py。
+本包不附带语音模型及 Python 环境，也不附带任何账号、参考录音、直播评论或个人配置。全新电脑需另行准备语音环境；已有录音播放与模型推理是两个功能。
+
+本版 Mac 为手动下载替换，应用内自动更新目前仅 Windows 支持。
+本包采用本机 ad-hoc 签名，未做 Apple Developer ID 签名和公证；下载后可能出现 macOS 的来源确认提示。
