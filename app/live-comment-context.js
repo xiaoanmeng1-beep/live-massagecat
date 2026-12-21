@@ -479,6 +479,8 @@ function routeComment(event,analysis,parsed,parse){
      /能值|还值|卖多少|什么价|估价|收多少|多少钱|[年款]的?\s*\d{3}[?？。]*$/u.test(text))
     parsed={ok:false,code:'NO_SERIES',reason:'有年份和询价或型号线索，需确认车型'};
   if((analysis.knownVehicle&&!parsed?.ok)||parsed?.code==='CHAT')quote=false;
+  if(!linked&&!analysis.vehicleComparison&&canIdentify(parsed)&&
+    (analysis.category===1||analysis.unresolvedVehicle||analysis.evidence?.hasWrittenYear&&analysis.evidence?.hasWrittenMileage))quote=true;
   // Only combine vehicle details for the same viewer's valuation. A question
   // about the previous price or a repair isn't a second request to quote.
   if(prior?.topic.category===1&&!analysis.vehicleComparison&&!analysis.fillDetail){
@@ -534,4 +536,10 @@ function routeComment(event,analysis,parsed,parse){
   const purchaseFollowup=!!(!quote&&prior?.lastQuote&&analysis.purchase);
   return {parsed,update,conditionFollowup,purchaseFollowup,route:quote?'quote':'reply',ref,previous:prior?.lastComment.text};
 }
-module.exports={LiveCommentContext,OTHER_COMMENT_LIMIT,conditionMentions,routeComment,quoteFacts,discountFacts,questionKey,sameSelection,asksToSell};
+function isDealOffer(text){
+ const s=String(text||'').normalize('NFKC').replace(/[\s，,。？！!?~～]/gu,'');
+ if(/不卖|不买|别卖|能买什么|能买啥|能买哪|值不值|多少钱|怎么选|别人|车商给|他给|朋友/.test(s))return false;
+ return /^(?:我|这车|那就|就|给你|我出|出|开价|想出|可以|这台|我的车)*(?:[0-9一二两三四五六七八九十百千万]+(?:[.点][0-9一二三四五六七八九]+)?(?:个|万|w|W|块|元)?)(?:就|我就|能不能|可以|直接|能)?(?:买给你|卖给你|出给你|给你了|你收吗|你收不收|你要吗|你要不要|卖不卖|能成交吗|成交|我收了|我要了|我买了)(?:们|吧|吗|啊|啦|了|行吗|可以吗|行不行|怎么样)*$/u.test(s)||
+ /^(?:我|这台车|这车|我的车)?(?:想|打算|准备|要|直接|就)?(?:卖给你|出给你|买给你|找你收车|找你卖车|跟你谈价|跟你谈价格)(?:们|吧|啊|了|行吗|可以吗|怎么联系)*$/u.test(s);
+}
+module.exports={isDealOffer,LiveCommentContext,OTHER_COMMENT_LIMIT,conditionMentions,routeComment,quoteFacts,discountFacts,questionKey,sameSelection,asksToSell};

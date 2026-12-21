@@ -45,11 +45,18 @@ function makeModelMatch(db,parse){
   const makes=db.prepare('SELECT DISTINCT name FROM brands ORDER BY length(name) DESC');
   return (event,hint,failure)=>{
     if(!hint)return null;
-    const {source,series}=hint,text=event.text;
+    const text=event.text;
+    const compact=hint.source.normalize('NFKC').replace(/\s/gu,'').toLowerCase();
+    if(!compact)return null;
+    const pattern=[...compact].map(c=>c.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')).join('[ \\t　]*');
+    const hits=[...text.matchAll(new RegExp(pattern,'giu'))];
+    if(hits.length!==1)return null;
+    const source=hits[0][0],series=hint.series;
     // A recognizer can repair a spelling. It cannot know an omitted
     // suffix if the local year and engine fit two distinct families.
     const local=failure?.code&&failure.code!=='NO_MODEL'?failure:parse(event);
-    if(local?.seriesOptions||local?.job?.assumedModel)return null;
+    if(local?.job?.assumedModel)return null;
+    if(local?.seriesOptions&&!local.seriesOptions.choices.some(c=>norm(c)===norm(series)&&norm(source).includes(norm(c))))return null;
     const at=text.indexOf(source);
     if(at<0||text.indexOf(source,at+source.length)>=0||
        /[\n，,。！？?：:年款]|公里|排量|上牌|手动|自动|两厢|三厢|\d\.\d|智能型|高配|低配|顶配|[0-9一二两三四五六七八九十][万千元]/u.test(source))return null;
@@ -58,7 +65,8 @@ function makeModelMatch(db,parse){
     if(!brand)return null;
     const makeText=text.replace(/[双三多]联屏/gu,' ');
     const written=brands.find(b=>b.length>1&&makeText.includes(b));
-    if(written&&written!==brand)return null;
+    const df580=brand==='东风风光'&&/^(东风|东风风光|风光)580$/u.test(norm(source))&&/^(风光)?580$/u.test(norm(series))&&!/^\s*(?:pro|新能源|混动|纯电|plus|s)/iu.test(text.slice(at+source.length));
+    if(written&&written!==brand&&!(df580&&written==='东风'))return null;
     const cue=norm(source).replace(/^(一汽|上汽|东风|广汽|长安|北京|华晨|国产|进口)/u,'');
     // These badges occur on multiple series. A model-only suggestion
     // cannot supply the absent family (e.g. a C rather than an E).
@@ -76,13 +84,14 @@ function makeModelMatch(db,parse){
       const variants=[...labels(name,brand)].map(norm);
       // An explicit family may be expanded ("马自达3" → "马自达3 昂克赛拉"),
       // not silently replaced by an unrelated model of the same brand.
+      if(df580)return name==='风光580';
       return variants.includes(norm(series))&&(!stated||variants.some(label=>label.includes(spelling)));
     }));
     if(!targets.size)return null;
     const prefix=text.slice(0,at),suffix=text.slice(at+source.length);
     // Construct all substitutions from the trusted catalogue. Never feed
     // an AI-supplied price, date, city or other arbitrary text to the parser.
-    const forms=new Set();
+    const forms=new Set(df580?['东风风光580']:[]);
     const badge=source.match(/^\d{3}(?:li?|i)?$/iu)?.[0]||'';
     // "宝马525" is a catalogue badge; "宝马5系 525" can lose the
     // trailing number. Both paths still have to pass family + badge checks.
@@ -145,10 +154,7 @@ class LiveModelRecovery{
   // never a duplicate, a known quote, a comparison or a transport error.
   async resolve(event,failure,admit){
     if(!canIdentify(failure)||event.intent?.vehicleComparison||event.intent?.route!=='quote')return failure;
-    if(failure.seriesOptions){
-      this.log('直播车型未发豆包',{id:event.id,code:'SERIES_CHOICE_REQUIRED'});
-      return failure;
-    }
+
     const identify=this.recognizer();
     if(!identify){
       this.log('直播车型未发豆包',{id:event.id,code:'DOUBAO_INACTIVE'});
@@ -175,7 +181,7 @@ class LiveModelRecovery{
       // Check the same year, mileage and badge that failed local matching,
       // including the viewer's preceding fragments. Keep the event ID.
       const result=await identify(source.text,current,id);
-      if(!current()){
+      if(!current()||['LIVE_CANCELLED','BEFORE_LIVE_ENABLED'].includes(result?.code)){
         if(sameRoom())this.progress(event,'取消','VIEWER_COMPLETED');
         return {ok:false,cancelled:true};
       }
@@ -197,7 +203,7 @@ class LiveModelRecovery{
       this.log('直播车型识别后入队',{id,modelId:job.input.modelId});
       return admitted;
     }catch{
-      if(!sameRoom())return {ok:false,cancelled:true};
+      if(!current())return {ok:false,cancelled:true};
       this.log('直播车型未确认',{id,code:'MODEL_LOOKUP_FAILED'});
       return failure;
     }finally{

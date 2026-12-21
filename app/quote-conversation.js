@@ -49,8 +49,8 @@ const shortOffers=[
 // These are examples for the editable list. Saving a custom list keeps the
 // literal template contract; it does not train or rewrite the user's phrases.
 const templates=[
-  ...offers.slice(0,8).map(([,offer],i)=>['{车系}，','你这台{车系}，','这辆{车系}，','{车系}是吧？',
-    '你问的那辆{车系}，','像你这台{车系}，','{车系}，','你这辆{车系}，'][i]+offer),
+  ...offers.slice(0,8).map(([,offer],i)=>['{车系}，','这款{车系}，','这辆{车系}，','{车系}是吧？',
+    '你问的那辆{车系}，','像这种{车系}，','{车系}，','你这辆{车系}，'][i]+offer),
   figures[0][1]+'，这是你那台{车系}的收车价。',
   figures[4][1]+'。你这辆{车系}，我说的是收车价。'
 ];
@@ -88,6 +88,11 @@ function plan(event,spoken,name,recent,rng,callViewer){
   const last=recent.at(-1),prior=recent.slice(-3);
   const km=amount.mileageText(event.mileage,event.approximate);
   const year=spokenYear(event.year),price=amount.chatPrice(spoken);
+  if(last?.id!=='bare' && (recent.length>=4&&!recent.slice(-4).some(r=>r.id==='bare')||rng()<.28)){
+    recent.push({id:'bare',place:'none',money:'bare',basis:'amount'});
+    if(recent.length>7)recent.shift();
+    return {text:price+'。',context:event.series+'，'+price+'。',nameAt:-1,delivery:'amount'};
+  }
   const focus=event.quoteFocus;
   const question={collect:'能收多少',sell:'现在能卖多少',value:'还值多少钱',ask:'现在什么价'}[focus];
   const moves=[
@@ -114,7 +119,7 @@ function plan(event,spoken,name,recent,rng,callViewer){
   // a sentence. Keep the qualifier rather than treating it as a direction.
   const model=event.series.replace(/^(.+?)[(（]进口[）)]$/u,'进口$1');
   const vehicle=(withYear?year:'')+(useBrand?brand:'')+model;
-  const [noun,subject]=choose([['your','你这台'],['that','你那辆'],['this','这辆'],['plain','']], 'noun',recent,rng);
+  const [noun,subject]=choose([['your','这款'],['that','你那辆'],['this','这辆'],['plain','']], 'noun',recent,rng);
   const car=subject+vehicle;
   const echo=id==='echo';
   const confirm=!last?.question&&((id==='car'&&rng()<.36)||(id==='mileage'&&rng()<.5));
@@ -145,7 +150,7 @@ function plan(event,spoken,name,recent,rng,callViewer){
       const priced=withYear?year.slice(0,-1)+vehicle.slice(year.length):'你那辆'+vehicle;
       const tail=varied([
         [null,'这是'+priced+'的收车价。','label'],
-        [null,'你这台'+vehicle+'我们现在收回来也就这个数。','back'],
+        [null,vehicle+'我们现在收回来也就这个数。','back'],
         [null,'你这辆'+vehicle+'卖给我们差不多就这个价。','sell'],
         [null,'你问的那台'+vehicle+'咱们这边就收这个价。','here'],
         ...(km&&!withYear?[[null,'你那台'+vehicle+'我是按'+km+'估的收车价。','label']]:[])
@@ -156,10 +161,10 @@ function plan(event,spoken,name,recent,rng,callViewer){
       const distance=(rng()<.5?'跑了':'开了')+km;
       if(questionLead){
         first=distance+'是吧？';
-        answer=(subject==='你那辆'?'':'那')+(subject||'你这台')+vehicle+spokenPrice;
+        answer=(subject==='你那辆'?'':'那')+subject+vehicle+spokenPrice;
       }else{
         // Place the mileage next to its car, not next to the caller's name.
-        first=withYear?(subject||'你这台')+vehicle+distance+'，':distance+'的'+vehicle+'，';
+        first=withYear?subject+vehicle+distance+'，':distance+'的'+vehicle+'，';
         answer=spokenPrice;
       }
       break;
@@ -172,10 +177,10 @@ function plan(event,spoken,name,recent,rng,callViewer){
     case 'sell':
       basis=last?.basis==='sell'||(last?.basis!=='take'&&rng()<.5)?'take':'sell';
       if(basis==='take'){
-        first=(subject||'你这台')+vehicle+'要是现在出手，';
+        first=subject+vehicle+'要是现在出手，';
         answer=(fullEstimate?'收的话':'我们收下来')+spokenPrice+'。';
       }else{
-        first=(subject||'你这台')+vehicle+'现在卖给我们，';
+        first=subject+vehicle+'现在卖给我们，';
         answer=spokenPrice+'。';
       }
       break;
@@ -200,7 +205,7 @@ function plan(event,spoken,name,recent,rng,callViewer){
         }else answer=intro[1]+vehicle+(money==='soft'||money==='around'?'也就':'')+spokenPrice+'。';
       }
       else{
-        first=(subject||'你这台')+vehicle+intro[1]+'，';
+        first=subject+vehicle+intro[1]+'，';
         answer=spokenPrice+'。';
       }
       break;

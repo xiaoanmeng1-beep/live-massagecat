@@ -57,6 +57,7 @@ const {createLiveInteractions,cachedQuoteComment}=require('./live-interactions')
 const publishInteraction=createLiveInteractions({
   session:()=>({...getLiveStatus(),active:!!douyinBridgeSession?.active}),
   emit:event=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('live:interaction',event)},
+  follow:(room,event)=>voiceCue('fanThanks',room,event),
   welcome:(room,event)=>voiceCue('welcome',room,event)
 });
 function voiceCue(scene,room,data={}) {
@@ -205,7 +206,7 @@ function quoteProgress(event,stage,reason){
 }
 
 function quoteMiss(event,result){
-  if(result.ok||result.cancelled)return;
+  if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
   const {id,name,room,userId}=event;
   if(result.ignored){
     if(result.code==='REPEAT_VIEWER_QUOTE')emitLog('近期重复询价已跳过',{id});
@@ -280,6 +281,9 @@ function handleDouyinComment(comment) {
     }
   }catch(error){emitLog('直播留言分类记录失败，保留原报价流程',{id,message:error.message});}
   if(!event.intent&&prepared?.ok)event.intent={route:'quote'};
+  if(require('./app/live-comment-context').isDealOffer(event.text)){
+    event.intent={route:'reply',dealOffer:true};
+  }
   publishInteraction(event);
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:comment', event);
   if(['reply','repeat','merged'].includes(event.intent?.route))return;

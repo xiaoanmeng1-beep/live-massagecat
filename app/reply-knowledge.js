@@ -50,13 +50,20 @@ class ReplyKnowledge{
       row.content=defaults.find(d=>d.id===row.id).content;
       changed=true;
     }
+    // Migrate a stock library once. Respect custom-only, cleared or already edited copies.
+    const deal=defaults.find(row=>row.id==='P6');
+    if(!data.dealRuleInstalled&&rows.some(r=>defaults.some(d=>d.id===r.id&&d.name===r.name))&&
+       !rows.some(r=>r.id===deal.id||r.name===deal.name)){
+      rows.push(entry(deal.id,deal));
+      changed=true;
+    }
     if(changed)this.write({revision:data.revision+1,rows});
     else this.state={revision:data.revision,rows};
   }
   write(state){
     fs.mkdirSync(path.dirname(this.file),{recursive:true});
     const tmp=this.file+'.'+randomUUID()+'.tmp';
-    try{fs.writeFileSync(tmp,JSON.stringify({...state,damageRulesUpdated:true},null,2),{mode:0o600,flag:'wx'});fs.renameSync(tmp,this.file)}
+    try{fs.writeFileSync(tmp,JSON.stringify({...state,damageRulesUpdated:true,dealRuleInstalled:true},null,2),{mode:0o600,flag:'wx'});fs.renameSync(tmp,this.file)}
     catch(e){try{fs.unlinkSync(tmp)}catch{}throw e}
     this.state=state;
   }
@@ -92,4 +99,3 @@ class ReplyKnowledge{
   }
 }
 module.exports={ReplyKnowledge};
-

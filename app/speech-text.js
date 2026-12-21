@@ -101,6 +101,8 @@
   }
   function generationInput(text,kind='body',viewerName,hasVehicle,nameAt){
     const dialogue=kind==='doubao';
+    if((dialogue||kind==='reply')&&viewerName&&text==='感谢'+viewerName+'的关注。')
+      return {text:'感谢'+readName(viewerName)+'的关注。',seed:42};
     const body=kind==='body'||kind==='quote'||kind==='reply'||dialogue;
     let lead='';
     // A planned call-out can be in the second clause. Never substitute a

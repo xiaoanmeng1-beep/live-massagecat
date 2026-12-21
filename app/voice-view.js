@@ -180,7 +180,7 @@
     for(const node of Array.from(bank.children).slice(1))detail.append(node);
     bank.append(detail);
     const info=document.createElement('p');info.className='voice-rule-hint';bank.querySelector('header').after(info);
-    info.textContent={welcome:'空档欢迎 · 读最近进房观众昵称（最多5字，跳过表情）· 每分钟最多一次',intro:'报价等介绍播完 · 观众回复可插播',quote:'上主卡才播 · 两辆车穿插一条回复 · 空闲时直接接介绍，不追加短录音',missing:'仅空档 · 读昵称前五字 · 最多每分钟一次'}[scene];
+    info.textContent={welcome:'空档欢迎 · 读最近进房观众昵称（最多5字，跳过表情）· 每分钟最多一次',intro:'报价等介绍播完 · 观众回复可插播',quote:'上主卡才播 · 两辆车穿插一条回复 · 每播完三次报价，接一条本组录音',missing:'仅空档 · 读昵称前五字 · 最多每分钟一次'}[scene];
     if(scene==='reply')info.textContent='同一条留言只随机播一条，不参与暖场。';
     if(scene==='quote'){
       const ed=document.createElement('textarea');ed.setAttribute('aria-label','报价主句模板，每行一句');ed.rows=3;ed.value=currentTemplates().join('\n');

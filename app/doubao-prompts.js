@@ -64,7 +64,7 @@ function recapCandidate(input){
   const choice=/怎么选|咋选|二选一|[选买挑]哪[款个辆台]|(?:推荐|建议)[哪那][款个辆台]|[哪那][个款辆台]更?(?:好|适合|合适|省心|划算|值得|靠谱)|[买选].{1,18}还是|还是[买选换]/u;
   const concern=/纠结|担心|怕.{0,16}(?:不|坏|抖|油|修|贵|难)|省不省心|会不会/u;
   const explain=/有(?:啥|何|什么)区别|对比|为什么|为啥|怎么回事/u;
-  return choice.test(q)||concern.test(q)||explain.test(q);
+  return choice.test(q)||concern.test(q)||explain.test(q)||q.length>=4;
 }
 function renderRequest(template,{name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false}={}){
   const value=input=>typeof input==='string'?input.trim():input==null?'':JSON.stringify(input);
@@ -81,8 +81,8 @@ function renderRequest(template,{name='',prompt='',facts='',context='',continuat
     }
     if(recap&&!continuation)template=template.replace('本次留言（{观众}）','先复述问题再答，不叫名，复述以问号收尾，不带呢、啊、啦、呀');
     else if(!viewer)template=template.replace('（{观众}）','');
-    else if(liveReply&&(purchase||discount||priceCheck))template=template.replace('（{观众}）','（昵称“{观众}”可省，不加称谓）');
-    else if(plainName&&liveReply)template=template.replace('（{观众}）','（只叫昵称“{观众}”，别加称谓）');
+    else if(liveReply&&(purchase||discount||priceCheck))template=template.replace('（{观众}）','（开头叫一次昵称“{观众}”，不加称谓）');
+    else if(liveReply)template=template.replace('（{观众}）','（只叫昵称“{观众}”，别加称谓）');
     if(fields.上下文.startsWith('1. 观众：'))fields.上下文='\n'+fields.上下文;
   }
   // Only omit an empty optional field on its own line. Never remove a

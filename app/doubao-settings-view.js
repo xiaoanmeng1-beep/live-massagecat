@@ -97,7 +97,7 @@
       el('Conversation').value=s.conversationId||'';
       el('Selected').hidden=true;
     }
-    el('State').textContent=connected?'已连接':'未连接';el('State').dataset.connected=String(connected);
+    el('State').textContent=connected?'已连接 · 独立窗口':'未连接';el('State').dataset.connected=String(connected);
     if(result.version)el('State').title='豆包 '+result.version+' · 普通快速聊天';
     controls();
   }

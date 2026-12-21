@@ -201,13 +201,33 @@ async function desktopRequest({prompt,timeoutMs=10000,inspectOnly=false,action='
   finally{clearTimeout(timer);try{await reader?.cancel();}catch{}}
 }
 
+const root='http://127.0.0.1:9225/json/';
+async function browser(){
+ const r=await fetch(root+'version',{signal:AbortSignal.timeout(3000)});
+ const c=new Cdp((await r.json()).webSocketDebuggerUrl);await c.connect();return c;
+}
+async function openDedicated(){
+ const c=await browser();
+ try{
+ const {targetId}=await c.send('Target.createTarget',{url:'doubao://doubao-chat/chat/',newWindow:true});
+ this.liveTarget=targetId;
+ await c.send('Browser.getWindowForTarget',{targetId});
+ }finally{c.close()}
+}
+async function closeDedicated(){
+ const targetId=this.liveTarget;if(!targetId)return;
+ this.liveTarget=null;
+ const c=await browser();try{await c.send('Target.closeTarget',{targetId})}finally{c.close()}
+}
 class DoubaoAppDirect {
+  async newWindow(){await openDedicated.call(this)}
+  async endWindow(){await closeDedicated.call(this)}
   constructor(){this.busy=false;}
   async connect(){
     const response=await fetch(ENDPOINT+'/json/list',{signal:AbortSignal.timeout(3000)});
     if(!response.ok)throw Error('CDP_DISCOVERY_HTTP_'+response.status);
     const targets=await response.json();
-    const target=targets.find(t=>{try{const u=new URL(t.url);return t.type==='page'&&['doubao:','chrome:'].includes(u.protocol)&&u.hostname==='doubao-chat'&&/^\/chat(?:\/|$)/.test(u.pathname);}catch{return false;}});
+    const target=targets.find(t=>{try{const u=new URL(t.url);return (!this.liveTarget||t.id===this.liveTarget)&&t.type==='page'&&['doubao:','chrome:'].includes(u.protocol)&&u.hostname==='doubao-chat'&&/^\/chat(?:\/|$)/.test(u.pathname);}catch{return false;}});
     if(!target?.webSocketDebuggerUrl)throw Error('DOUBAO_CHAT_RUNTIME_MISSING');
     const client=new Cdp(target.webSocketDebuggerUrl);await client.connect();return client;
   }
@@ -226,7 +246,7 @@ class DoubaoAppDirect {
     catch(e){return {ok:false,code:String(e.message),attempted,independentTotalMs:Math.round(performance.now()-start)};}
     finally{c?.close();this.busy=false;}
   }
-  async close(){return {closed:true,appKeptRunning:true};}
+  async close(){await this.endWindow().catch(()=>{});return {closed:true,appKeptRunning:true};}
   destroy(){}
 }
 module.exports={DoubaoAppDirect,Cdp,desktopRequest};

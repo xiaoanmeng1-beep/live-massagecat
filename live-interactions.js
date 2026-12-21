@@ -1,6 +1,6 @@
 'use strict';
 // One display-only event channel. It never inserts comments, runs quotes or sends messages.
-function createLiveInteractions({session,emit,welcome}){
+function createLiveInteractions({session,emit,welcome,follow}){
   let room='',seen=new Set();
   return event=>{
     const state=session();
@@ -16,6 +16,7 @@ function createLiveInteractions({session,emit,welcome}){
     if(id){seen.add(id);if(seen.size>500)seen.delete(seen.values().next().value)}
     const item={type:event.type,room,name,text,eventId:event.eventId||'',origin:event.origin||'live'};
     emit(item);
+    if(event.type==='follow'&&item.origin==='live')follow?.(room,{name,viewer:event.userId||name,eventId:item.eventId});
     if(event.type==='join'&&item.origin==='live')welcome(room,{name,viewer:event.userId||name,eventId:item.eventId});
     return true;
   };
