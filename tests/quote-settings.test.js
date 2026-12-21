@@ -20,7 +20,7 @@ test('报价间隔默认 7 秒，IPC 即改即生效、SQLite 重开后保留，
     registerQuoteSettingsIpc({ handle:(key,fn) => ipc.set(key,fn) },store,board);
     const set = value => ipc.get('live:set-quote-interval')(null,value);
     assert.equal(set(10).ok,true); assert.equal(board.holdMs,10000);
-    assert.deepEqual(ipc.get('live:quote-settings')(),{intervalSeconds:10});
+    assert.deepEqual(ipc.get('live:quote-settings')(),{intervalSeconds:10,historyCardCount:4});
     for (const value of ['',null,undefined,true,{},[],0,-1,1.5,'1e2',' 5 ',3601,NaN,Infinity]) {
       assert.equal(set(value).ok,false,String(value)); assert.equal(board.holdMs,10000);
     }

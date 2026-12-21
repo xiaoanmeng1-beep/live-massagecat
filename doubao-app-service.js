@@ -7,23 +7,7 @@ const {DoubaoRequestQueue}=require('./app/doubao-request-queue');
 const {ReplyKnowledge}=require('./app/reply-knowledge');
 const {isEmptyTrimReply}=require('./app/live-price-dialog');
 const {modelPrompt,readHint}=require('./app/live-model-match');
-const {spokenNickname,followThanks,isFollowOnly}=require('./app/live-voice');
-function addressLiveReply(input,reply){
-  const nick=spokenNickname(input.name);
-  if(typeof reply!=='string'||!reply.trim())return reply;
-  if(isFollowOnly(input.prompt))return followThanks(input.name);
-  const line=reply.trim().replace(/^收到[，。,\s]+(?=.{0,8}感谢.{0,6}关注)/u,'');
-  const rest=nick&&line.startsWith(nick)?line.slice(nick.length).replace(/^(?:老板)?[，,。！!\s]+/u,''):line;
-  const thanks=followThanks(input.name);
-  const direct=rest.startsWith(thanks.slice(0,-1))?rest.slice(thanks.length-1):null;
-  if(direct!==null&&/^(?:[，,。！!\s]|$)/u.test(direct))return thanks+direct.replace(/^[，,。！!\s]+/u,'');
-  if(/^(?:谢谢|感谢)(?:你|您)?的?关注(?:[，,。！!\s]|$)/u.test(rest))
-    return thanks+rest.replace(/^(?:谢谢|感谢)(?:你|您)?的?关注[，,。！!\s]*/u,'');
-  if(!nick||['直播观众','没有昵称'].includes(nick))return line;
-  const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,'');
-  if(norm(line).startsWith(norm(nick))||/^.{1,56}[？?].+/u.test(line)||norm(input.prompt).length>=4&&norm(line).startsWith(norm(input.prompt)))return line;
-  return nick+'，'+line;
-}
+const {addressLiveReply}=require('./app/live-voice');
 const MODEL_ONLY=Symbol('model-only');
 const BOSS_PROMPT_HASH='68868d6002b03ab2adcb07b5f28725b6e05a2ba1515cd017e94a52427d0e37cf';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -257,7 +241,12 @@ class DoubaoAppService{
     // The existing "remember an uninformative trim only" rule is a playback
     // decision, never a second version of the model's answer.
     const skip=input.liveReply===true&&result.ok&&isEmptyTrimReply(input.trim,result.reply);
-    return {...result,...(result.ok&&input.liveReply&&!identify&&!skip?{reply:addressLiveReply(input,result.reply)}:{}),...(skip?{skipSpeech:true}:{}),requestPrompt,messagePrompt:requestPrompt,initialPromptSent,questionSent:result.attempted!==false,endToEndMs:Math.round(performance.now()-started)};
+    // Never edit the model's reply. Only live first turns may need a vocative
+    // at synthesis time. A recap instruction is not proof it was followed.
+    const firstTurn=result.ok&&input.liveReply===true&&!identify&&!skip&&!input.continuation;
+    return {...result,...(firstTurn?{liveOpening:recap?'recap':'name'}:{}),...(skip?{skipSpeech:true}:{}),
+      requestPrompt,messagePrompt:requestPrompt,initialPromptSent,questionSent:result.attempted!==false,
+      endToEndMs:Math.round(performance.now()-started)};
   },{queued:true});}
   async send(prompt,{initial=false}={}){
     const started=performance.now();

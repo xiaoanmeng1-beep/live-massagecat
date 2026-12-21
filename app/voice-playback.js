@@ -72,18 +72,28 @@ class VoicePlayer{
     }catch(err){done(err.message)}
   }
 }
+// Read-only tap for the public board. No second decoder, playback node or audio
+// device. A fading clip and its scheduled successor may overlap in this set.
+const broadcasts=new Set();
+function track(scene,clock){
+  if(!scene)return;
+  const output={scene,...clock};
+  broadcasts.add(output);
+  return ()=>broadcasts.delete(output);
+}
+VoicePlayer.broadcasts=()=>broadcasts.values();
 let htmlUntil=0;
-function htmlWav(bytes,done,onPlaying){
+function htmlWav(bytes,done,onPlaying,scene){
   const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);
-  let stopped=false;
-  audio.onplaying=()=>{audio.onplaying=null;onPlaying?.()};
-  audio.onended=()=>done();audio.onerror=()=>done('请确认 WAV 文件可播放');
-  const play=()=>audio.play().catch(e=>{if(!stopped)done(e.message)});
+  let stopped=false,untrack;
+  audio.onplaying=()=>{audio.onplaying=null;untrack=track(scene,{audio,bytes});onPlaying?.()};
+  audio.onended=()=>{untrack?.();done()};audio.onerror=()=>{untrack?.();done('请确认 WAV 文件可播放')};
+  const play=()=>audio.play().catch(e=>{untrack?.();if(!stopped)done(e.message)});
   const wait=htmlUntil-performance.now(),start=wait>0?setTimeout(play,wait):null;
   if(!start)play();
   return ()=>{
     if(stopped)return;
-    stopped=true;clearTimeout(start);audio.onplaying=audio.onended=audio.onerror=null;
+    stopped=true;untrack?.();clearTimeout(start);audio.onplaying=audio.onended=audio.onerror=null;
     const release=()=>{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
     if(audio.ended||audio.paused||!audio.currentTime){release();return}
     const level=audio.volume,until=htmlUntil=performance.now()+45;
@@ -114,16 +124,16 @@ function handoffOffset(buffer,elapsed){
 // A single audio device and clock across clips. The old player paused and
 // destroyed the device at arbitrary sample values when a reply cut in.
 let output,nextStart=0;
-VoicePlayer.playWav=function(bytes,done,onPlaying){
-  if(!root.AudioContext)return htmlWav(bytes,done,onPlaying);
+VoicePlayer.playWav=function(bytes,done,onPlaying,scene){
+  if(!root.AudioContext)return htmlWav(bytes,done,onPlaying,scene);
   try{
     if(!output||output.state==='closed'){
       output=new root.AudioContext({latencyHint:'playback'});nextStart=0;
     }
-  }catch{return htmlWav(bytes,done,onPlaying)}
+  }catch{return htmlWav(bytes,done,onPlaying,scene)}
   const ctx=output;
-  let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify;
-  function dispose(){clearTimeout(notify);if(src)src.onended=null;src?.disconnect();gain?.disconnect()}
+  let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify,untrack;
+  function dispose(){untrack?.();clearTimeout(notify);if(src)src.onended=null;src?.disconnect();gain?.disconnect()}
   function stop(handoff=false){
     if(stopped)return;
     stopped=true;clearTimeout(notify);
@@ -162,12 +172,13 @@ VoicePlayer.playWav=function(bytes,done,onPlaying){
     g.setValueAtTime(1,end-release);g.linearRampToValueAtTime(0,end);
     src.onended=()=>{ended=true;dispose();if(!stopped)done()};
     src.start(startedAt);
+    untrack=track(scene,{ctx,buffer,startedAt});
     if(onPlaying)notify=setTimeout(()=>{if(!stopped&&!ended)onPlaying()},Math.max(0,(startedAt-ctx.currentTime)*1000));
   })().catch(()=>{
     dispose();src=null;
     if(!stopped){
       htmlUntil=Math.max(htmlUntil,performance.now()+1000*(nextStart-ctx.currentTime));
-      fallback=htmlWav(bytes,done,onPlaying);
+      fallback=htmlWav(bytes,done,onPlaying,scene);
     }
   });
   return stop;
@@ -219,21 +230,21 @@ VoicePlayer.joinWav=function(prefix,body){
 };
 // Imported recordings can have other WAV layouts. Keep them in one slot
 // and preload both halves when a lossless PCM join isn't available.
-VoicePlayer.playWavPair=function(prefix,body,done,onPlaying){
+VoicePlayer.playWavPair=function(prefix,body,done,onPlaying,scene){
   const joined=VoicePlayer.joinWav(prefix,body);
-  if(joined)return VoicePlayer.playWav(joined,done,onPlaying);
+  if(joined)return VoicePlayer.playWav(joined,done,onPlaying,scene);
   if(root.AudioContext){
     let cancelled=false;
     let stop=VoicePlayer.playWav(prefix,err=>{
       if(cancelled)return;
       if(err){done(err);return}
-      stop();stop=VoicePlayer.playWav(body,done);
-    },onPlaying);
+      stop();stop=VoicePlayer.playWav(body,done,undefined,scene);
+    },onPlaying,scene);
     return handoff=>{cancelled=true;stop(handoff)};
   }
-  const parts=[];let stopped=false,index=0;
+  const parts=[];let stopped=false,index=0,untrack;
   function dispose(){
-    if(stopped)return;stopped=true;
+    if(stopped)return;stopped=true;untrack?.();
     for(const {audio,url} of parts){audio.onplaying=audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)}
   }
   function finish(error){if(!stopped){dispose();done(error)}}
@@ -242,8 +253,8 @@ VoicePlayer.playWavPair=function(prefix,body,done,onPlaying){
     for(const bytes of [prefix,body]){
       const audio=new Audio(),url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),i=parts.length;
       parts.push({audio,url});audio.preload='auto';audio.onerror=()=>finish('WAV 播放失败');
-      if(i===0)audio.onplaying=()=>{audio.onplaying=null;onPlaying?.()};
-      audio.onended=()=>{if(!stopped&&index===i){if(i===0)play(1);else finish()}};
+      audio.onplaying=()=>{audio.onplaying=null;untrack=track(scene,{audio,bytes});if(i===0)onPlaying?.()};
+      audio.onended=()=>{if(!stopped&&index===i){untrack?.();if(i===0)play(1);else finish()}};
       audio.src=url;audio.load();
     }
     play(0);

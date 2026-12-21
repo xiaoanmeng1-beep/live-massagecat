@@ -84,6 +84,47 @@ button {
 #windowsTitlebarControls [data-window-action="close"]:hover { background: #c42b1c; color: white; }
 #windowsTitlebarControls [data-window-action="close"]:active { background: #a82619; color: white; }
 
+/* Only the Windows preload creates these targets. Keep the middle click-through
+   and give completely transparent pixels a hit surface on layered windows. */
+#windowsResizeFrame {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  --edge: 6px;
+  --corner: 11px;
+}
+#windowsResizeFrame > div {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  background: rgba(255,255,255,.004);
+}
+#windowsResizeFrame :is([data-side="n"],[data-side="s"]) {
+  inset-inline: var(--corner);
+  height: var(--edge);
+  cursor: ns-resize;
+}
+#windowsResizeFrame :is([data-side="w"],[data-side="e"]) {
+  inset-block: var(--corner);
+  width: var(--edge);
+  cursor: ew-resize;
+}
+#windowsResizeFrame :is([data-side="nw"],[data-side="se"]),
+#windowsResizeFrame :is([data-side="ne"],[data-side="sw"]) {
+  width: var(--corner);
+  height: var(--corner);
+  cursor: nwse-resize;
+}
+#windowsResizeFrame :is([data-side="ne"],[data-side="sw"]) { cursor: nesw-resize; }
+#windowsResizeFrame [data-side^="n"] { top: 0; }
+#windowsResizeFrame [data-side^="s"] { bottom: 0; }
+#windowsResizeFrame [data-side$="e"] { right: 0; }
+#windowsResizeFrame [data-side$="w"] { left: 0; }
+
 .app-shell {
   width: min(680px, 100%);
   margin: 0 auto;

@@ -26,7 +26,16 @@ function registerQuoteSettingsIpc(ipc, store, board) {
     if(!validHistoryCardCount(value))return {ok:false,message:'请输入 0 或更大的整数张数'};
     const historyCardCount=Number(value);
     try {
-      store.setSetting(HISTORY_KEY,historyCardCount);
+      const saveCount=()=>store.setSetting(HISTORY_KEY,historyCardCount);
+      // If widening reveals more completed quotes, persist them with the
+      // setting. A restart before the next live quote must not lose them.
+      const expanded=historyCardCount+1>board.historyCapacity?board.savedCards(historyCardCount):null;
+      if(expanded?.length>board.historyCapacity){
+        store.transaction(()=>{
+          saveCount();
+          require('./live-board-history').save(store,expanded);
+        });
+      }else saveCount();
       board.setHistoryCardCount(historyCardCount);
       return {ok:true,historyCardCount};
     } catch(error) {

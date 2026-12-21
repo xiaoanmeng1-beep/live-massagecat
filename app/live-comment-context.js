@@ -479,8 +479,11 @@ function routeComment(event,analysis,parsed,parse){
      /能值|还值|卖多少|什么价|估价|收多少|多少钱|[年款]的?\s*\d{3}[?？。]*$/u.test(text))
     parsed={ok:false,code:'NO_SERIES',reason:'有年份和询价或型号线索，需确认车型'};
   if((analysis.knownVehicle&&!parsed?.ok)||parsed?.code==='CHAT')quote=false;
+  // A catalogue miss is not a request for a price. Year and mileage also
+  // describe cars in maintenance questions. Buyer/badge fragments are
+  // handled above, using actual vehicle evidence rather than two numbers.
   if(!linked&&!analysis.vehicleComparison&&canIdentify(parsed)&&
-    (analysis.category===1||analysis.unresolvedVehicle||analysis.evidence?.hasWrittenYear&&analysis.evidence?.hasWrittenMileage))quote=true;
+    (analysis.category===1||analysis.unresolvedVehicle))quote=true;
   // Only combine vehicle details for the same viewer's valuation. A question
   // about the previous price or a repair isn't a second request to quote.
   if(prior?.topic.category===1&&!analysis.vehicleComparison&&!analysis.fillDetail){

@@ -12,7 +12,7 @@ VIAddVersionKey "LegalCopyright" "2CatPrice"
 SetCompressor zlib
 ShowInstDetails show
 AutoCloseWindow true
-DirText "请先完全退出 2CatPrice，再选择装有 0.2.12 版 2CatPrice.exe 的文件夹。只更新程序代码，保留原有数据和语音引擎。"
+DirText "请先完全退出 2CatPrice，选择 0.2.12 或 0.2.13 的原安装目录。只更新程序代码，保留原有数据和语音引擎。"
 PageEx directory
   PageCallbacks manualOnly
 PageExEnd
@@ -92,7 +92,7 @@ manualDone:
   MessageBox MB_ICONINFORMATION "已更新至 ${VERSION}，请从原快捷方式启动 2CatPrice。"
   Goto done
 incompatible:
-  MessageBox MB_ICONSTOP "未找到完整的 2CatPrice 0.2.12 运行环境。请选择 0.2.12 安装目录，旧版本请先升级到 0.2.12。" /SD IDOK
+  MessageBox MB_ICONSTOP "请选择已安装 2CatPrice 0.2.12 或 0.2.13 的目录。更早版本请先升级到 0.2.12。" /SD IDOK
   SetErrorLevel 2
   Abort
 busy:

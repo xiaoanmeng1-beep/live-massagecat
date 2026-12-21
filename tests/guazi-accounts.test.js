@@ -43,7 +43,9 @@ test('瓜子登录仅创建内嵌表单，保留分区；原始控件打开后�
     loadURL(url){this.url=url;return Promise.resolve();}isDestroyed(){return this.closed;}
     close(){this.closed=true;this.emit('closed');}setPhase(){}
   }
-  const m=new GuaziAccounts({store,EmbeddedLogin:Panel,parent:()=>parent,session:{fromPartition:()=>({cookies:{flushStore:async()=>calls.push('flush')}})}});
+  const accountSession={cookies:{flushStore:async()=>calls.push('flush')},webRequest:{onBeforeRequest(){}},
+    setProxy:async()=>{},closeAllConnections:async()=>{},clearCache:async()=>{}};
+  const m=new GuaziAccounts({store,EmbeddedLogin:Panel,parent:()=>parent,session:{fromPartition:()=>accountSession}});
   try{
     const id=m.add();m.raw=async()=>({ok:false,code:'500010'});
     await m.login(id);assert.equal(panels.length,1);assert.equal(panels[0].p,parent);

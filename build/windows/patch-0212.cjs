@@ -19,6 +19,21 @@ function* files(directory,prefix=''){
     else yield [relative,item];
   }
 }
+// The 0.2.12 archive predates the floating mechanic. Include new board modules
+// explicitly, from the same committed tree, not from an untracked local app.
+const extra=git(['ls-tree','-r','--name-only','-z',ref,'--','app/garage-cat','app/featured-photo.mjs'])
+  .toString().split('\0').filter(Boolean);
+for(const required of ['app/featured-photo.mjs','app/garage-cat/view.js','app/garage-cat/view.css',
+  'app/garage-cat/worker.mjs','app/garage-cat/three.mjs','app/garage-cat/THREE-LICENSE.txt'])
+  assert.ok(extra.includes(required),'Missing board module: '+required);
+for(const name of extra){
+  assert.match(name,/^app\/(?:featured-photo\.mjs|garage-cat\/(?:[a-z-]+\.(?:mjs|css|js)|THREE-LICENSE\.txt))$/);
+  const parts=name.split('/'),leaf=parts.pop();
+  let dir=tree;
+  for(const part of parts)dir=dir.files[part]??={files:{}};
+  assert.ok(!Object.hasOwn(dir.files,leaf),'Duplicate archive file: '+name);
+  dir.files[leaf]={};
+}
 const project=[...files(tree)].map(([name])=>name).filter(name=>!name.startsWith('node_modules/'));
 const batch=git(['cat-file','--batch'],project.map(name=>ref+':'+name+'\n').join(''));
 let cursor=0;
@@ -33,20 +48,21 @@ for(const name of project){
 }
 assert.equal(cursor,batch.length);
 const {name,version,main}=JSON.parse(source.get('package.json'));
-assert.equal(version,'0.2.13');
+assert.match(version,/^\d+\.\d+\.\d+$/);
 source.set('package.json',Buffer.from(JSON.stringify({name,productName:'2CatPrice',version,main})));
 const payload=[];
 let offset=0;
 for(const [name,item] of files(tree)){
+  const added=extra.includes(name);
   const start=dataStart+Number(item.offset);
-  const previous=original.subarray(start,start+item.size);
+  const previous=added?null:original.subarray(start,start+item.size);
   const bytes=source.get(name)||previous;
   if(item.unpacked){
     assert.equal(sha(bytes),item.integrity.hash,'Requires full update: '+name);
     continue;
   }
-  assert.equal(sha(previous),item.integrity.hash,name);
-  if(!bytes.equals(previous)){
+  if(!added)assert.equal(sha(previous),item.integrity.hash,name);
+  if(added||!bytes.equals(previous)){
     const blockSize=4194304,blocks=[];
     for(let i=0;i<bytes.length;i+=blockSize)blocks.push(sha(bytes.subarray(i,i+blockSize)));
     item.integrity={algorithm:'SHA256',hash:sha(bytes),blockSize,blocks};

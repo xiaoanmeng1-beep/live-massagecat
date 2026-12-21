@@ -36,6 +36,10 @@ class QuoteBoard {
     this.historyCapacity=Math.max(MAX_HISTORY,this.historyCardCount+1,restored.length);
     // Display only. Restored cards must not enter admission, repeat detection, or speech.
     this.restored=restored.slice(0,this.historyCapacity);
+    // An idle-cache animation may occupy a visible slot, but must never
+    // evict a real price from the saved board. Only cards already shown
+    // are eligible. Keep one extra default page in memory for resizing.
+    this.viewerHistory=this.restored.filter(c=>c.origin!=='idle-cache');
     this.seen = new Set();
     this.pending = [];
     this.current = null;
@@ -212,6 +216,10 @@ class QuoteBoard {
     this.displayWait?.abort();
   }
 
+  savedCards(count=this.historyCardCount) {
+    return this.viewerHistory.slice(0,Math.max(this.historyCapacity,count+1));
+  }
+
   setHistoryCardCount(count) {
     if(!validHistoryCardCount(count))throw Error('小卡片数量无效');
     count=Number(count);
@@ -219,6 +227,11 @@ class QuoteBoard {
     this.historyCardCount=count;
     // Reducing the visible count hides cards; it does not erase collected quotes.
     this.historyCapacity=Math.max(this.historyCapacity,count+1);
+    const missing=this.historyCapacity-this.history.length-this.restored.length;
+    if(missing>0){
+      const shown=new Set([...this.history,...this.restored].map(c=>c.id));
+      this.restored.push(...this.viewerHistory.filter(c=>!shown.has(c.id)).slice(0,missing));
+    }
     this.publish();
   }
 
@@ -295,13 +308,17 @@ class QuoteBoard {
           if (ctl.signal.aborted) continue;
         }
         const card=this.staged.shift();
-        if(card.origin!=='idle-cache')this.recentViewerQuotes=[card,...this.recentViewerQuotes].slice(0,MAX_HISTORY);
+        if(card.origin!=='idle-cache'){
+          this.recentViewerQuotes=[card,...this.recentViewerQuotes].slice(0,MAX_HISTORY);
+          this.viewerHistory.unshift(card);
+          if(this.viewerHistory.length>Math.max(this.historyCapacity,2*MAX_HISTORY))this.viewerHistory.pop();
+        }
         this.shownAt=this.now();
         this.history.unshift(card);
         if (this.history.length>this.historyCapacity) this.history.pop();
         this.restored=this.restored.slice(0,this.historyCapacity-this.history.length);
         this.publish(); // renderer gets the matching card before its play cue
-        try { this.completed(card,this.snapshot().history,this.voiceHolds.has(card.id)); }
+        try { this.completed(card,this.savedCards(),this.voiceHolds.has(card.id)); }
         catch(e) { this.log(card.id,'已显示报价，完成回调出错：'+e.message); this.voiceHolds.delete(card.id); }
       }
     } finally { this.presenting=false; }
@@ -358,8 +375,8 @@ class QuoteBoard {
               return {ok:false,code:'NO_MODEL'};
             used=true;
             // Keep the exact object tracked by LiveModelRecovery's WeakMap.
-            // If this model also fails, the original viewer still needs a
-            // clarification, not a silent failure or another recognition.
+            // A second miss is reported for this same viewer, without
+            // re-identifying the model or playing a missing-details clip.
             if(job.avatar)next.avatar=job.avatar;
             next.recoveredModel=true;
             return this.#enqueue(next);

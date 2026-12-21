@@ -53,7 +53,8 @@ test('瓜子完整链路：提交号码后会话更新并确认登录，才把�
     loadURL(){return Promise.resolve()}isDestroyed(){return false}destroy(){this.emit('closed')}
   }
   const session={fromPartition:partition=>{
-    if(!jars.has(partition)){const cookies=new EventEmitter();cookies.flushStore=async()=>{};jars.set(partition,{cookies})}
+    if(!jars.has(partition)){const cookies=new EventEmitter();cookies.flushStore=async()=>{};
+      jars.set(partition,{cookies,webRequest:{onBeforeRequest(){}},setProxy:async()=>{},closeAllConnections:async()=>{},clearCache:async()=>{}})}
     return jars.get(partition);
   }};
   const m=new GuaziAccounts({store,session,BrowserWindow:Window});

@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./reply-management.css">
   <link rel="stylesheet" href="./board-copy.css">
   <link rel="stylesheet" href="./board-danmaku.css">
+  <link rel="stylesheet" href="./garage-cat/view.css">
   <script src="./background-opacity.js"></script>
 </head>
 <body>
@@ -255,6 +256,19 @@
     </details>
     <details class="settings-group" id="boardDisplaySettings" data-settings-category="board"><summary>公屏显示</summary>
       <div class="settings-body">
+        <div class="garage-cat-settings">
+          <label class="garage-cat-toggle" title="在公屏上拖动橘宝调整位置">
+            显示 3D 修车猫 · 橘宝
+            <input id="garageCatEnabled" type="checkbox" role="switch" checked>
+          </label>
+          <div id="garageCatSizing">
+            <label for="garageCatSize">大小</label>
+            <input id="garageCatSize" type="range" min="4" max="80" step="1" value="20" aria-label="修车猫大小">
+            <output for="garageCatSize" id="garageCatSizeValue"></output>
+            <button type="button" id="garageCatReset" title="恢复修车猫的默认位置和大小">复位</button>
+          </div>
+          <small id="garageCatNotice" role="status" hidden></small>
+        </div>
         <div class="background-opacity-row">
           <label for="backgroundTransparency">背景透明度</label><output id="backgroundTransparencyValue" for="backgroundTransparency">0%</output>
           <input id="backgroundTransparency" type="range" min="0" max="100" step="1" value="0" aria-label="背景透明度" title="0%不透明，100%透明；文字和按钮保持清晰">
@@ -534,6 +548,7 @@
   <script src="./voice-keyword-editor.js"></script>
   <script src="./reply-management.js"></script>
   <script src="./voice-view.js"></script>
+  <script src="./garage-cat/view.js"></script>
   <script src="./voice-compute-view.js"></script>
   <script src="./windows-update-view.js"></script>
   <script src="./settings-nav.js"></script>

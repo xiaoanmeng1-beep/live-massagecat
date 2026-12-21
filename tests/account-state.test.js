@@ -66,6 +66,7 @@ test('连接条件：车300或瓜子任意一条已登录即可；空号、失�
 test('主进程统一拦截：缺账号时不选直播间、不启动桥；启动检查完成后再次核验',async()=>{
   const calls=[],rows=[];let resolve;
   const ctx={liveConnectIntent:0,getLiveStatus:()=>({state:'closed'}),accountState,quotePool:{snapshot:()=>({accounts:rows})},accounts:[],guaziSessionRestore:Promise.resolve(),
+    liveConnectWait:require('../app/live-connect-wait'),liveAccountWaits:new Set(),emitLog(){},
     startupAccountVerification:Promise.resolve(),monitor:{capture:{select:r=>calls.push('select:'+r)}},
     douyinBridgeSession:{connect:async r=>{calls.push('connect:'+r);return {room:r}}},publishLiveStatus:()=>calls.push('publish')};
   vm.createContext(ctx);vm.runInContext(main.slice(main.indexOf('async function startDouyinBridge('),main.indexOf('function initializeQuoteBoard()')),ctx);
@@ -84,7 +85,7 @@ test('主进程统一拦截：缺账号时不选直播间、不启动桥；启�
 test('缺少账号仅显示行内红字，不弹窗；点击和回车共用拦截，途中失效不继续连接',async()=>{
   const calls=[],alerts=[],button={},input={value:'12345',focus:()=>calls.push('focus')};
   const api={checkLiveAccounts:async()=>accountState.connectionAccess({accounts:[]}),setLiveRoom:async r=>{calls.push('connect:'+r);return {}}};
-  const ctx={liveConnectAttempt:0,window:{desktop:api,RightFeedback:{notice:async s=>alerts.push(s)}},connectDouyinBridgeButton:button,douyinRoomInput:input,
+  const ctx={liveConnectAttempt:0,liveConnectOperation:null,liveConnectError:'',window:{desktop:api,LiveConnectWait:require('../app/live-connect-wait'),RightFeedback:{notice:async s=>alerts.push(s)}},connectDouyinBridgeButton:button,douyinRoomInput:input,
     setDouyinBridgeMessage:(m)=>{ctx.message=m},renderDouyinBridgeStatus:()=>calls.push('render')};
   vm.createContext(ctx);vm.runInContext(renderer.slice(renderer.indexOf('async function connectDouyinBridgeFromForm()'),renderer.indexOf('async function disconnectDouyinBridgeFromForm()')),ctx);
   await ctx.connectDouyinBridgeFromForm();assert.deepEqual(calls,[]);assert.match(ctx.message,/至少一个车300或瓜子账号/);assert.equal(button.disabled,false);assert.deepEqual(alerts,[]);

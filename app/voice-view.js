@@ -73,8 +73,9 @@
     load:(id,item)=>item.bytes||(item.reference?api.voiceReferenceAudio(id):api.voiceAudio(id)),report:msg=>{el('Playing').textContent=msg},
     play(bytes,done,tag){
       const started=()=>player.playing(tag);
-      if(tag.prefixBytes)return window.VoicePlayer.playWavPair(tag.prefixBytes,bytes,done,started);
-      return window.VoicePlayer.playWav(bytes,done,started);
+      const scene=tag.preview ? undefined : tag.scene;
+      if(tag.prefixBytes)return window.VoicePlayer.playWavPair(tag.prefixBytes,bytes,done,started,scene);
+      return window.VoicePlayer.playWav(bytes,done,started,scene);
     }
   });
   window.addEventListener('doubao-live-handler',e=>player.setReplyHandler(e.detail||null));

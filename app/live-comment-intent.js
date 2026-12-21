@@ -127,6 +127,15 @@ function classify(r){
    return {...answer(3,'补充自己正在用的车，未要求估价','需上下文'),background:true};
  if(/(?:加|用|烧|喝|能不能加)(?:几号|什么(?:型号的?)?|9[0258]#?号?)(?:的?汽?油|汽油|燃油|[吗么不？?])|(?:9[0258]#?号?|几号)(?:的?汽?油|汽油)(?:能|可以|行|加|吗|么)/u.test(t))
    return answer(2,'问加油标号，不是问车价');
+ // An asking price can be separated from the judgment by mileage or
+ // other vehicle details. A year and mileage alone are not such a cue.
+ if(y&&m&&(
+   (/(?:价格|价钱|价位)(?:咋样|怎么样|合适|合不合适|贵|划算|合理)/u.test(t)&&
+     /(?:卖给我|能买|入手|买下|对方|要价|开价|标价|\d+(?:\.\d+)?(?:万|w|元|块|个)(?!多?(?:公里|千米|km)))/u.test(t)&&
+     !/(?:维修|保养|配件|修车|换件)(?:的)?(?:价格|价钱|价位)/u.test(t))||
+   /(?:公里|千米|km)[,。]?\d{1,3}(?:\.\d+)?(?:能买|能入手|可以买|可以入手)/u.test(t)||
+   /\d+(?:\.\d+)?个[,。]?\d+(?:\.\d+)?(?:万|w)?(?:公里|千米|km)[,。]?(?:怎么样|咋样|合适)/u.test(t)))
+   return {...answer(1,'报价和疑问之间夹有车辆信息，先估价再判断是否合适'),purchase:true};
  if(asksAboutOffer(t)){
    if(/我(?:想|打算|准备)?卖|我(?:的|这台)车.{0,8}(?:卖|能收)|收我的|卖给|收车价|(?:车商|车贩子|你们)(?:收|给|出价)|报废/u.test(t))
      return answer(r.parserMatched?1:3,'卖方询问收车出价');
@@ -139,6 +148,13 @@ function classify(r){
  }
  // A complete choice/advice question is not a quote just because the parser
  // can match its vehicle. Bare "能入手吗" still depends on the missing subject.
+ // Separate a maintenance question from an explicit request to sell a
+ // vehicle with that problem. "多少钱换" alone isn't a vehicle price.
+ const serviceItem=/(?:机油|变速箱油|正时皮带|正时链条|刹车油|刹车片|防冻液|火花塞)/u.test(t);
+ if(serviceItem&&(v||brand||y||m)&&/(?:能卖|能收|能值|还值|收车价|卖价|估价|报价)(?:到|个|大概)?(?:多少|几万|几个|多钱)|(?:帮我|给我)估(?:个价|一下)/u.test(t))
+   return answer(1,'说明用车状况并明确问车辆价格');
+ if(serviceItem&&/(?:多久|多长时间|多少公里|什么时候|多少钱)(?:需要|要|才|可以)?换|(?:需要|要不要|有必要|用不用|该不该|能不能)换|(?:换|用|加)(?:什么|哪个|哪种|啥|几号)/u.test(t))
+   return answer(2,'咨询保养用料或更换周期，不是问车价');
  if(consult){
   if(r.parserMatched&&/(?:怎么样|咋样|好不好)[,。?]*(?:大概|现在|还值|值)?多少钱/u.test(t))
     return answer(1,'询问具体车辆的价格');

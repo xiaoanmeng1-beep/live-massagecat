@@ -22,6 +22,14 @@ function readHint(raw){
   return {source,brand,series};
 }
 const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[\s·•\-()]/gu,'');
+function withMake(brand,name){
+  if(name.startsWith(brand))return name;
+  // Avoid repeating shared words: 东风风光 + 风光580, 长安欧尚 + 欧尚X5.
+  for(let n=Math.min(brand.length-1,name.length-1);n>=2;n--){
+    if(brand.endsWith(name.slice(0,n)))return brand.slice(0,-n)+name;
+  }
+  return brand+name;
+}
 function labels(name,brand){
   const [title,...aliases]=name.split(/[[\]、,，]/u).filter(Boolean);
   const names=new Set([title,...aliases]);
@@ -34,7 +42,7 @@ function labels(name,brand){
   if(tail)names.add(tail);
   for(const item of [...names]){
     if(item.startsWith(brand))names.add(item.slice(brand.length).trim());
-    else names.add(brand+item);
+    else names.add(withMake(brand,item));
   }
   names.delete('');
   return names;
@@ -45,7 +53,7 @@ function makeModelMatch(db,parse){
   const makes=db.prepare('SELECT DISTINCT name FROM brands ORDER BY length(name) DESC');
   return (event,hint,failure)=>{
     if(!hint)return null;
-    const text=event.text;
+    const text=event.text.normalize('NFKC');
     const compact=hint.source.normalize('NFKC').replace(/\s/gu,'').toLowerCase();
     if(!compact)return null;
     const pattern=[...compact].map(c=>c.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')).join('[ \\t　]*');
@@ -61,11 +69,18 @@ function makeModelMatch(db,parse){
     if(at<0||text.indexOf(source,at+source.length)>=0||
        /[\n，,。！？?：:年款]|公里|排量|上牌|手动|自动|两厢|三厢|\d\.\d|智能型|高配|低配|顶配|[0-9一二两三四五六七八九十][万千元]/u.test(source))return null;
     const brands=makes.all().map(r=>r.name);
-    const brand=brands.find(b=>norm(b)===norm(hint.brand));
-    if(!brand)return null;
+    const prefix=text.slice(0,at),suffix=text.slice(at+source.length);
+    const spelling=norm(source);
+    const df580=/^东风(?:风光)?$/u.test(norm(hint.brand))&&
+      (/^(东风|东风风光|风光)580$/u.test(spelling)||spelling==='580'&&/(?:东风|风光)$/u.test(norm(prefix)));
+    // 580 is also a substring of several distinct catalogue families.
+    // Do not add a suffix the viewer didn't give, or discard one they did.
+    if(df580&&(!/^(东风|东风风光|风光)?580$/u.test(norm(series))||
+        /^\s*(?:pro|新能源|混动|纯电|plus|s(?!uv))/iu.test(suffix)))return null;
+    const brand=brands.find(b=>norm(b)===(df580?'东风风光':norm(hint.brand)));
+    if(!brand||spelling===norm(brand))return null;
     const makeText=text.replace(/[双三多]联屏/gu,' ');
     const written=brands.find(b=>b.length>1&&makeText.includes(b));
-    const df580=brand==='东风风光'&&/^(东风|东风风光|风光)580$/u.test(norm(source))&&/^(风光)?580$/u.test(norm(series))&&!/^\s*(?:pro|新能源|混动|纯电|plus|s)/iu.test(text.slice(at+source.length));
     if(written&&written!==brand&&!(df580&&written==='东风'))return null;
     const cue=norm(source).replace(/^(一汽|上汽|东风|广汽|长安|北京|华晨|国产|进口)/u,'');
     // These badges occur on multiple series. A model-only suggestion
@@ -75,7 +90,6 @@ function makeModelMatch(db,parse){
     if(/^\d+$/u.test(cue)&&/^(?:年|款|月|公里|万|[wW]|[tTlL]|元|个)/u.test(text.slice(at+source.length).trim()))return null;
     if(cue.length<2&&!/[a-z0-9]/u.test(cue)&&!source.includes(brand))return null;
     const catalog=families.all(brand).map(r=>r.name);
-    const spelling=norm(source);
     const stated=catalog.some(name=>[...labels(name,brand)].some(label=>norm(label)===spelling));
     // If the model returns an entire "车名+尾标" as its rewrite span,
     // a target with no such badge would erase the viewer's constraint.
@@ -88,32 +102,45 @@ function makeModelMatch(db,parse){
       return variants.includes(norm(series))&&(!stated||variants.some(label=>label.includes(spelling)));
     }));
     if(!targets.size)return null;
-    const prefix=text.slice(0,at),suffix=text.slice(at+source.length);
     // Construct all substitutions from the trusted catalogue. Never feed
     // an AI-supplied price, date, city or other arbitrary text to the parser.
-    const forms=new Set(df580?['东风风光580']:[]);
+    const forms=new Set(),canonical=new Set();
     const badge=source.match(/^\d{3}(?:li?|i)?$/iu)?.[0]||'';
     // "宝马525" is a catalogue badge; "宝马5系 525" can lose the
     // trailing number. Both paths still have to pass family + badge checks.
     if(badge)forms.add((prefix.endsWith(brand)?'':brand)+badge);
     for(const name of [...targets].sort((a,b)=>Number(/进口/u.test(a))-Number(/进口/u.test(b)))){
       if(/国产|合资/u.test(text)&&/进口/u.test(name))continue;
+      canonical.add(name);
       const labelsForSeries=labels(name,brand);
       for(const label of labelsForSeries){
-        const make=prefix.endsWith(brand)||label.startsWith(brand)?'':brand;
-        forms.add(make+label);
+        forms.add(prefix.endsWith(brand)?label:withMake(brand,label));
       }
     }
     const modelYear=text.match(/(?<!\d)((?:19|20)?\d{2})\s*年?款/u)?.[1];
     let needsYear;
-    for(const form of forms){
+    // A brand-prefixed spelling can recreate the original ambiguity. Retry
+    // the actual catalogue name on its own, not an arbitrary abbreviation.
+    // Still require the returned model ID to join back to this make + series.
+    const trials=[...forms].map(form=>[prefix,form]);
+    for(const name of canonical){
+      let before=prefix;
+      for(let n=brand.length;n>0;n--){
+        if(prefix.trimEnd().endsWith(brand.slice(0,n))&&name.startsWith(brand.slice(n))){
+          before=prefix.trimEnd().slice(0,-n);
+          break;
+        }
+      }
+      if(before!==prefix||!forms.has(name))trials.push([before,name]);
+    }
+    for(const [before,form] of trials){
       // After an explicit mileage, a decimal next to "值不值得入手吗"
       // (including common dictated variants) is not an engine size.
       const replacement=badge&&!norm(form).includes(norm(badge))?form+' '+badge:form;
       // Only a validated three-digit badge creates an odometer boundary.
       // A price or a bare number is not evidence of distance.
       const tail=badge&&/^\d{3}$/u.test(badge)?suffix.replace(/^\.?(?=\d{1,2}(?:\.\d+)?万公里)/u,' '):suffix;
-      const repaired=(prefix+replacement+tail).replace(/(公里|km)\s*\d+\.\d+\s*(?=(?:值不值|值得|值的|只多|值多)?[入右]手[吗嘛么？?])/giu,'$1 ');
+      const repaired=(before+replacement+tail).replace(/(公里|km)\s*\d+\.\d+\s*(?=(?:值不值|值得|值的|只多|值多)?[入右]手[吗嘛么？?])/giu,'$1 ');
       const result=parse({...event,text:repaired});
       if(!result?.ok||!targets.has(result.job.seriesName)||/按无年份取最新/u.test(result.job.reason))continue;
       if(badge&&!norm(result.job.car).includes(norm(badge)))continue;
@@ -196,8 +223,14 @@ class LiveModelRecovery{
       if(event.intent.ref)job.commentContextRef=event.intent.ref;
       job.recoveredModel=true;
       const admitted=admit(job);
-      if(!admitted.ok)return admitted.ignored?admitted:failure;
       ctx.clearDetail(event.intent.ref,id);
+      // Reconfirming the same ID after a provider miss isn't missing
+      // information. Do not ask for an already verified model again.
+      if(!admitted.ok){
+        if(admitted.ignored)return admitted;
+        if(failure.code==='NO_MODEL'&&admitted.code==='NO_MODEL')return {...failure,modelConfirmed:true};
+        return failure;
+      }
       this.track(job,event);
       this.progress(event,'等待估价');
       this.log('直播车型识别后入队',{id,modelId:job.input.modelId});

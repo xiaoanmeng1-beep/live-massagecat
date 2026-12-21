@@ -1,0 +1,37 @@
+/* The board and its animations are one stacking context. The host is a
+   sibling, outside the measured/zoomed content and below app-wide dialogs. */
+.board-viewport {position:relative;isolation:isolate}
+.board-viewport > .board-content {isolation:isolate}
+.garage-cat-layer {
+  position:absolute;inset:0;z-index:15;contain:strict;overflow:clip;
+  pointer-events:none;user-select:none;
+}
+.garage-cat-layer canvas {
+  display:block;position:absolute;pointer-events:none;background:transparent;
+  filter:drop-shadow(0 3px 3px rgb(10 41 61 / .19));
+}
+.garage-cat-layer canvas[data-moving] {cursor:grabbing}
+.garage-cat-layer canvas:focus-visible {outline:2px dashed #138d87;outline-offset:-2px;border-radius:9px}
+.garage-cat-settings {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:center;font-size:12px;
+  padding-bottom:10px;border-bottom:1px solid var(--line)}
+.garage-cat-toggle {display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:600;cursor:pointer}
+#garageCatEnabled {
+  appearance:none;flex:none;box-sizing:border-box;width:36px;height:21px;padding:3px;margin:0;
+  border:0;border-radius:20px;background:#687982;cursor:pointer;
+}
+#garageCatEnabled::before {
+  content:"";display:block;width:15px;height:15px;background:white;border-radius:50%;
+  box-shadow:0 1px 3px #27465155;
+}
+#garageCatEnabled:checked {background:#14665c}
+#garageCatEnabled:checked::before {transform:translateX(15px)}
+#garageCatEnabled:focus-visible {outline:2px solid #235969;outline-offset:3px}
+#garageCatSizing {display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) 3em auto;gap:7px}
+#garageCatSize {min-width:0;width:100%;margin:0;accent-color:#14665c}
+#garageCatSizeValue {text-align:center;font-variant-numeric:tabular-nums}
+#garageCatSizing:has(:disabled) {opacity:.55}
+.garage-cat-settings small {color:#873820}
+#garageCatReset {width:auto;min-height:25px;padding:2px 10px;font-size:12px;line-height:1.4;
+  color:#1b5669;background:#ffffff9e;border:1px solid #85b3c9;border-radius:7px;cursor:pointer}
+#garageCatReset:hover:not(:disabled) {background:#fff}
+#garageCatReset:disabled {cursor:default}

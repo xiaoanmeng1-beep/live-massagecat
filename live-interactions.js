@@ -16,7 +16,7 @@ function createLiveInteractions({session,emit,welcome,follow}){
     if(id){seen.add(id);if(seen.size>500)seen.delete(seen.values().next().value)}
     const item={type:event.type,room,name,text,eventId:event.eventId||'',origin:event.origin||'live'};
     emit(item);
-    if(event.type==='follow'&&item.origin==='live')follow?.(room,{name,viewer:event.userId||name,eventId:item.eventId});
+    if(event.type==='follow'&&item.origin==='live')follow?.(room,{name,userId:event.userId||'',eventId:item.eventId});
     if(event.type==='join'&&item.origin==='live')welcome(room,{name,viewer:event.userId||name,eventId:item.eventId});
     return true;
   };

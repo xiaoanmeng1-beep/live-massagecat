@@ -28,33 +28,16 @@ export function createQuoteEdge(host){
   addEventListener('pagehide',()=>{
     ticket++;stop();removeMount();reduced.removeEventListener('change',motion);
   },{once:true});
-  return {async select(card,job){
+  return {async select(card,photo){
     const seq=++ticket;
     const current=()=>seq===ticket&&card.parentElement?.id==='boardCurrent';
     // Keep the live rim mounted while the next real photo is decoded. Clearing
     // data-active here produced a white frame on every quote change.
     let sampled=false;
-    const img=card.querySelector('.board-vehicle-photo img');
-    // The featured placeholder is a bundled asset, never a queue entry or an IPC request.
-    const bundled=!job&&card.classList.contains('sample-quote')&&
-      img?.src===new URL('./quote-samples/vios.jpg',document.baseURI).href;
-    if(!img||(!bundled&&!job?.photo)){stop();return;}
     try {
-      let source=img;
-      if(!bundled&&/^https:\/\//i.test(job.photo)){
-        const bytes=await window.desktop.getFeaturedPhoto(job.id);
-        if(!current())return;
-        if(!bytes){stop();return;}
-        source=new Image();source.src=bytes;
-      }else {
-        if(!bundled&&!/^data:image\/(png|jpeg|webp|gif);base64,/i.test(job.photo)){stop();return;}
-        // Sample the original paint, independent of the thumbnail's display-only srcset.
-        source=new Image();source.src=img.src;
-      }
-      await source.decode();
+      const source=await photo;
       if(!current())return;
-      if(!bundled&&!source.src.startsWith('data:image/')){stop();return;}
-      if(source!==img&&!img.naturalWidth)img.src=source.src;
+      if(!source){stop();return;}
       const thumb=document.createElement('canvas');thumb.width=48;thumb.height=32;
       const ctx=thumb.getContext('2d',{willReadFrequently:true});
       ctx.drawImage(source,0,0,48,32);

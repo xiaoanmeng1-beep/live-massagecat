@@ -7,7 +7,51 @@ if (process.platform === 'win32' && process.isMainFrame) {
     const controls = document.getElementById('windowsTitlebarControls');
     if (!controls) return;
     const toggle = controls.querySelector('[data-window-action="toggle-maximize"]');
-    ipcRenderer.on('titlebar:maximized', (_event, maximized) => {
+    const frame = document.createElement('div');
+    frame.id = 'windowsResizeFrame';
+    frame.setAttribute('aria-hidden', 'true');
+    for (const side of ['n','ne','e','se','s','sw','w','nw']) {
+      const handle = document.createElement('div');
+      handle.dataset.side = side;
+      frame.append(handle);
+    }
+    document.body.append(frame);
+    // Capture keeps the drag alive even if the pointer leaves the window.
+    // Main computes the bounds from the system cursor; no window API is
+    // exposed on window.desktop or to the board's web content.
+    let pointer = null, raf = 0;
+    const finish = phase => {
+      if (pointer === null) return;
+      pointer = null;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      ipcRenderer.send('titlebar:resize', phase);
+    };
+    frame.addEventListener('pointerdown', e => {
+      const side = e.target.dataset.side;
+      if (!side || !e.isTrusted || e.button !== 0 || !e.isPrimary || pointer !== null) return;
+      e.preventDefault();
+      e.target.setPointerCapture(e.pointerId);
+      pointer = e.pointerId;
+      ipcRenderer.send('titlebar:resize', 'start', side);
+    });
+    frame.addEventListener('pointermove', e => {
+      if (e.pointerId !== pointer || raf) return;
+      if (!(e.buttons & 1)) return finish('cancel');
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        ipcRenderer.send('titlebar:resize', 'move');
+      });
+    });
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+      frame.addEventListener(type, e => {
+        if (e.pointerId === pointer) finish(type === 'pointerup' ? 'end' : 'cancel');
+      });
+    }
+    window.addEventListener('blur', () => finish('cancel'));
+    ipcRenderer.on('titlebar:maximized', (_event, maximized, fullscreen) => {
+      frame.hidden = !!(maximized || fullscreen);
+      if (frame.hidden) finish('cancel');
       toggle.dataset.maximized = String(maximized);
       toggle.title = maximized ? '还原' : '最大化';
       toggle.setAttribute('aria-label', toggle.title);

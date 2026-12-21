@@ -2,7 +2,20 @@
 const test=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),p=require('node:path');
 const {VoiceLibrary}=require('../voice-library'),Player=require('../app/voice-playback');
 const wavFile=require('./voice-fixture.cjs');
-const scratch=()=>fs.mkdtempSync(p.join(os.tmpdir(),'voice-lib-'));
+const scratch=()=>wavFile.installedFolder('voice-lib-');
+test('介绍支持300条且重启保留；其他场景上限100；替换分组句保留位置',t=>{
+  const root=scratch();let lib=new VoiceLibrary(root);t.after(()=>{lib.close();fs.rmSync(root,{recursive:true,force:true})});
+  const wav=wavFile(root),clip=lib.import(wav).draft.clip;
+  for(let i=0;i<299;i++)lib.edit({op:'append',scene:'intro',draft:clip});
+  lib.import(wav,'intro');a.equal(lib.state.scenes.intro.rows.length,300);
+  a.throws(()=>lib.edit({op:'append',scene:'intro',draft:clip}),/300/);a.throws(()=>lib.import(wav,'intro'),/300/);
+  const next=structuredClone(lib.state);Object.assign(next.scenes.intro.rows[0],{groupId:'scene-a',groupTitle:'看车',groupOrder:1});lib.commit(next);
+  const row=lib.state.scenes.intro.rows[0].id;lib.edit({op:'replace',scene:'intro',row,draft:clip});
+  a.equal(lib.state.scenes.intro.rows[0].groupId,'scene-a');a.equal(lib.state.scenes.intro.rows[0].groupOrder,1);
+  for(let i=0;i<100;i++)lib.edit({op:'append',scene:'welcome',draft:clip});
+  a.throws(()=>lib.import(wav,'welcome'),/100/);a.throws(()=>lib.edit({op:'append',scene:'welcome',draft:clip}),/100/);
+  lib.close();lib=new VoiceLibrary(root);a.equal(lib.state.scenes.intro.rows.length,300);a.equal(lib.state.scenes.intro.rows[0].groupTitle,'看车');
+});
 test('reference picker is independent of scene and draft; stale reference IDs and invalid WAVs are rejected',async()=>{
   const tmp=scratch(),lib=new VoiceLibrary(tmp),wav=wavFile(tmp,'参考音色');
   lib.installed=()=>true;

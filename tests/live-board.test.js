@@ -3,10 +3,35 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 const { makeParser, extractMileage } = require('../live-parser');
-const { QuoteBoard } = require('../live-board');
+const { QuoteBoard, boardVoiceLink } = require('../live-board');
 
 const db = new DatabaseSync(require('node:path').resolve(__dirname,'../app/catalog-seed.sqlite'),{readOnly:true});
 const parse = makeParser(db,{ today:()=>new Date(2026,10,25) });
+test('只带观众明确提供且与最终估价一致的年份、里程；不念缺省值、续航、冲突和改价前的旧信息',()=>{
+  const cases=[
+    ['23年高尔夫pro 80000公里',{year:2023,mileage:8}],
+    ['20年长安逸动五万公里多少钱',{year:2020,mileage:5}],
+    ['19年本田缤智6万多公里',{year:2019,mileage:6,approximate:true}],
+    ['19年本田缤智6.8公里',{year:2019}],
+    ['21 年 途昂',{year:2021}],
+    ['21年途昂 5万公里 6万公里',{year:2021}],
+    ['21年途昂 10万公里',{year:2021,mileage:10}],
+    ['21款途昂 续航500公里',undefined]
+  ];
+  const sent=[],link=boardVoiceLink(()=>null,(_,room,data)=>{sent.push(data);return true});
+  link.receive({type:'room',room:'r'});
+  for(const [i,[text,details]] of cases.entries()){
+    const {job}=parse({id:i+1,name:'观众',text,room:'r'});assert.ok(job,text);
+    assert.deepEqual(job.spokenDetails,details,text);
+    const card={...job,low:4,high:6};
+    assert.ok(link.prepare(card,2000));
+    const packet=sent.at(-1);
+    for(const key of ['year','mileage','approximate'])assert.equal(packet[key],details?.[key],text);
+    assert(!Object.hasOwn(packet,'text'));
+    assert.ok(link.prepare({...card,input:{registration:'2017-08',mileage:9}},2100,true));
+    for(const key of ['year','mileage','approximate'])assert(!Object.hasOwn(sent.at(-1),key));
+  }
+});
 function match(text,id,date,mileage,city='20'){
   const r=parse({id:1,name:'测试观众',text});
   assert.ok(r.ok,r.reason||text);

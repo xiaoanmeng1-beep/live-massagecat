@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DataStore}=require('../data-store');
-const {GuaziService,buildQuoteParams,normalizeQuote,matchingName,chooseTrim}=require('../guazi-service');
+const {GuaziService,buildQuoteParams,normalizeQuote,matchingName,chooseTrim,MODEL_RULE_VERSION}=require('../guazi-service');
 const {QuoteBoard}=require('../live-board');
 const {RequestScope}=require('../latest-request');
 const {pageCall}=require('../guazi-page-client');
@@ -47,6 +47,34 @@ test('无车商价格不退用个人价；登录、限频、目录缺失各自�
     [f=>{f.service.call=async()=>({ok:false,code:429,message:'请求频繁'});},'RATE_LIMITED'],
     [f=>{f.data.brands={filterValue:{common:{}}};},'NO_MODEL']]){
     const f=fixture();try{change(f);const r=await f.service.quote(f.input);assert.equal(r.code,code);assert.equal(f.learned.length,0);}finally{f.store.db.close();}
+  }
+});
+test('跨目录品牌与嵌套车系：北京汽车不能选北京越野；沐飒必须核对具体车型，不拿同目录的旧 ix35 顶替',async()=>{
+  const china=[{name:'北京越野',id:'2270',value:'beijingqiche'},{name:'北京汽车',id:'103886',value:'bjqc'}];
+  assert.equal(matchingName(china,'BEIJING汽车').id,'103886');
+  assert.equal(matchingName(china.slice(0,1),'BEIJING汽车'),undefined);
+  for(const [brand,series,target,choices] of [
+    ['BEIJING汽车','魔方','北京汽车魔方',['2023款 1.5T DCT青春版']],
+    ['BEIJING汽车','BEIJING-X7','北京X7',['2023款 1.5TD DCT优享+版']],
+    ['现代','沐飒 MUFASA','北京现代ix35',['2023款 2.0L 领先版GLS','2023款 沐飒 2.0L 领先版GLS']],
+    ['现代','沐飒 MUFASA','北京现代ix35',['2023款 2.0L 领先版GLS']],
+    ['现代','沐飒 MUFASA','沐飒',['2023款 2.0L 领先版GLS']]
+  ]){
+    const f=fixture();
+    try{
+      const {db}=f.store;
+      db.prepare('UPDATE brands SET name=?').run(brand);
+      db.prepare('UPDATE series SET name=?').run(series);
+      db.prepare('UPDATE models SET name=?,year=2023').run('2023款 '+series+(brand==='现代'?' 2.0L 领先版GLS':' 1.5T DCT'));
+      f.data.brands.filterValue.common.H=[...china,{id:'1208',name:'现代'}];
+      f.data.series.filterValue.tagList=[{id:'1234',name:target}];
+      f.data.models.cheXingList=[{fieldValue:'2023',displayName:'2023年',filterValue:choices.map((displayName,i)=>({displayName,fieldValue:String(501+i)}))}];
+      const out=await f.service.resolve(f.input);
+      assert.equal(f.trace.find(x=>x.method==='series').params.brandId,brand==='现代'?'1208':'103886');
+      if(target.includes('ix35')&&choices.length===1){assert.equal(out.code,'NO_MODEL');continue;}
+      assert.equal(out.ok,true,out.message);assert.equal(out.model.id,String(500+choices.length));
+      if(brand==='现代')assert.match(out.model.name,/沐飒/);
+    }finally{f.store.db.close()}
   }
 });
 test('错误报价不缓存，强制刷新实际发请求；取消后不保存、不训练',async()=>{
@@ -165,7 +193,7 @@ test('v3车商缓存目录车系不变时纯本地升级，车系已改正时不
     const first=await f.service.quote(f.input),key='guazi:dealer:20:20:1231162:2019-01:6';
     f.store.saveQuote(key,{...first,modelRuleVersion:3,fetchedAt:1});
     f.service.call=async()=>{throw Error('已验证同车系旧价不应重新联网');};
-    const cached=f.service.getCached(f.input);assert.equal(cached.cached,true);assert.equal(cached.fetchedAt,1);assert.equal(cached.modelRuleVersion,4);
+    const cached=f.service.getCached(f.input);assert.equal(cached.cached,true);assert.equal(cached.fetchedAt,1);assert.equal(cached.modelRuleVersion,MODEL_RULE_VERSION);
     f.store.saveQuote(key,{...first,modelRuleVersion:3,providerModel:{...first.providerModel,seriesId:'wrong'}});
     assert.equal(f.service.getCached(f.input),null);
   }finally{f.store.db.close();}
@@ -191,4 +219,77 @@ test('同年同尾标同配置未说明改款限量时优先普通款，不因�
     {id:'regular',year:2022,name:'2022款 奔驰GLC GLC 300 L 4MATIC 动感型'}
   ],{year:2022,name:'2022款 奔驰GLC级 GLC 300 L 4MATIC 动感型'});
   assert.equal(result.id,'regular');
+});
+
+test('年款或配置文字再近，也不拿冲突的动力、排量、驱动、纯数字尾标出价',()=>{
+  for(const [car,other] of [
+    ['途观 330TSI 四驱','途观 300TSI 四驱'],['途观 330TSI 四驱','途观 330TSI 两驱'],
+    ['奥迪A6L 2.0T','奥迪A6L 3.2 FSI'],['奥迪A6L 40 TFSI','奥迪A6L 45TFSI'],
+    ['思域 220TURBO','思域 180TURBO'],['普拉多 2.7L','普拉多 4.0L'],
+    ['传祺GS4 200T','传祺GS4 235T'],['雷克萨斯RX 270','雷克萨斯RX 450h'],
+    ['奔驰C级 C 200 L','奔驰C级 C180L'],['奔驰GLS级 GLS 450','奔驰GLS GLS 320'],
+    ['宝马X4 xDrive28i','宝马X4 xDrive20i'],['宝马5系 530Li','宝马5系 525Li'],
+    ['锐界 EcoBoost 245','锐界 EcoBoost 180'],['沃尔沃XC60 T5','沃尔沃XC60 T6'],
+    ['蒙迪欧 2.0T GTDi200','蒙迪欧 2.0L GTDi240'],
+    ['途安 1.5T','途安 1.5L'],['昂科威 20T','昂科威 28T']
+  ]){
+    const source={name:'2019款 '+car+' 舒适版',year:2019};
+    const bad={id:'wrong',year:2019,name:'2019款 '+other+' 舒适版'};
+    assert.equal(chooseTrim([bad],source),null,car);
+    const ok={id:'right',year:2018,name:'2018款 '+car+' 标准型'};
+    assert.equal(chooseTrim([bad,ok],source)?.id,'right',car);
+  }
+  for(const [source,target] of [
+    ['2014款 宝马X5 xDrive35i 3.0T 5座','2014款 宝马X5(进口) xDrive35i 尊享型'],
+    ['2023款 奥迪Q3 35 TFSI (1.4T)','2023款 奥迪Q3 35TFSI （1.4T）'],
+    ['2017款 沃尔沃XC60 2.0T T5','2017款 沃尔沃XC60 T5'],
+    ['2013款 新蒙迪欧 1.5T 自动 GTDi180 舒适型','2013款 蒙迪欧 1.5L GTDi180舒适型'],
+    ['2015款 帕萨特 1.8TSI 6挡','2015款 帕萨特 1.8TSI']
+  ])assert.ok(chooseTrim([{year:2019,name:target}],{year:2019,name:source}),source);
+});
+
+test('瓜子旧缓存与当前标号均不能穿透动力校验；重查用正确 carId，不动原始历史',async()=>{
+  for(const version of [3,4,MODEL_RULE_VERSION]){
+    const f=fixture();try{
+      const key='guazi:dealer:20:20:1231162:2019-01:6';
+      const initial=await f.service.quote(f.input);
+      const previous={...initial,modelRuleVersion:version,providerModel:{...initial.providerModel,id:'190437',name:'2019款 思域 180TURBO CVT劲动版 国V'}};
+      f.store.saveQuote(key,previous);
+      assert.equal(f.service.getCached(f.input),null);
+      assert.equal(f.store.getQuote(key).providerModel.id,'190437');
+      const answer=await f.service.quote(f.input);
+      assert.equal(answer.providerModel.id,'190436');
+      assert.equal(answer.cached,false);
+      assert.equal(f.trace.filter(t=>t.method==='quote').length,2);
+      assert.equal(f.store.db.prepare('SELECT count(*) n FROM provider_quote_audit').get().n,1);
+    }finally{f.store.db.close()}
+  }
+});
+
+test('仅有同名错误配置时不请求价格、不训练、不展示；邻年要核对上牌范围，明确年款不换',async()=>{
+  for(const testCase of ['conflict','unregistered','edition','compatible']){
+    const f=fixture();try{
+      f.data.models.cheXingList=[{fieldValue:'2019',displayName:'2019款',filterValue:[
+        {fieldValue:'101',displayName:'2019款 180TURBO CVT劲动版 国V'}]}];
+      if(testCase!=='conflict'){
+        f.store.replaceModels('passenger','40','388',[
+          {id:'1231162',name:'2019款 思域 220TURBO CVT劲动版 国V',year:'2019',minRegistrationYear:'2019',maxRegistrationYear:'2020'},
+          {id:'222',name:'2018款 思域 220TURBO',year:'2018',minRegistrationYear:'2017',maxRegistrationYear:testCase==='unregistered'?'2018':'2019'}
+        ]);
+        f.data.models.cheXingList.push({fieldValue:'2018',displayName:'2018款',filterValue:[
+          {fieldValue:'102',displayName:'2018款 220TURBO 标准型'}]});
+      }
+      if(testCase==='edition')f.input.requiredModelYear=2019;
+      const answer=await f.service.quote(f.input);
+      if(testCase==='compatible'){
+        assert.equal(answer.providerModel.id,'102');
+        assert.equal(f.trace.find(t=>t.method==='quote').params.carId,102);
+        assert.equal(f.service.getCached({...f.input,requiredModelYear:2019}),null);
+      }else{
+        assert.equal(answer.code,'PROVIDER_TRIM_CONFLICT',testCase);
+        assert.equal(f.trace.some(t=>t.method==='quote'),false);
+        assert.equal(f.learned.length,0);
+      }
+    }finally{f.store.db.close()}
+  }
 });

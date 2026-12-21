@@ -2,6 +2,27 @@
 const t=require('node:test'),a=require('node:assert/strict'),fs=require('node:fs'),p=require('node:path'),os=require('node:os');
 const {DataStore}=require('../data-store'),{QuoteBoard}=require('../live-board'),h=require('../live-board-history');
 const turn=()=>new Promise(r=>setImmediate(r));
+t('保存常见款的估价标注，重开仍能区分推定款和观众明确指定的款',()=>{
+ const store=new DataStore(':memory:');
+ try{
+  const assumedModel='2022款途观L 330';
+  h.save(store,[{...job(2),low:2,high:3,assumedModel,seriesOptions:{base:'途观',choices:['途观L','途观X']}},{...job(1),low:2,high:3}]);
+  const restored=h.load(store);
+  a.equal(restored[0].assumedModel,assumedModel);
+  a.equal(restored[0].seriesOptions,undefined);a.equal(restored[1].assumedModel,undefined);
+ }finally{store.db.close()}
+});
+t('报价先保存、头像后到：恢复同一房间同一条记录，不按名字补图',ctx=>{
+ const dir=fs.mkdtempSync(p.join(os.tmpdir(),'board-late-'));
+ const store=new DataStore(p.join(dir,'db.sqlite'));
+ ctx.after(()=>{store.db.close();fs.rmSync(dir,{recursive:true,force:true})});
+ const id=store.saveLiveComment({room:'r',name:'观众',text:'车型',receivedAt:1});
+ const q={...job(id),low:2,high:3,photo:'car-silhouette.svg'};
+ h.save(store,[q]);const url='https://p3.douyinpic.com/aweme-avatar/later.jpg';
+ store.db.prepare('update live_comments set avatar_url=? where id=?').run(url,id);
+ a.equal(h.load(store)[0].avatar,url);
+ h.save(store,[{...q,room:'other'}]);a.ok(!h.load(store)[0].avatar);
+});
 function job(id){return {id,eventId:'msg'+id,room:'r',name:'观众',seriesName:'威驰',car:'威驰 自动挡',input:{modelId:String(id),registration:'2017-01',mileage:12,cityId:'20',provinceId:'20'}}}
 t('重开同一 SQLite 恢复上次五张真实卡，不发语音、不重询、不恢复排队，下一笔只发一次',async ctx=>{
  const dir=fs.mkdtempSync(p.join(os.tmpdir(),'board-hist-')),file=p.join(dir,'data.sqlite');ctx.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

@@ -228,7 +228,9 @@ function quoteMiss(event,result){
 
 async function providerMiss(job,code,retry){
   const event=modelRecovery?.original(job);
-  if(code!=='NO_MODEL'||!event||job.assumedModel){
+  // Once the corrected local model has been tried, a provider catalogue
+  // miss is a pricing failure, not a request for more viewer information.
+  if(code!=='NO_MODEL'||!event||job.assumedModel||!retry){
     quoteProgress(job,'估价失败',String(code||'NO_PRICE'));
     douyinDM?.quoteFailed(job);
     return;
@@ -239,10 +241,11 @@ async function providerMiss(job,code,retry){
     return;
   }
   const miss={ok:false,code,reason:'估价平台未找到对应车型'};
-  const result=retry?await modelRecovery.resolve(event,miss,retry):miss;
+  const result=await modelRecovery.resolve(event,miss,retry);
   if(result.ok)return;
   douyinDM?.quoteFailed(job);
-  quoteMiss(event,result);
+  if(result.modelConfirmed)quoteProgress(event,'估价失败',code);
+  else quoteMiss(event,result);
 }
 
 function handleDouyinComment(comment) {

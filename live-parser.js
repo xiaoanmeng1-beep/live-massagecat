@@ -26,6 +26,9 @@ function vehicleText(value,aionCodes){
     // Normalise only the parser's copy, not the chat message, TTS or
     // a model-recognition request. Keep neighbouring numbers separate.
     .replace(/([百千万]多?)(?:工里|公理)/g,'$1公里')
+    // "1.6年没在4S店保养" is elapsed time, not a 1.6L engine.
+    // Keep real powertrain fields (including "1.6 年检") intact.
+    .replace(/(?<![\d.])\d\.\d{1,2}\s*年(?=\s*(?:没|未|不曾|都没|一直|才|了|左右|多))/g,' ')
     .replace(/(\d)\s*完(?=\s*公里)/g,'$1万')
     .replace(/([万千])\s*([一二两三四五六七八九\d])仟(?=\s*公里)/g,'$1$2千')
     .replace(/座位(?:数)?\s*[:：是]?\s*([2-9二两三四五六七八九])\s*(?:个|座|位)(?!\d)/g,'$1座')
@@ -2032,6 +2035,14 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // arbitrate the SAME written code. Never drop another vehicle mention.
     if(!namedBrand&&bareSeriesCode.test(anchor.key)&&candidates.length>1&&
         candidates.every(g=>g.some(sameCodeSpan))){
+      // A directly preceding catalogue make without its corporate suffix
+      // ("徐工 E300" vs "徐工汽车 E300") is still an explicit make.
+      const prefix=s.slice(0,anchor.i).trimEnd();
+      const named=candidates.filter(([h])=>{
+        const make=catalogMake(h.row.brandName);
+        return make.length>=2&&make!==compact(h.row.brandName)&&prefix.endsWith(make);
+      });
+      if(named.length===1)candidates=named;
       // The passenger directory itself also contains pickups. Classify the
       // family by its catalogued body/options, not only the table partition.
       const pickup=g=>verifiedBodies.get(g[0].row.brandName+':'+g[0].row.name)==='皮卡'||
@@ -2842,6 +2853,9 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       digits=>Array.from(digits,c=>String('零一二三四五六七八九'.indexOf(c==='〇'?'零':c))).join('')))
       .replace(/^(?:大?哥|主播|老板)[，,\s]+(0\d|1\d|2[0-6])(?=[\u3400-\u9fff]{2,}.*(?:公里|千米))(?!年|款|万|公里|千米)/,'$1年');
     const clarified=raw
+      // "三箱3.4个9万公里": remove the quoted price for vehicle matching
+      // before normalizing the body style. The viewer's event retains the offer.
+      .replace(/(?<![\d.])\d+(?:\.\d+)?\s*个(?=[,，\s]*\d+(?:\.\d+)?\s*(?:万|w)?\s*(?:公里|千米|km))/g,' ')
       .replace(/^((?:19|20)\d{2})\.(?=[\u3400-\u9fff]{2,})/,'$1年')
       .replace(/^([012]\d)(?=a[3468]l(?:豪华|舒适|时尚|运动|动感|尊享|[，,。]|$)|星脉[1-4]\.\d)/,'$1年')
       .replace(/^([012]\d)的(?=长安\s*x70a)/,'$1年的')

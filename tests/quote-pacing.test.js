@@ -27,25 +27,44 @@ function clock() {
   };
 }
 
-test('缓存成功、连续失败、超时和抛错，均从完成后等 5 秒再处理队首', async () => {
+test('成功含缓存出价后等 7 秒，普通失败、超时、抛错都不另占一轮', async () => {
   const c = clock(), trace = [], failures = [];
   const board = new QuoteBoard({ ...c, log:(id, reason) => failures.push([id, reason]), quote:async ({ id }) => {
     trace.push([id, c.now()]);
     if (id === 2) return { ok:false, code:'TIMEOUT' };
     if (id === 3) return { ok:false, code:'REQUEST_FAILED' };
     if (id === 4) throw Error('network');
+    if (id === 5) return { ok:false, code:'20012' };
+    if (id === 6) return { ok:false, code:'NO_MODEL' };
+    if (id === 7) return { ok:true, prices:{good:{low:3,high:1}} };
+    if (id === 8) return { ...good, historicalFallback:true };
     return { ...good, cached:true };
   } });
-  for (let id = 1; id <= 5; id++) board.add(job(id));
+  for (let id = 1; id <= 10; id++) board.add(job(id));
   await flush();
-  for (let id = 2; id <= 5; id++) {
-    assert.equal(board.pending[0].id, id);
-    await c.advance(6999); assert.equal(trace.length, id - 1);
-    await c.advance(1); assert.equal(trace.length, id);
-  }
-  assert.deepEqual(trace, [[1,0],[2,7000],[3,14000],[4,21000],[5,28000]]);
-  assert.deepEqual(failures, [[2,'TIMEOUT'],[3,'REQUEST_FAILED'],[4,'network']]);
-  assert.deepEqual(board.history.map(item => item.id), [5,1]);
+  await c.advance(6999); assert.deepEqual(trace,[[1,0]]);
+  await c.advance(1);
+  assert.deepEqual(trace,[[1,0],...[2,3,4,5,6,7,8,9].map(id=>[id,7000])]);
+  assert.deepEqual(failures, [[2,'TIMEOUT'],[3,'REQUEST_FAILED'],[4,'network'],
+    [5,'20012'],[6,'NO_MODEL'],[7,'无有效报价'],[8,'无有效报价']]);
+  assert.deepEqual(board.history.map(item => item.id), [9,1]);
+  await c.advance(6999); assert.equal(board.pending[0].id,10);
+  await c.advance(1); assert.deepEqual(trace.at(-1),[10,14000]);
+  assert.deepEqual(board.history.map(item=>item.id),[10,9,1]);
+});
+
+test('前车仍在播时下一辆失败，后车马上查价，但上卡不得抢前车',async()=>{
+  const c=clock(),trace=[],shown=[];
+  const board=new QuoteBoard({...c,prepareVoice:()=>true,completed:j=>shown.push([j.id,c.now()]),
+    quote:async({id})=>{trace.push([id,c.now()]);return id===2?{ok:false,code:'NO_PRICE'}:good}});
+  for(const id of [1,2,3])board.add({...job(id),room:'live'});
+  await flush();await c.advance(7000);
+  assert.deepEqual(trace,[[1,0],[2,7000],[3,7000]]);
+  assert.deepEqual(shown,[[1,0]]);
+  assert.deepEqual(board.staged.map(j=>j.id),[3]);
+  await c.advance(80);board.releaseVoice(1,'live');await flush();
+  assert.deepEqual(shown,[[1,0],[3,7080]]);
+  board.releaseVoice(3,'live');assert.equal(board.voiceHolds.size,0);
 });
 
 test('等待中加长和缩短间隔，基于上次完成时间重算，保持 FIFO 且无遗留定时器', async () => {
@@ -84,7 +103,7 @@ test('无排队时保留上次完成时间，新评论遵守剩余等待；正�
 });
 
 test('限频或登录阻断保留全部排队，不循环重试，恢复时仍按间隔', async () => {
-  for (const code of ['RATE_LIMITED','AUTH_REQUIRED','NO_ACCOUNT']) {
+  for (const code of ['RATE_LIMITED','AUTH_REQUIRED','NO_ACCOUNT','CAPTCHA_REQUIRED']) {
     const c = clock(), trace = []; let ready = false;
     const board = new QuoteBoard({ ...c, quote:async ({id}) => {
       trace.push([id,c.now()]); return ready ? good : { ok:false, code };

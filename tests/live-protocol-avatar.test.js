@@ -18,10 +18,35 @@ function packet({id=9123456789012345678n,nick=name,body=text,url=A,method='Webca
 const load=()=>import('../douyin-chat-avatars.mjs');
 const g=(at,extra={})=>({room,eventId:'e1',id:1,line,key:'text:'+line,at,...extra});
 
+test('拆成多个 span 的长留言：首次只取身份，入队后从同一绑定取头像，不读别人的图片',async()=>{
+ const {collectExpression}=await import('../douyin-bridge-service.mjs');
+ const {commentViewerIdentity}=await import('../douyin-viewer-identity.mjs');
+ const root={nodeType:1,innerText:line,getAttribute:()=>null,isConnected:true};
+ let reads=0;
+ const user={nickname:name,id_str:'9007199254740993',get avatarThumb(){reads++;return {urlList:['https://bad.invalid/avatar',A]}}};
+ const msg={user,content:text,msgIdStr:'777'};
+ const span={innerText:text.slice(0,4),__reactProps$fixture:{messageItem:{messageData:msg}}};
+ const row={nodeType:1,tagName:'DIV',innerText:line,parentElement:root,childNodes:[{nodeType:3,nodeValue:line}],
+   getAttribute:()=>null,querySelectorAll:s=>s==='span'?[span]:[]};
+ root.childNodes=[row];
+ function poll(grants){
+   const run=new Function('location','window','return '+collectExpression(room,grants));
+   return run({hostname:'live.douyin.com',pathname:'/'+room},{__chatRoot:root,__scanTick:1}).rows[0];
+ }
+ const first=poll([]);
+ assert.equal(commentViewerIdentity(first).userId,'uid:9007199254740993');
+ assert.equal(reads,0);assert.equal(first.avatar,undefined);
+ const grants=[{key:first.key,line,identity:true}];
+ assert.equal(poll(grants).avatar,A);assert.equal(reads,1);
+ msg.content='别的留言';assert.equal(poll(grants).avatar,undefined);assert.equal(reads,1);
+ msg.content=text;user.nickname='另一个人';assert.equal(poll(grants).avatar,undefined);assert.equal(reads,1);
+});
+
 test('限定到评论发送人字段：64位ID、gzip PushFrame/裸 Response、非头像的 URL 不取',async()=>{
  const {decodeChatFrame:decode}=await load();
  const batch=cat(packet({noId:true}),packet({method:'WebcastGiftMessage'}),packet({id:18,url:'https://evil.test/'+A}),packet({id:19,url:''}));
- const expected=[{id:'9123456789012345678',name,text,avatar:A},{id:'18',name,text,avatar:''},{id:'19',name,text,avatar:''}];
+ const expected=[{id:'9123456789012345678',name,text,avatar:A},{id:'18',name,text,avatar:''},{id:'19',name,text,avatar:''}]
+   .map(row=>({...row,recipientUid:'990000000000000000',recipientSecUid:''}));
  for(const data of [batch,b(8,batch),b(8,gzipSync(batch)),gzipSync(batch)])assert.deepEqual(decode(data),expected);
  for(const bad of [Buffer.from([0]),Buffer.from([0x1f,0x8b]),Buffer.alloc(1048577),b(8,gzipSync(Buffer.alloc(4194305)))])assert.deepEqual(decode(bad),[]);
 });

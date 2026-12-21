@@ -14,21 +14,17 @@
     }
     wrap.append(face,node('span','board-name',job?.name));return wrap;
   }
-  const studioReady=import('./quote-studio-photo.mjs').then(m=>m.studioCutout).catch(()=>null);
-  const cutouts=new Map();
+  const photosReady=import('./featured-photo.mjs').catch(()=>null);
   // Only use app-owned pixels. Keep the original src for fallbacks, palette extraction and handoff.
   async function prepareStudioImage(img){
-    const cut=await studioReady;
-    if(!cut||!img.isConnected)return;
-    const key=img.src;
+    const photos=await photosReady;
+    if(!photos||!img.isConnected)return;
     try{
-      if(!cutouts.has(key)){
-        const result=cut(img);
-        cutouts.set(key,result?.toDataURL('image/png')||null);
-        if(cutouts.size>10)cutouts.delete(cutouts.keys().next().value);
+      const cut=photos.displayCutout(img);
+      if(cut){
+        cut.url??=cut.canvas.toDataURL('image/png');
+        img.srcset=cut.url;
       }
-      const prepared=cutouts.get(key);
-      if(prepared&&img.isConnected&&img.src===key)img.srcset=prepared;
     }catch{/* Unreadable/non-studio photos keep their original pixels. */}
   }
   function vehiclePicture(src,samplePhoto){
@@ -104,7 +100,9 @@
   // The visual is optional. Render results immediately, even if WebGL or the module fails.
   const edgeReady=import('./quote-edge.mjs').then(m=>m.createQuoteEdge(edgeHost)).catch(()=>null);
   let rev=-1, waiting=[], queueSlots=4, previousCards=[];
-  const key=j=>j&&JSON.stringify([j.room||'',j.eventId||j.id]);
+  // A restored card and a new collection session can share an upstream
+  // event ID. Never move one DOM row into two different history slots.
+  const key=j=>j&&JSON.stringify([j.room||'',j.eventId||'',j.id]);
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const handoffMs=1650;
   let rows=new Map(),flight=null;
@@ -221,7 +219,8 @@
     if(moving)for(const {el} of rows.values())tops.set(el,el.getBoundingClientRect().top);
     if(!old||((job||prev)&&!sameCard(job,prev))){
       const card=job?quoteCard(job,true):sampleCard(0,true);current.replaceChildren(card);
-      edgeReady.then(edge=>{if(current.firstChild===card)edge?.select(card,job);});
+      const photo=photosReady.then(photos=>photos?.presentFeatured(card,job));
+      edgeReady.then(edge=>{if(current.firstChild===card)edge?.select(card,photo);});
     }
     const next=new Map();
     for(let i=0;i<historySlots;i++){
