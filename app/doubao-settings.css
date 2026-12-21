@@ -1,0 +1,38 @@
+.doubao-settings {display:flex;flex-direction:column;gap:7px;min-width:0;font-size:13px;line-height:1.45}
+.doubao-settings p {margin:0;overflow-wrap:anywhere}
+.doubao-settings .doubao-live{display:flex;align-items:center;gap:6px;font:inherit}
+.doubao-settings .doubao-live input{width:auto;margin:0}
+.doubao-settings textarea,.doubao-settings select {width:100%;min-width:0;box-sizing:border-box;font:inherit}
+.doubao-settings textarea {resize:vertical}
+.doubao-actions {display:flex;gap:6px;flex-wrap:wrap}
+.doubao-actions button {flex:0 0 auto}
+.doubao-settings button {min-width:0;min-height:28px;border:1px solid #b6d4ed;border-radius:6px;background:#f5fbff;color:#0876c9;padding:4px 9px;font:inherit;font-size:12px;line-height:18px;white-space:nowrap;cursor:pointer}
+.doubao-settings button:hover:not(:disabled) {background:#e7f5ff}
+.doubao-settings button:disabled {opacity:.55;cursor:default}
+.doubao-settings button:focus-visible,.doubao-advanced>summary:focus-visible {outline:2px solid #3189ef;outline-offset:2px}
+.doubao-settings textarea,.doubao-settings select {padding:6px 8px;border:1px solid #fff;border-radius:6px;background:#ffffff80;color:#213b46}
+.doubao-toolbar,.doubao-field-head,.doubao-send-row {display:flex;align-items:center;gap:6px;min-width:0}
+.doubao-toolbar>#doubaoState {margin-right:auto;font-size:12px;color:#4f6670}
+#doubaoState[data-connected="true"] {color:#176a50}
+.doubao-field-head {margin-top:4px}
+.doubao-field-head>label {margin-right:auto}
+.doubao-settings label {font-weight:600}
+.doubao-settings label>.doubao-note {margin-left:5px;font-weight:400}
+.doubao-conversation-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:5px}
+.doubao-advanced {font-size:12px}
+.doubao-advanced>summary {width:max-content;cursor:pointer;color:#4f6670}
+.doubao-advanced>.doubao-actions {margin-top:6px}
+#doubaoErrorDetail {margin-top:6px;font-size:11px;max-height:100px;overflow:auto}
+#doubaoSelected {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#doubaoInitialPrompt,#doubaoRequestTemplate {min-height:66px}
+.doubao-send-row {justify-content:space-between}
+#doubaoSend {margin-left:auto;min-width:60px}
+#doubaoTiming,#doubaoPromptStatus {font-size:11px;color:#4f6670}
+#doubaoChoose {align-self:flex-start}
+#doubaoMessage[data-error="true"] {color:#a32921}
+#doubaoReply {white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto;margin:0;font:inherit;user-select:text}
+#doubaoSentText {white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;margin:0;font:inherit;user-select:text}
+.doubao-advanced>label {display:block;margin-top:6px}
+.doubao-note {font-size:11px;color:#4f6670}
+#doubaoMessage:empty,#doubaoReply:empty {display:none}
+.doubao-settings [hidden] {display:none!important}

@@ -34,7 +34,7 @@ function senderAvatar(user){
     for(const [k,v] of fields(img)){
       if(k!==1 || !Buffer.isBuffer(v) || v.length>4096)continue;
       try {
-        const u=new URL(v.toString());
+        const raw=v.toString(),u=new URL(raw.startsWith('//')?'https:'+raw:raw);
         if(u.protocol==='https:' && !u.username && !u.password && /(?:^|\.)(douyinpic\.com|douyinstatic\.com|byteimg\.com)$/.test(u.hostname))return u.href;
       } catch {}
     }
@@ -61,16 +61,29 @@ export function decodeChatFrame(input) {
         if(!name?.length || name.length>256)continue;
         const common=bytes(chat,1);
         const id=integer(envelope,3) || (common?integer([...fields(common)],2):'');
-        if(id)chats.push({id,name:clean(name.toString()),text:clean(body.toString()),avatar:senderAvatar(sender)});
+        if(id)chats.push({id,name:clean(name.toString()),text:clean(body.toString()),avatar:senderAvatar(sender),
+          recipientUid:integer(sender,1),recipientSecUid:bytes(sender,46)?.toString() || ''});
       } catch {} // One malformed message must not discard its neighbours.
     }
   } catch {}
   return chats;
 }
 
+function conflicts(a,b) {
+  return ['recipientUid','recipientSecUid'].some(k=>a[k]&&b[k]&&a[k]!==b[k]);
+}
+function sameSender(a,b) {
+  return !conflicts(a,b)&&['recipientUid','recipientSecUid'].some(k=>a[k]&&a[k]===b[k]);
+}
 export class RoomChatAvatars {
-  constructor(){this.reset();}
-  reset(){this.frames=new Map();this.pending=new Map();}
+  constructor(onMiss=()=>{}){this.onMiss=onMiss;this.reset();}
+  reset(){
+    if(this.pending)for(const g of this.pending.values())this.miss(g,'room-reset');
+    this.frames=new Map();this.pending=new Map();
+  }
+  miss(g,reason){
+    if(this.pending.delete(g.eventId))this.onMiss(g,reason);
+  }
   ingest(chats,now=Date.now()){
     this.prune(now);
     for(const chat of chats){
@@ -82,7 +95,7 @@ export class RoomChatAvatars {
   }
   prune(now){
     for(const [id,c] of this.frames)if(now-c.at>2*AVATAR_WINDOW)this.frames.delete(id);
-    for(const [id,g] of this.pending)if(now-g.at>=AVATAR_WINDOW)this.pending.delete(id);
+    for(const g of this.pending.values())if(now-g.at>=AVATAR_WINDOW)this.miss(g,g.avatarMiss||'poll-timeout');
   }
   request(grants,now=Date.now()){
     for(const g of grants)this.pending.set(g.eventId,g);
@@ -92,23 +105,43 @@ export class RoomChatAvatars {
   resolve(grants, rows,now=Date.now()){
     const results=[];
     for(const g of grants){
-      if(this.pending.get(g.eventId)!==g || now-g.at>=AVATAR_WINDOW)continue;
+      if(this.pending.get(g.eventId)!==g)continue;
+      if(now-g.at>=AVATAR_WINDOW){this.miss(g,g.avatarMiss||'poll-timeout');continue;}
       const visible=rows.filter(r=>r.key===g.key && r.line===g.line);
-      if(g.ambiguous || visible.length>1 || visible[0]?.ambiguous){this.pending.delete(g.eventId);continue;}
-      const row=visible[0];
-      if(row?.wireId)g.wireId=row.wireId; // Keep it if the DOM row scrolls away before the frame.
-      const id=g.wireId || (g.key.startsWith('id:')?g.key.slice(3):'');
+      if(g.ambiguous || visible.length>1 || visible[0]?.ambiguous){this.miss(g,'ambiguous');continue;}
+      let row=visible[0];
+      // Virtualised rows can be recycled between discovery and admission.
+      // Never replace the original message/sender identifiers with the new row's.
+      const original=g.wireId || (g.key.startsWith('id:')?g.key.slice(3):'');
+      if(row&&(conflicts(g,row)||(original&&row.wireId&&original!==row.wireId))){
+        row=null;g.avatarMiss='sender-conflict';
+      }
+      if(row){
+        if(!original&&row.wireId)g.wireId=row.wireId;
+        g.recipientUid ||= row.recipientUid;
+        g.recipientSecUid ||= row.recipientSecUid;
+      }
+      const id=original||g.wireId;
       const body=g.line.slice(g.line.indexOf('：')+1);
       let hit;
       if(id){
         const f=this.frames.get(id);
-        if(f?.text===body)hit=f;
+        if(f?.text===body&&!conflicts(g,f))hit=f;
+        else if(f)g.avatarMiss='sender-conflict';
       }else{
-        const exact=[...this.frames.values()].filter(f=>Math.abs(f.at-g.at)<AVATAR_WINDOW && f.name+'：'+f.text===g.line);
+        // The display name may be masked by the page. A known account
+        // requires an exact sender AND message body, never just the name.
+        const identified=g.recipientUid||g.recipientSecUid;
+        const exact=[...this.frames.values()].filter(f=>Math.abs(f.at-g.at)<AVATAR_WINDOW && f.text===body &&
+          (identified?sameSender(g,f):f.name+'：'+f.text===g.line));
         if(exact.length===1)hit=exact[0];
+        if(exact.length>1)g.avatarMiss='ambiguous';
       }
       const avatar=row?.avatar || hit?.avatar;
-      if(!avatar)continue;
+      if(!avatar){
+        if(!g.avatarMiss||g.avatarMiss==='row-gone')g.avatarMiss=row||hit?'no-avatar':'row-gone';
+        continue;
+      }
       this.pending.delete(g.eventId);
       results.push({type:'queued-avatar-result',room:g.room,id:g.id,eventId:g.eventId,avatar});
     }

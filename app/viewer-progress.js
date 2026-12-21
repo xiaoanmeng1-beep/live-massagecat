@@ -1,0 +1,63 @@
+'use strict';
+(function(root){
+  const finished=new Set(['播完','取消','合成失败','播放失败','估价失败','豆包失败','新留言替换','道谢收尾',
+    '重复询价','已并入报价','未入队','缺少提醒录音','豆包未启用','缺少报价参考','仅记录补充','回复过期','重复留言','刷屏暂停']);
+  const order=['开始播放','开始合成','生成称呼','豆包识别车型','等待豆包','豆包已回复','音频就绪','等待播报','已匹配话术','补充资料','估价中','等待估价','等待回复','收到留言'];
+  const labels={'开始播放':'播报中','开始合成':'语音排队 / 合成','生成称呼':'生成昵称','等待豆包':'豆包回答中','等待回复':'等豆包','新留言替换':'队满，已让位','豆包未启用':'豆包未开启'};
+  class ViewerProgress{
+    static finished(stage){return finished.has(stage)}
+    constructor(render,trace,clock=Date.now){
+      this.render=render;this.trace=trace;this.clock=clock;this.jobs=new Map();this.reset();
+    }
+    reset(){
+      this.jobs.clear();this.last=null;this.issue=null;this.replaced=0;this.render(null);
+    }
+    change(event){
+      const {id,stage}=event,now=this.clock();
+      const prev=this.jobs.get(id);
+      if(!prev&&stage!=='收到留言')return;
+      if(prev?.stage===stage)return;
+      const job={since:now,...prev,...event};
+      this.jobs.set(id,job);
+      if(finished.has(stage)){
+        this.jobs.delete(id);this.last=job;
+        if(stage==='新留言替换')this.replaced++;
+        if(stage==='已并入报价'){
+          const parent=this.jobs.get(job.mergedInto);
+          if(parent)parent.text=job.text;
+        }else if(!['播完','道谢收尾','重复询价','仅记录补充','回复过期','重复留言','刷屏暂停'].includes(stage))this.issue={...job,at:now};
+      }
+      // The renderer holds only current work. Never duplicate viewer names,
+      // comments or the response body in the diagnostic log.
+      this.trace({id,stage,gender:job.gender,elapsedMs:now-job.since,
+        code:/^[A-Z0-9_]{2,48}$/.test(job.reason||'')?job.reason:undefined});
+      this.draw();
+    }
+    draw(){
+      if(this.issue&&this.clock()-this.issue.at>=15000)this.issue=null;
+      const rank=r=>{const n=order.indexOf(r.stage);return n<0?order.length:n};
+      const active=[...this.jobs.values()].sort((a,b)=>rank(a)-rank(b)||a.since-b.since);
+      const focus=active[0]||this.last;
+      if(!focus)return this.render(null);
+      const label=r=>(r.gender==='female'?'女声 · ':r.gender==='male'?'男声 · ':'')+(labels[r.stage]||r.stage);
+      const message=r=>(r.name||'观众')+'：'+(r.text||'');
+      const more=active.slice(1);
+      const secondary=more.find(x=>x.gender!==focus.gender)||more[0];
+      let reason=this.issue?.reason;
+      if(this.issue?.stage==='估价失败'){
+        reason=reason==='PROVIDER_TRIM_CONFLICT'?'瓜子没有匹配的车型、年款或动力，已跳过':
+          '平台没返回有效价格'+(reason?'（'+String(reason).slice(0,32)+'）':'');
+      }
+      this.render({
+        title:label(focus)+(active.length?' · '+Math.floor((this.clock()-focus.since)/1000)+' 秒':''),
+        message:message(focus),count:more.length?'另 '+more.length+' 条':'',
+        next:secondary?label(secondary)+' · '+message(secondary):'',
+        issue:this.issue?'#'+this.issue.id+' '+(labels[this.issue.stage]||this.issue.stage)+
+          (reason?' · '+String(reason).slice(0,46):''):'',
+        replaced:this.replaced
+      });
+    }
+  }
+  if(typeof module!=='undefined'&&module.exports)module.exports=ViewerProgress;
+  else root.ViewerProgress=ViewerProgress;
+})(globalThis);

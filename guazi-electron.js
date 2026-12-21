@@ -5,6 +5,7 @@ const {pageCall}=require('./guazi-page-client');
 const {ROUND}=require('./quote-account-pool');
 const {normalizePhone}=require('./app/account-identity');
 const {hasLoginHistory}=require('./app/account-state');
+const {GUAZI_DOMESTIC_URL,prepareGuaziSession,guardGuaziNavigation}=require('./guazi-network');
 const ACCOUNT_KEY='guazi.accounts.v1';
 const AUTH_CODES=new Set(['10001','500010','401','403']);
 function isVerificationPage(value){try{const u=new URL(value);return u.hostname==='uc.guazi.com'&&u.pathname==='/guazi-mall-ucenter/captcha';}catch{return false;}}
@@ -47,8 +48,8 @@ class GuaziAccounts {
     w=new this.BrowserWindow({width:1120,height:800,show:false,title:a.label+' · 瓜子后台',
       webPreferences:{partition:this.partition(a),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}});
     this.windows.set(a.id,w);w.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-    w.webContents.on('will-navigate',(e,url)=>{try{if(!/(^|\.)guazi\.com$/.test(new URL(url).hostname))e.preventDefault();}catch{e.preventDefault();}});
-    const cookies=this.session.fromPartition(this.partition(a)).cookies;
+    const blockedNavigation=guardGuaziNavigation(w.webContents,error=>this.log('瓜子国内站跳转已拦截',{code:error.code}));
+    const accountSession=this.session.fromPartition(this.partition(a)),cookies=accountSession.cookies;
     let timer;
     const changed=(_e,cookie,_cause,removed)=>{if(cookie.name!=='CHDSSO'||!/(^|\.)guazi\.com$/.test(cookie.domain))return;
       const candidate=!removed&&cookie.value&&this.pendingLoginPhone?.id===a.id?this.pendingLoginPhone.phone:'';
@@ -56,10 +57,14 @@ class GuaziAccounts {
     cookies.on('changed',changed);
     w.on('closed',()=>{clearTimeout(timer);cookies.removeListener('changed',changed);this.windows.delete(a.id);});
     let loadTimer;
-    const task=Promise.race([w.loadURL('https://www.guazi.com/gujia/'),new Promise((_,reject)=>{
+    const load=prepareGuaziSession(accountSession).then(()=>{
+      if(w.isDestroyed())throw Error('瓜子页面已关闭');
+      return w.loadURL(GUAZI_DOMESTIC_URL);
+    }).then(()=>{if(blockedNavigation())throw blockedNavigation();return w;});
+    const task=Promise.race([load,new Promise((_,reject)=>{
       loadTimer=setTimeout(()=>reject(Error('瓜子登录页加载超时')),30000);
     })]).then(()=>w)
-      .catch(e=>{if(!w.isDestroyed())w.destroy();throw e;}).finally(()=>{clearTimeout(loadTimer);this.loading.delete(a.id);});
+      .catch(e=>{if(!w.isDestroyed())w.destroy();throw blockedNavigation()||e;}).finally(()=>{clearTimeout(loadTimer);this.loading.delete(a.id);});
     this.loading.set(a.id,task);return task;
   }
   raw(a,method,params={}) {
@@ -80,7 +85,10 @@ class GuaziAccounts {
           await new Promise(resolve=>setTimeout(resolve,250));
         }
         return r;
-      })(),timeout]);}catch{return {ok:false,code:'GUAZI_CONNECTION_FAILED',message:'瓜子页面连接失败，请重新打开登录页'};}
+      })(),timeout]);}catch(error){
+        const domestic=['GUAZI_DIRECT_FAILED','GUAZI_DOMESTIC_ONLY'].includes(error.code);
+        return {ok:false,code:domestic?error.code:'GUAZI_CONNECTION_FAILED',message:domestic?error.message:'瓜子国内站连接失败，请重新打开登录页'};
+      }
       finally{clearTimeout(timer);}
     });
     this.queues.set(a.id,task);return task;
@@ -95,8 +103,9 @@ class GuaziAccounts {
         channel:'guazi-login',preload:path.join(__dirname,'guazi-auth-preload.js'),referenceWidth:320,challengeWidth:380
       });
       this.loginPanel=panel;this.loginAccountId=id;
-      panel.webContents.on('will-navigate',(event,url)=>{
-        try{if(!/(^|\.)guazi\.com$/.test(new URL(url).hostname))event.preventDefault();}catch{event.preventDefault();}
+      const blockedNavigation=guardGuaziNavigation(panel.webContents,error=>{
+        this.log('瓜子国内站跳转已拦截',{code:error.code});
+        panel.setPhase('failed',error.message);
       });
       panel.webContents.on('did-navigate',(_event,url)=>{
         try{
@@ -107,7 +116,10 @@ class GuaziAccounts {
         }catch{}
       });
       panel.once('closed',()=>{if(this.loginPanel===panel){this.loginPanel=null;this.loginAccountId='';}});
-      await panel.loadURL('https://www.guazi.com/gujia/');
+      await prepareGuaziSession(this.session.fromPartition(this.partition(a)));
+      if(panel.isDestroyed()||this.loginPanel!==panel)return this.snapshot();
+      await panel.loadURL(GUAZI_DOMESTIC_URL);
+      if(blockedNavigation())throw blockedNavigation();
       if(panel.isDestroyed()||this.loginPanel!==panel)return this.snapshot();
       await this.refresh(id);
       if(panel.isDestroyed()||this.loginPanel!==panel)return this.snapshot();
@@ -117,6 +129,7 @@ class GuaziAccounts {
       let ready=false;
       for(let attempt=0;attempt<40;attempt++) {
         if(panel.isDestroyed()||this.loginPanel!==panel)return this.snapshot();
+        if(blockedNavigation())throw blockedNavigation();
         ready=await panel.webContents.executeJavaScript(`(()=>{
           const form=document.querySelector('.login-box-popup .login-box');
           if(form?.getBoundingClientRect().width>0)return true;
@@ -129,7 +142,11 @@ class GuaziAccounts {
         await new Promise(resolve=>setTimeout(resolve,250));
       }
       if(!ready)throw Error('瓜子原始登录表单尚未就绪');
-    }catch(error){a.status='error';this.log('瓜子登录表单打开失败',{message:error.message});this.loginPanel?.setPhase('failed');this.publish();}
+    }catch(error){
+      a.status='error';this.log('瓜子登录表单打开失败',{message:error.message});
+      const notice=['GUAZI_DIRECT_FAILED','GUAZI_DOMESTIC_ONLY'].includes(error.code)?error.message:'';
+      this.loginPanel?.setPhase('failed',notice);this.publish();
+    }
     return this.snapshot();
   }
   noteSubmittedPhone(value){

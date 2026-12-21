@@ -24,12 +24,13 @@ function unpackedPath(file) {
 }
 
 class DouyinBridgeProcess {
-  constructor({ dataDirectory, port = 8765, onOutput = () => {}, onStatus = () => {}, onQueuedAvatar = () => {} } = {}) {
+  constructor({ dataDirectory, port = 8765, onOutput = () => {}, onStatus = () => {}, onQueuedAvatar = () => {}, onViewerIdentity = () => {} } = {}) {
     this.dataDirectory = dataDirectory;
     this.port = port;
     this.onOutput = onOutput;
     this.onStatus = onStatus;
     this.onQueuedAvatar = onQueuedAvatar;
+    this.onViewerIdentity = onViewerIdentity;
     this.child = null;
     this.state = 'idle';
     this.lastError = '';
@@ -108,6 +109,7 @@ class DouyinBridgeProcess {
         this.onStatus(this.snapshot());
       }
       if(child===this.child && this.ready && msg?.type==='queued-avatar-result') this.onQueuedAvatar(msg);
+      if(child===this.child && this.ready && msg?.type==='queued-viewer-identity') this.onViewerIdentity(msg);
     });
     this.attachOutput(child.stdout, 'stdout');
     this.attachOutput(child.stderr, 'stderr');
@@ -139,8 +141,11 @@ class DouyinBridgeProcess {
   }
 
   requestQueuedAvatar({room,eventId,id}) {
-    if(!this.ready || !this.child?.connected || !eventId)return;
-    try { this.child.send({type:'queued-avatar',room,eventId,id},()=>{}); } catch {}
+    if(!eventId)return;
+    const fail=reason=>this.onQueuedAvatar({type:'queued-avatar-result',room,eventId,id,reason});
+    if(!this.ready || !this.child?.connected)return fail('bridge-offline');
+    try { this.child.send({type:'queued-avatar',room,eventId,id},err=>{if(err)fail('send-failed')}); }
+    catch {fail('send-failed')}
   }
 
   waitUntilReady(timeoutMs = 15000) {
@@ -238,6 +243,7 @@ class DouyinBridgeSession {
     const connection = this.client.snapshot();
     return {
       ...connection,
+      captureRequested:this.active,
       ...(this.active ? {} : {state:'closed', connected:false, lastError:''}),
       room: connection.room || process.room || '',
       process

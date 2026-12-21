@@ -1,0 +1,28 @@
+/* A separate text strip; the existing image banner and queue remain independent. */
+.board-copy {
+  min-width:0;min-height:38px;padding:9px 12px;border-radius:var(--radius);
+  background:var(--glass-base);border:1px solid var(--glass-edge);
+  box-shadow:var(--glass-shine);backdrop-filter:var(--glass-filter);color:var(--copy-color,#183f50);
+}
+#boardCopyText {
+  margin:0;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:var(--copy-font,inherit);font-size:var(--copy-size,24px);
+  font-weight:var(--copy-weight,700);line-height:1.35;
+}
+.board-copy-editor {display:grid;gap:8px;margin-top:13px;padding-top:12px;border-top:1px solid var(--line)}
+.board-copy-editor label {font-size:12px;font-weight:600;color:#23414d}
+.board-copy-editor textarea,.board-copy-fonts :is(select,input) {
+  box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--glass-edge);
+  border-radius:7px;background:var(--glass-field);color:var(--text);font:inherit;
+  padding:7px 9px;font-size:13px;line-height:1.45;
+}
+.board-copy-editor textarea {resize:vertical;min-height:72px}
+.board-copy-fonts {display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,.65fr);gap:8px}
+.board-copy-fonts label {display:grid;gap:5px;min-width:0}
+.board-copy-bold {display:flex;align-items:center;gap:6px;justify-self:start}
+.board-copy-bold input {margin:0;accent-color:#226170}
+.board-copy-appearance {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.board-copy-color {display:flex;align-items:center;gap:6px}
+.board-copy-color input {width:40px;height:28px;padding:2px;border:1px solid var(--glass-edge);border-radius:5px;background:var(--glass-field);cursor:pointer}
+.board-copy-editor :is(textarea,select,input):focus-visible {outline:2px solid #417b91;outline-offset:1px}
+.board-copy-editor [aria-invalid=true] {outline:2px solid #b64a3c}

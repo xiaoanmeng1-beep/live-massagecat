@@ -9,7 +9,11 @@ class VoicePlayer{
     this.library=state;
     if(this.current?.scene && !state.scenes[this.current.scene]?.enabled)this.stop();
   }
-  stop(clear=true){this.token++;this.cleanup?.();this.cleanup=null;this.current=null;if(clear)this.queue=[];this.report('')}
+  stop(clear=true){
+    this.token++;
+    const handoff=!clear&&['intro','welcome'].includes(this.current?.scene);
+    this.cleanup?.(handoff);this.cleanup=null;this.current=null;if(clear)this.queue=[];this.report('');
+  }
   setAuto(on){this.auto=on;this.stop();this.last={};this.introAt=this.now()+120000}
   live(room){if(this.room===room)return;this.room=room;if(!this.current?.preview)this.stop();this.queue=[];this.last={};this.introAt=this.now()+120000}
   pick(scene){
@@ -48,16 +52,203 @@ class VoicePlayer{
       if(item){void this.start(item,{scene});break}}
   }
   preview(item){this.stop();return this.start(item,{preview:true})}
-  async start(item,tag){
+  async start(item,tag,preloaded){
     const t=++this.token;this.current={...tag,clip:item.clip};
-    const done=(err)=>{if(t!==this.token)return;this.playbackFinished?.(tag,err);this.stop(false);if(err){this.report('播放失败：'+err);
-      if(tag.scene==='intro'||tag.scene==='welcome')this.trace?.({scene:tag.scene,stage:'播放失败'})}this.drain()};
+    const done=err=>{
+      if(t!==this.token)return;
+      this.playbackFinished?.(tag,err);
+      this.stop(false);
+      if(err){
+        this.report('播放失败：'+err);
+        if(tag.scene==='intro'||tag.scene==='welcome')this.trace?.({scene:tag.scene,stage:'播放失败'});
+      }
+      // Only this end event, never a later timer tick, can resume the next clip immediately.
+      this.drain(err?undefined:tag.scene);
+    };
     try{
-      const bytes=await this.load(item.clip,item);if(t!==this.token)return;
+      const bytes=await (preloaded??this.load(item.clip,item));if(t!==this.token)return;
       this.report((tag.preview?'试听：':'自动播报：')+item.text);
       this.cleanup=this.play(bytes,done,tag);
     }catch(err){done(err.message)}
   }
 }
+let htmlUntil=0;
+function htmlWav(bytes,done,onPlaying){
+  const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);
+  let stopped=false;
+  audio.onplaying=()=>{audio.onplaying=null;onPlaying?.()};
+  audio.onended=()=>done();audio.onerror=()=>done('请确认 WAV 文件可播放');
+  const play=()=>audio.play().catch(e=>{if(!stopped)done(e.message)});
+  const wait=htmlUntil-performance.now(),start=wait>0?setTimeout(play,wait):null;
+  if(!start)play();
+  return ()=>{
+    if(stopped)return;
+    stopped=true;clearTimeout(start);audio.onplaying=audio.onended=audio.onerror=null;
+    const release=()=>{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
+    if(audio.ended||audio.paused||!audio.currentTime){release();return}
+    const level=audio.volume,until=htmlUntil=performance.now()+45;
+    const fade=()=>{
+      const left=Math.max(0,until-performance.now());
+      audio.volume=level*left/45;
+      if(left)setTimeout(fade,5);else release();
+    };
+    fade();
+  };
+}
+// Prefer a breath in the outgoing stock clip. Read at most 240 ms of
+// already decoded samples; never wait for a full sentence or modify the WAV.
+function handoffOffset(buffer,elapsed){
+  const rate=buffer.sampleRate;
+  if(!rate||!buffer.getChannelData)return 0;
+  const pcm=buffer.getChannelData(0),step=Math.max(1,Math.round(rate*.01));
+  const from=Math.floor(elapsed*rate),until=Math.min(pcm.length,from+Math.round(rate*.24));
+  let quiet=0;
+  for(let i=from;i+step<=until;i+=step){
+    let sum=0;
+    for(let j=i;j<i+step;j++)sum+=pcm[j]*pcm[j];
+    quiet=sum/step<0.0001?quiet+1:0;
+    if(quiet===2)return Math.max(0,(i+step-from)/rate-.045);
+  }
+  return 0;
+}
+// A single audio device and clock across clips. The old player paused and
+// destroyed the device at arbitrary sample values when a reply cut in.
+let output,nextStart=0;
+VoicePlayer.playWav=function(bytes,done,onPlaying){
+  if(!root.AudioContext)return htmlWav(bytes,done,onPlaying);
+  try{
+    if(!output||output.state==='closed'){
+      output=new root.AudioContext({latencyHint:'playback'});nextStart=0;
+    }
+  }catch{return htmlWav(bytes,done,onPlaying)}
+  const ctx=output;
+  let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify;
+  function dispose(){clearTimeout(notify);if(src)src.onended=null;src?.disconnect();gain?.disconnect()}
+  function stop(handoff=false){
+    if(stopped)return;
+    stopped=true;clearTimeout(notify);
+    if(fallback){fallback();return}
+    if(ended||!src)return;
+    const now=ctx.currentTime;
+    if(now<=startedAt||now>=end){src.stop();dispose();return}
+    const offset=handoff?handoffOffset(src.buffer,now-startedAt):0;
+    const cut=now+Math.max(.008,offset),until=Math.min(end,cut+.045);
+    nextStart=Math.max(nextStart,until);
+    if(until>=end)return; // The scheduled natural release is already close.
+    const g=gain.gain;
+    if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(cut);
+    else{
+      const level=Math.min(1,(cut-startedAt)/attack,(end-cut)/release);
+      g.cancelScheduledValues(cut);
+      if(cut<=startedAt+attack)g.linearRampToValueAtTime(level,cut);
+      else g.setValueAtTime(level,cut);
+    }
+    g.linearRampToValueAtTime(0,until);
+    src.stop(until+.004); // release the node only after its gain reaches zero
+  }
+  (async()=>{
+    const data=bytes instanceof ArrayBuffer?bytes.slice(0):
+      new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength).slice().buffer;
+    const [buffer]=await Promise.all([ctx.decodeAudioData(data),ctx.state==='running'?null:ctx.resume()]);
+    if(stopped)return;
+    if(!buffer.duration||ctx.state!=='running')throw Error('播放设备未就绪');
+    src=ctx.createBufferSource();gain=ctx.createGain();src.buffer=buffer;
+    src.connect(gain);gain.connect(ctx.destination);
+    startedAt=Math.max(nextStart,ctx.currentTime+Math.max(.012,(htmlUntil-performance.now())/1000));
+    end=startedAt+buffer.duration;
+    attack=Math.min(.012,buffer.duration/4);release=Math.min(.030,buffer.duration/4);
+    const g=gain.gain;
+    g.setValueAtTime(0,startedAt);g.linearRampToValueAtTime(1,startedAt+attack);
+    g.setValueAtTime(1,end-release);g.linearRampToValueAtTime(0,end);
+    src.onended=()=>{ended=true;dispose();if(!stopped)done()};
+    src.start(startedAt);
+    if(onPlaying)notify=setTimeout(()=>{if(!stopped&&!ended)onPlaying()},Math.max(0,(startedAt-ctx.currentTime)*1000));
+  })().catch(()=>{
+    dispose();src=null;
+    if(!stopped){
+      htmlUntil=Math.max(htmlUntil,performance.now()+1000*(nextStart-ctx.currentTime));
+      fallback=htmlWav(bytes,done,onPlaying);
+    }
+  });
+  return stop;
+};
+// Join generated mono PCM in memory. Keep source files untouched;
+// the nickname can be 24 kHz on Windows and the recorded body 48 kHz.
+VoicePlayer.joinWav=function(prefix,body){
+  function pcm(bytes){
+    if(!bytes?.buffer||bytes.byteLength<44)return null;
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    if(view.getUint32(0)!==0x52494646||view.getUint32(8)!==0x57415645||
+       view.getUint32(12)!==0x666d7420||view.getUint32(16,true)!==16||
+       view.getUint16(20,true)!==1||view.getUint16(22,true)!==1||view.getUint16(34,true)!==16||
+       view.getUint32(36)!==0x64617461||view.getUint32(40,true)!==bytes.byteLength-44||
+       bytes.byteLength%2||bytes.byteOffset%2)return null;
+    const rate=view.getUint32(24,true);
+    if(rate<8000||rate>96000)return null;
+    return {rate,data:new Int16Array(bytes.buffer,bytes.byteOffset+44,(bytes.byteLength-44)/2)};
+  }
+  const a=pcm(prefix),b=pcm(body);
+  if(!a||!b||!a.data.length||!b.data.length||a.rate>b.rate)return null;
+  // Trim only quiet padding at the join. Don't cut a consonant or the
+  // nickname's final syllable; keep ~140 ms of breathing room in total.
+  let end=a.data.length,start=0;
+  while(end&&Math.abs(a.data[end-1])<100)end--;
+  while(start<b.data.length&&Math.abs(b.data[start])<100)start++;
+  if(!end||start===b.data.length)return null;
+  const keep=Math.min(a.data.length,end+Math.round(.07*a.rate));
+  const skip=Math.max(0,start-Math.round(.07*b.rate));
+  const gap=Math.max(0,Math.round((.14-(keep-end)/a.rate)*b.rate)-(start-skip));
+  const n=Math.round(keep*b.rate/a.rate);
+  const bytes=new Uint8Array(44+2*(n+gap+b.data.length-skip));
+  bytes.set(body.subarray(0,44));
+  const header=new DataView(bytes.buffer),samples=new Int16Array(bytes.buffer,44);
+  header.setUint32(4,bytes.length-8,true);header.setUint32(40,bytes.length-44,true);
+  for(let i=0;i<n;i++){
+    const pos=i*a.rate/b.rate,j=Math.floor(pos);
+    samples[i]=Math.round(a.data[j]+(pos-j)*(a.data[Math.min(j+1,keep-1)]-a.data[j]));
+  }
+  samples.set(b.data.subarray(skip),n+gap);
+  // Feather only the edges of the internal join, including recordings with
+  // no silence at either end. The original WAV is never written back.
+  const fade=Math.min(Math.round(.004*b.rate),n,b.data.length-skip);
+  for(let i=0;i<fade;i++){
+    samples[n-1-i]=Math.round(samples[n-1-i]*i/fade);
+    samples[n+gap+i]=Math.round(samples[n+gap+i]*i/fade);
+  }
+  return bytes;
+};
+// Imported recordings can have other WAV layouts. Keep them in one slot
+// and preload both halves when a lossless PCM join isn't available.
+VoicePlayer.playWavPair=function(prefix,body,done,onPlaying){
+  const joined=VoicePlayer.joinWav(prefix,body);
+  if(joined)return VoicePlayer.playWav(joined,done,onPlaying);
+  if(root.AudioContext){
+    let cancelled=false;
+    let stop=VoicePlayer.playWav(prefix,err=>{
+      if(cancelled)return;
+      if(err){done(err);return}
+      stop();stop=VoicePlayer.playWav(body,done);
+    },onPlaying);
+    return handoff=>{cancelled=true;stop(handoff)};
+  }
+  const parts=[];let stopped=false,index=0;
+  function dispose(){
+    if(stopped)return;stopped=true;
+    for(const {audio,url} of parts){audio.onplaying=audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)}
+  }
+  function finish(error){if(!stopped){dispose();done(error)}}
+  function play(i){if(!stopped){index=i;parts[i].audio.play().catch(e=>finish(e.message))}}
+  try{
+    for(const bytes of [prefix,body]){
+      const audio=new Audio(),url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),i=parts.length;
+      parts.push({audio,url});audio.preload='auto';audio.onerror=()=>finish('WAV 播放失败');
+      if(i===0)audio.onplaying=()=>{audio.onplaying=null;onPlaying?.()};
+      audio.onended=()=>{if(!stopped&&index===i){if(i===0)play(1);else finish()}};
+      audio.src=url;audio.load();
+    }
+    play(0);
+  }catch(e){dispose();throw e}
+  return dispose;
+};
 if(typeof module!=='undefined'&&module.exports)module.exports=VoicePlayer;else root.VoicePlayer=VoicePlayer;
 })(globalThis);

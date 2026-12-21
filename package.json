@@ -1,6 +1,6 @@
 {
   "name": "used-car-valuation",
-  "version": "0.2.10",
+  "version": "0.2.12",
   "private": true,
   "description": "macOS used-car purchase price estimator",
   "main": "main.js",
@@ -77,6 +77,24 @@
       "auth-preload.js",
       "preload.js",
       "price-decoder.js",
+      "doubao-app-runtime.js",
+      "doubao-app-service.js",
+      "doubao-browser.js",
+      "doubao-client.js",
+      "doubao-feature.js",
+      "doubao-page.js",
+      "doubao-standalone.js",
+      "douyin-dm-adapter.js",
+      "douyin-dm-browser.js",
+      "douyin-dm-feature.js",
+      "douyin-dm-session.js",
+      "douyin-dm.js",
+      "douyin-viewer-identity.mjs",
+      "guazi-network.js",
+      "idle-cache-quotes.js",
+      "idle-quote-settings.js",
+      "integrations/doubao/app-direct.cjs",
+      "live-interactions.js",
       "app/**/*"
     ],
     "asarUnpack": [
@@ -85,7 +103,9 @@
       "douyin-bridge-service.mjs",
       "douyin-chat-avatars.mjs",
       "bridge-ws.mjs",
-      "bridge-browser.cjs"
+      "bridge-browser.cjs",
+      "douyin-viewer-identity.mjs",
+      "app/douyin-im/**/*"
     ],
     "mac": {
       "icon": "build/icon.icns",

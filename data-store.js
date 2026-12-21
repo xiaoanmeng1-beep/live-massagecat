@@ -455,6 +455,11 @@ class DataStore {
     return Number(result.lastInsertRowid);
   }
 
+  bindLiveCommentIdentity(id,room,userId){
+    return this.db.prepare("UPDATE live_comments SET user_id=? WHERE id=? AND room=? AND user_id=''")
+      .run(userId,id,room).changes===1;
+  }
+
   listLiveComments(limit = 100) {
     const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 1000);
     return this.db.prepare(`

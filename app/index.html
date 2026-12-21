@@ -10,9 +10,30 @@
   <link rel="stylesheet" href="./voice.css">
   <link rel="stylesheet" href="./windows-update.css">
   <link rel="stylesheet" href="./right-feedback.css">
+  <link rel="stylesheet" href="./settings-nav.css">
+  <link rel="stylesheet" href="./doubao-settings.css">
+  <link rel="stylesheet" href="./reply-management.css">
+  <link rel="stylesheet" href="./board-copy.css">
+  <link rel="stylesheet" href="./board-danmaku.css">
+  <script src="./background-opacity.js"></script>
 </head>
 <body>
-  <div class="titlebar-drag-region" aria-hidden="true"></div>
+  <div class="titlebar-drag-region" aria-hidden="true">
+    <div id="windowsTitlebarControls" role="group" aria-label="窗口控制" hidden>
+      <button type="button" data-window-action="minimize" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6.5h10"/></svg>
+      </button>
+      <button type="button" data-window-action="toggle-maximize" title="最大化" aria-label="最大化">
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <rect class="maximize-icon" x="1.5" y="1.5" width="9" height="9"/>
+          <path class="restore-icon" d="M3.5 3.5v-2h7v7h-2 M1.5 3.5h7v7h-7z"/>
+        </svg>
+      </button>
+      <button type="button" data-window-action="close" title="关闭" aria-label="关闭">
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg>
+      </button>
+    </div>
+  </div>
 
   <main class="app-shell" id="boardShell">
     <div class="valuation-column" role="region" aria-label="估价公屏" tabindex="0">
@@ -30,6 +51,7 @@
       <section id="valuationBanner" class="valuation-banner" aria-label="公屏文案"></section>
     </header>
     <section class="live-board" id="liveBoard" aria-label="直播估价公屏">
+      <section class="board-copy" id="boardCopy" aria-label="直播文案"><p id="boardCopyText"></p></section>
       <section class="board-box queue-box">
         <h2>排队中 <span id="queueCount">0人</span></h2>
         <ol id="boardQueue" aria-label="排队顺序"></ol><p id="queueEmpty">暂无排队观众</p>
@@ -111,7 +133,19 @@
     </div>
     <div id="panelDivider" class="panel-divider" role="separator" aria-label="调整左右区域宽度" aria-orientation="vertical" tabindex="0"></div>
     <aside class="account-column" aria-label="估价设置与操作" tabindex="0">
-      <details class="settings-group" id="accountSettings">
+      <nav id="settingsNav" class="settings-nav" aria-label="设置分类" hidden>
+        <button type="button" data-settings-tab="live" aria-pressed="true">直播管理</button>
+        <button type="button" data-settings-tab="voice" aria-pressed="false">语音播报</button>
+        <button type="button" data-settings-tab="board" aria-pressed="false">公屏装修</button>
+        <button type="button" data-settings-tab="tools" aria-pressed="false">工具与数据</button>
+      </nav>
+      <section id="viewerProgress" aria-label="观众回复进度" hidden>
+        <div><b id="viewerProgressStage"></b><span id="viewerProgressCount"></span></div>
+        <p id="viewerProgressText"></p>
+        <small id="viewerProgressNext"></small>
+        <small id="viewerProgressIssue"></small>
+      </section>
+      <details class="settings-group" id="accountSettings" data-settings-category="live">
       <summary>账号管理</summary><div class="settings-body">
       <p id="quotePoolStatus" class="account-policy" role="status">正在读取报价账号队列…</p>
       <h3>车300账号</h3>
@@ -144,7 +178,7 @@
       <div class="account-list" id="guaziAccountList" aria-label="瓜子账号列表"></div>
       <p id="guaziAccountMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
       </div></details>
-      <details class="settings-group"><summary>抖音直播 <span id="douyinBridgeBadge" class="douyin-bridge-badge idle">已断开</span></summary>
+      <details class="settings-group" id="douyinSettings" data-settings-category="live"><summary>抖音直播 <span id="douyinBridgeBadge" class="douyin-bridge-badge idle">已断开</span></summary>
       <section class="douyin-bridge-panel" aria-label="抖音直播配置">
         <label class="douyin-bridge-field" for="douyinRoomInput">
           直播间号或直播间链接
@@ -164,12 +198,41 @@
         <label class="douyin-bridge-field" for="quoteIntervalInput">报价间隔（秒）
           <input id="quoteIntervalInput" type="number" min="1" max="3600" step="1" value="7" disabled>
         </label>
-        <p class="douyin-bridge-hint">查价按此间隔进行（失败也计入）；主卡至少展示这么久，报价主句播完再换车。修改后自动保存。</p>
+        <p class="douyin-bridge-hint">出价后按此间隔查下一辆，未出价不额外等待。主卡至少展示这么久，报完再换车。</p>
         <p id="quoteIntervalMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
+        <div class="idle-quote-settings" aria-label="空闲自动报价">
+          <h3>空闲自动报价</h3>
+          <label class="douyin-bridge-field" for="idleQuoteAfterInput">无评论后启动（秒）
+            <input id="idleQuoteAfterInput" type="number" min="1" max="3600" step="1" value="60" disabled>
+          </label>
+          <label class="douyin-bridge-field" for="idleQuoteIntervalInput">自动报价间隔（秒）
+            <input id="idleQuoteIntervalInput" type="number" min="1" max="3600" step="1" value="30" disabled>
+          </label>
+          <p class="douyin-bridge-hint">随机缓存车型与自动生成的昵称，不重新请求估价；新评论到来后停止补单。</p>
+          <p id="idleQuoteSettingsMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
+        </div>
         <p id="douyinLastComment" class="douyin-last-comment">暂无评论</p>
       </section>
     </details>
-    <details class="settings-group"><summary id="commentTestTitle">评论测试</summary>
+    <details class="settings-group" id="douyinDMSettings" data-settings-category="live" open><summary>估价后私信</summary>
+      <section class="settings-body">
+        <label class="douyin-dm-toggle" for="douyinDMEnabled">
+          <span>估价后自动私信 <small id="douyinDMEnabledState">读取中</small></span>
+          <input id="douyinDMEnabled" type="checkbox" role="switch" aria-describedby="douyinDMHint" disabled>
+        </label>
+        <p id="douyinDMHint" class="douyin-bridge-hint">开关切换后立即保存。仅在取得有效估价后发送，排队中或估价失败不发。</p>
+        <label for="douyinDMMessage">私信文案</label>
+        <textarea id="douyinDMMessage" rows="3" maxlength="500" disabled>你的车辆估价已获取，请查看直播间的报价结果。</textarea>
+        <div class="douyin-dm-editor-actions"><span id="douyinDMMessageState" class="douyin-bridge-hint">最多 500 字</span><button id="douyinDMSave" type="button" disabled>保存文案</button></div>
+        <p id="douyinDMStatus" role="status" aria-live="polite"></p>
+        <div class="douyin-dm-sender">
+          <p id="douyinDMSender">尚未绑定私信发送号（与直播采集账号独立）</p>
+          <div class="douyin-bridge-actions"><button id="douyinDMOpen" type="button">打开发送号网页登录</button><button id="douyinDMVerify" type="button">确认登录</button></div>
+        </div>
+        <ul id="douyinDMRecent" aria-label="最近私信通知结果"></ul>
+      </section>
+    </details>
+    <details class="settings-group" id="commentTestSettings" data-settings-category="tools"><summary id="commentTestTitle">评论测试</summary>
     <section class="comment-test-panel" aria-labelledby="commentTestTitle">
       <label for="commentTestInput">观众评论</label>
       <textarea id="commentTestInput" maxlength="500" rows="3" placeholder="例如：16年缤智1.8 15万公里多少收"></textarea>
@@ -182,7 +245,7 @@
       <div id="commentTestPrice" aria-live="polite"></div>
     </section>
     </details>
-    <details class="settings-group" id="failureSettings"><summary>未入队评论</summary>
+    <details class="settings-group" id="failureSettings" data-settings-category="tools"><summary>未入队评论</summary>
       <div class="settings-body failure-body">
         <div class="failure-tools"><button id="exportFailures" type="button" disabled>导出全部（CSV）</button><button id="clearFailures" type="button" disabled>清空记录</button></div>
         <p id="failureCount"></p><ol id="failureRows" aria-label="未入队评论记录"></ol>
@@ -190,7 +253,43 @@
         <p id="failureNotice" role="status"></p>
       </div>
     </details>
-    <details class="settings-group"><summary>公屏文案</summary>
+    <details class="settings-group" id="boardDisplaySettings" data-settings-category="board"><summary>公屏显示</summary>
+      <div class="settings-body">
+        <div class="background-opacity-row">
+          <label for="backgroundTransparency">背景透明度</label><output id="backgroundTransparencyValue" for="backgroundTransparency">0%</output>
+          <input id="backgroundTransparency" type="range" min="0" max="100" step="1" value="0" aria-label="背景透明度" title="0%不透明，100%透明；文字和按钮保持清晰">
+          <small id="backgroundTransparencyError" role="status" hidden></small>
+        </div>
+        <div class="background-opacity-row">
+          <label for="danmakuScale">滚动弹幕字号</label><output id="danmakuScaleValue" for="danmakuScale">100%</output>
+          <input id="danmakuScale" type="range" min="50" max="200" step="5" value="100">
+          <small id="danmakuScaleError" role="status" hidden></small>
+        </div>
+        <label class="douyin-bridge-field" for="historyCardCountInput">最近报价小卡片数量
+          <input id="historyCardCountInput" type="number" min="0" step="1" inputmode="numeric" value="4" disabled aria-describedby="historyCardCountHint historyCardCountMessage">
+        </label>
+        <p class="douyin-bridge-hint" id="historyCardCountHint">只调整下方小卡片，上方保留一张最新报价大卡片。设为 0 隐藏小卡片；修改后自动保存。</p>
+        <p class="douyin-bridge-hint" id="historyCardCountMessage" role="status" aria-live="polite"></p>
+        <div class="board-copy-editor" role="group" aria-label="排队栏上方文案设置">
+          <label for="boardCopyInput">排队栏上方文案</label>
+          <textarea id="boardCopyInput" rows="3" placeholder="输入要显示的文案，支持换行"></textarea>
+          <div class="board-copy-fonts">
+            <label for="boardCopyFont">字体
+              <select id="boardCopyFont"><option value="system">系统默认</option><option value="heiti">黑体</option><option value="songti">宋体</option><option value="kaiti">楷体</option></select>
+            </label>
+            <label for="boardCopySize">字号
+              <input id="boardCopySize" type="number" min="8" max="96" step="1" value="24" inputmode="numeric" aria-describedby="boardCopyStatus">
+            </label>
+          </div>
+          <div class="board-copy-appearance">
+            <label class="board-copy-bold"><input id="boardCopyBold" type="checkbox" checked>加粗</label>
+            <label class="board-copy-color" for="boardCopyColor">整体颜色<input id="boardCopyColor" type="color" value="#183f50"></label>
+          </div>
+          <p class="douyin-bridge-hint" id="boardCopyStatus" role="status" aria-live="polite" hidden></p>
+        </div>
+      </div>
+    </details>
+    <details class="settings-group" id="bannerSettings" data-settings-category="board"><summary>顶部图片</summary>
     <section class="banner-copy-editor" aria-label="公屏文案设置">
       <button id="bannerChoose" type="button" aria-describedby="bannerCopyHint">上传图片</button>
       <input type="file" id="bannerFile" accept="image/png,image/webp" aria-label="选择公屏图片" hidden>
@@ -203,12 +302,12 @@
       </div>
     </section>
     </details>
-    <details class="settings-group" id="voicePanel">
+    <details class="settings-group" id="voicePanel" data-settings-category="voice">
       <summary>语音配置</summary>
       <div class="settings-body voice-body">
         <div class="voice-master-row">
           <label class="voice-master"><span>自动播报</span><input id="voiceAuto" type="checkbox" role="switch" disabled><span class="switch-track" aria-hidden="true"></span></label>
-          <label class="voice-timeout" for="voiceQuoteTimeout" title="从取得车价开始计时；改动从下一条报价起生效。">报价生成上限 <input id="voiceQuoteTimeout" type="number" step="1" inputmode="numeric" aria-describedby="voiceTimeoutHint"> 秒</label>
+          <label class="voice-timeout" for="voiceQuoteTimeout" title="真人报价从实际合成开始计时，排队不计时，重试共用上限。改动从下一条报价起生效。">报价生成上限 <input id="voiceQuoteTimeout" type="number" step="1" inputmode="numeric" aria-describedby="voiceTimeoutHint"> 秒</label>
           <label class="voice-timeout" for="voiceChannels">合成通道数
             <select id="voiceChannels" aria-describedby="voiceChannelHint" disabled><option value="1" selected>1 条</option><option value="2">2 条</option></select>
           </label>
@@ -216,8 +315,7 @@
         <small id="voiceChannelHint" role="status" hidden></small>
         <small id="voiceTimeoutHint" role="status" hidden></small>
         <div id="voiceComputeRow" hidden>
-          <label for="voiceCompute">语音生成方式</label>
-          <select id="voiceCompute" aria-describedby="voiceComputeHint" disabled><option value="cpu">CPU 生成</option><option value="cuda">NVIDIA 显卡生成</option></select>
+          <span>NVIDIA 显卡（自动加速）</span>
           <small id="voiceComputeHint" role="status"></small>
         </div>
         <fieldset><legend>场景话术库</legend>
@@ -233,11 +331,12 @@
         </fieldset>
         <details id="voiceStudio"><summary>制作语音与试听</summary>
         <fieldset><legend>声音来源</legend>
-          <select id="voiceModel" aria-label="选择语音模型"><option value="design">VoiceDesign · 提示词设计音色</option><option value="base">Base · 用参考录音生成</option></select>
+          <select id="voiceModel" aria-label="选择语音模型"><option value="design">VoiceDesign · 提示词设计音色</option><option value="base">Base · 选择男声或女声生成</option></select>
           <label id="voiceDesignFields">语气效果提示词
           <textarea id="voiceStyle" rows="2" maxlength="400" aria-label="语气效果提示词">三十五岁左右的男声，中低音，近距离说话。像刚看完一条留言，抬头只回这个人。前半句顺口接过去，关键数字说清楚，说完自然收声。</textarea>
           </label>
           <div id="voiceBaseFields" hidden>
+            <label>本次生成声源<select id="voiceGender"><option value="male">男声 · 原声源</option><option value="female">女声</option></select></label>
             <div class="voice-actions"><button id="voicePickReference" type="button">选择参考 WAV</button><span id="voiceRefName"></span></div>
             <div id="voiceRefSlot"></div>
             <details><summary>参考原话（选填）</summary><textarea id="voiceRefText" aria-label="参考录音的原话（选填）" rows="2" maxlength="400" placeholder="留空只参考音色；填入录音的准确原话，还可以参考这句话的读法。"></textarea></details>
@@ -256,7 +355,7 @@
         <p id="voiceNote" role="status"></p><p id="voicePlaying" role="status"></p>
       </div>
     </details>
-    <details class="settings-group" id="hostGuideSettings">
+    <details class="settings-group" id="hostGuideSettings" data-settings-category="board">
       <summary>主播头像引导</summary>
       <div class="settings-body host-guide-settings">
         <label for="hostGuideInput">引导文案</label>
@@ -272,7 +371,7 @@
         <p id="hostGuideStatus" role="status" hidden></p>
       </div>
     </details>
-    <details class="settings-group"><summary>车型数据</summary>
+    <details class="settings-group" id="catalogSettings" data-settings-category="tools"><summary>车型数据</summary>
     <section class="catalog-update-panel">
       <div class="catalog-update-heading">
         <button id="updateFullCatalog" type="button">后台更新车型库</button>
@@ -287,7 +386,7 @@
     </section>
     </details>
 
-    <details class="settings-group"><summary>估价学习模型</summary>
+    <details class="settings-group" id="learningSettings" data-settings-category="tools"><summary>估价学习数据</summary>
       <div class="settings-body">
         <div class="failure-tools">
           <button type="button" id="quoteModelExport">导出模型</button>
@@ -297,7 +396,55 @@
         <p id="quoteModelStatus" role="status"></p>
       </div>
     </details>
-    <details class="settings-group diagnostics">
+    <details class="settings-group" id="doubaoSettings" data-settings-category="tools">
+      <summary>豆包问答</summary>
+      <div class="settings-body doubao-settings">
+        <div class="doubao-toolbar">
+          <span id="doubaoState" role="status">未连接</span>
+          <button id="doubaoConnect" type="button" title="自动查找并连接本机豆包，必要时重启豆包并开启本机通道">连接</button>
+          <button id="doubaoDisconnect" type="button" hidden>断开</button>
+        </div>
+        <label class="doubao-live"><input id="doubaoLive" type="checkbox" disabled>直播自动回复</label>
+        <details class="doubao-advanced" id="knowledgePanel">
+          <summary>知识库　<small id="knowledgeCount"></small></summary>
+          <div id="knowledgeManager"></div>
+        </details>
+        <details id="doubaoAdvanced" class="doubao-advanced">
+          <summary>更多</summary>
+          <div class="doubao-actions">
+            <button id="doubaoRefresh" type="button">刷新状态</button>
+          </div>
+          <p id="doubaoErrorDetail" hidden></p>
+        </details>
+        <label for="doubaoInitialPrompt">初始提示词 <span class="doubao-note">新建对话时发一次</span></label>
+        <textarea id="doubaoInitialPrompt" rows="3" maxlength="16000" placeholder="背景、角色、回复要求…" title="自动保存；修改后新建对话生效"></textarea>
+        <label for="doubaoRequestTemplate">动态提示词 <span class="doubao-note">每次提问发送</span></label>
+        <textarea id="doubaoRequestTemplate" rows="3" maxlength="16000" placeholder="参考资料：{资料}&#10;前文：{上下文}&#10;本次留言（{观众}）：{留言}" title="可用 {观众}、{留言}、{资料}、{上下文}。昵称取前五个有效字符，不含表情。"></textarea>
+        <p id="doubaoPromptStatus" role="status" hidden></p>
+        <div class="doubao-field-head"><label for="doubaoConversation">对话</label><button id="doubaoNew" type="button">新建</button></div>
+        <div class="doubao-conversation-row">
+          <select id="doubaoConversation" aria-label="选择已有豆包对话"><option value="">选择对话</option></select>
+          <button id="doubaoList" type="button" title="刷新对话列表">刷新</button><button id="doubaoUse" type="button">使用</button>
+        </div>
+        <p id="doubaoSelected" class="doubao-note">未选择对话</p>
+        <label for="doubaoQuestion">提问</label>
+        <textarea id="doubaoQuestion" rows="2" maxlength="16000" placeholder="输入问题…"></textarea>
+        <details class="doubao-advanced">
+          <summary>资料与前文（选填）</summary>
+          <label for="doubaoFacts">资料</label>
+          <textarea id="doubaoFacts" rows="2" maxlength="16000" placeholder="参考价、车况等有用资料…"></textarea>
+          <label for="doubaoContext">前文</label>
+          <textarea id="doubaoContext" rows="2" maxlength="16000" placeholder="同一观众的必要前文…"></textarea>
+        </details>
+        <div class="doubao-send-row"><span id="doubaoTiming"></span><button id="doubaoSend" type="button">发送</button></div>
+        <p id="doubaoMessage" role="status" aria-live="polite"></p>
+        <button id="doubaoChoose" type="button" title="手动选择电脑上已安装的豆包" hidden>选择已安装的豆包</button>
+        <button id="doubaoAcknowledge" type="button" hidden>已核对，继续</button>
+        <pre id="doubaoReply" tabindex="0" aria-label="豆包实际回答"></pre>
+        <details id="doubaoSentRequest" class="doubao-advanced" hidden><summary>发送内容</summary><pre id="doubaoSentText"></pre></details>
+      </div>
+    </details>
+    <details class="settings-group diagnostics" id="logSettings" data-settings-category="tools">
     <summary>运行日志</summary>
     <section class="log-panel">
       <header class="log-header">
@@ -359,21 +506,37 @@
   <script src="./account-identity.js"></script>
   <script src="./account-state.js"></script>
   <script src="./button-loading.js"></script>
+  <script src="./live-connect-wait.js"></script>
   <script src="./right-feedback.js"></script>
   <script src="./board-banner.js"></script>
   <script src="./host-guide.js"></script>
   <script src="./renderer.js"></script>
   <script src="./quote-amount.js"></script>
+  <script src="./quote-conversation.js"></script>
+  <script src="./board-card-settings.js"></script>
   <script src="./board-view.js"></script>
+  <script src="./board-danmaku.js"></script>
   <script src="./board-height.js"></script>
+  <script src="./board-copy.js"></script>
   <script src="./guazi-view.js"></script>
   <script src="./quote-settings-view.js"></script>
+  <script src="./douyin-dm-view.js"></script>
+  <script src="./idle-quote-settings-view.js"></script>
+  <script src="./board-settings-view.js"></script>
   <script src="./quote-model-view.js"></script>
   <script src="./failure-view.js"></script>
   <script src="./voice-playback.js"></script>
+  <script src="./voice-keywords.js"></script>
+  <script src="./doubao-request-queue.js"></script>
+  <script src="./viewer-progress.js"></script>
+  <script src="./live-reply-guard.js"></script>
   <script src="./live-voice.js"></script>
+  <script src="./voice-keyword-editor.js"></script>
+  <script src="./reply-management.js"></script>
   <script src="./voice-view.js"></script>
   <script src="./voice-compute-view.js"></script>
   <script src="./windows-update-view.js"></script>
+  <script src="./settings-nav.js"></script>
+  <script src="./doubao-settings-view.js"></script>
 </body>
 </html>

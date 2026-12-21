@@ -1,9 +1,22 @@
+if (process.argv.includes('--doubao-bridge-worker')) {
+  require('./doubao-standalone').start();
+  return;
+}
 const { app, BrowserWindow, ipcMain, session, dialog, safeStorage, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const accountState = require('./app/account-state');
+const liveConnectWait = require('./app/live-connect-wait');
+const liveAccountWaits = new Set();
+const accountSessionRecovery=require('./app/che300-session-recovery').createSessionRecovery({
+  readSnapshots:()=>readSessionSnapshots(),
+  getCookies:account=>session.fromPartition(account.partition).cookies.get({name:'login_st'}),
+  setCookie:(account,cookie)=>session.fromPartition(account.partition).cookies.set(cookieSetDetails(cookie)),
+  flushCookies:account=>session.fromPartition(account.partition).cookies.flushStore()
+});
 const { resolveDataDirectory, configureWindowsStorage, initializePortableDatabase } = require('./portable-data');
 const appIconPath = path.join(__dirname, 'app', 'icon.png');
+const titlebar = require('./app/window-titlebar');
 const applicationDataDir = resolveDataDirectory({packaged:app.isPackaged, platform:process.platform,
   executable:app.getPath('exe'), projectRoot:__dirname, portableDirectory:process.env.PORTABLE_EXECUTABLE_DIR});
 if (app.isPackaged && process.platform === 'win32') {
@@ -30,11 +43,22 @@ const {ensurePhoneColumn,saveVerifiedPhone}=require('./account-phone-store');
 const { applyCatalogAdditions } = require('./catalog-additions');
 const { randomUUID } = require('node:crypto');
 const { QuoteBoard, boardVoiceLink, makeParser, attemptLiveMatch } = require('./live-board');
+const {AvatarDelivery}=require('./app/queued-avatar');
+const { createCommentClassifier } = require('./app/live-comment-intent');
+const { LiveCommentContext } = require('./app/live-comment-context');
+const { LiveModelRecovery,canIdentify } = require('./app/live-model-match');
 const { registerFailureIpc } = require('./failure-ipc');
 const { reasonLabels: voiceReasonLabels } = require('./app/live-voice');
 const { VoiceLibrary, registerVoiceIpc } = require('./voice-library');
 let voiceLibrary;
+let doubaoFeature;
 const boardSpeech=boardVoiceLink(()=>board,voiceCue);
+const {createLiveInteractions,cachedQuoteComment}=require('./live-interactions');
+const publishInteraction=createLiveInteractions({
+  session:()=>({...getLiveStatus(),active:!!douyinBridgeSession?.active}),
+  emit:event=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('live:interaction',event)},
+  welcome:(room,event)=>voiceCue('welcome',room,event)
+});
 function voiceCue(scene,room,data={}) {
   if (douyinBridgeSession?.active && mainWindow && !mainWindow.isDestroyed()){
     mainWindow.webContents.send('voice:cue',{scene,room,...data});
@@ -48,14 +72,16 @@ const { EmbeddedLogin } = require('./embedded-login');
 const { DouyinBridgeClient } = require('./douyin-bridge');
 const { DouyinBridgeProcess, DouyinBridgeSession, normalizeRoom } = require('./douyin-bridge-process');
 const { createAccountMaintenance } = require('./quote-account-maintenance');
-const { readQuoteInterval, registerQuoteSettingsIpc } = require('./quote-settings');
+const { readQuoteInterval, readHistoryCardCount, registerQuoteSettingsIpc } = require('./quote-settings');
 const { GuaziAccounts, registerGuaziLoginIpc } = require('./guazi-electron');
-const { GuaziService, sourceVehicle } = require('./guazi-service');
+const { GuaziService, sourceVehicle, validMapping } = require('./guazi-service');
 const { QuoteLearning } = require('./quote-learning');
 const { registerQuoteModelIpc } = require('./quote-model-ipc');
 const { QuoteAccountPool } = require('./quote-account-pool');
 const { quoteAvailability } = require('./quote-availability');
 const { QuoteReplay } = require('./quote-replay');
+const {IdleCacheQuotes,createCachedCardReader}=require('./idle-cache-quotes');
+const {readIdleQuoteSettings,registerIdleQuoteSettings}=require('./idle-quote-settings');
 const { CatalogPhotos, localVehiclePhoto, initializeSharedPhotos } = require('./vehicle-photos');
 
 // Windows may freeze fully hidden Chromium windows even when page throttling is disabled.
@@ -111,8 +137,11 @@ let catalogQueue = Promise.resolve();
 const { startMonitor, quoteVoiceAlert } = require('./operational-alerts');
 let monitor;
 let runtimeLogFile;
+let douyinDM;
 let dataStore;
-let board, parseComment, lastTestMatch;
+let board, parseComment, lastTestMatch, avatarDelivery;
+let liveCommentContext,modelRecovery;
+let idleQuotes;
 let guaziAccounts, guaziService, quoteLearning;
 let quotePool, quoteReplay;
 const quoteRecovery=quoteAvailability({getBoard:()=>board,getPool:()=>quotePool,getAccounts:()=>accounts,
@@ -150,7 +179,17 @@ function emitLog(message, details) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:log', entry);
 }
 
+function liveWorkRoom(status){
+  // Once listening, let already accepted work drain through a transport
+  // outage. A saved room at launch is not, by itself, an active session.
+  return douyinBridgeSession?.active&&status.room&&
+    (status.connected||liveCommentContext?.room===status.room)?status.room:'';
+}
 function publishLiveStatus(status) {
+  avatarDelivery?.keepRoom(liveWorkRoom(status));
+  liveCommentContext?.session(liveWorkRoom(status));
+  idleQuotes?.setSession(liveWorkRoom(status));
+  if(!status.connected)idleQuotes?.stop();
   if(douyinBridgeSession?.active)monitor?.capture.status(status,douyinBridge?.socket?.readyState===1);
   else monitor?.capture.select('');
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:status', status);
@@ -160,33 +199,119 @@ function getLiveStatus() {
   return douyinBridgeSession?.snapshot() || { state: 'closed', connected: false, room:'', process:{state:'idle'} };
 }
 
+function quoteProgress(event,stage,reason){
+  if(!boardSpeech.eligible(event.id,event.room))return;
+  voiceCue('quoteState',event.room,{id:event.id,stage,reason});
+}
+
+function quoteMiss(event,result){
+  if(result.ok||result.cancelled)return;
+  const {id,name,room,userId}=event;
+  if(result.ignored){
+    if(result.code==='REPEAT_VIEWER_QUOTE')emitLog('近期重复询价已跳过',{id});
+    quoteProgress(event,'重复询价',result.code);
+    return;
+  }
+  const code=result.separateVehicles?'MULTIPLE_CARS':result.code==='NO_MODEL'?'NO_TRIM':result.code;
+  if(Object.hasOwn(voiceReasonLabels,code)){
+    const ref=event.intent?.ref;
+    const clarify=code==='DATE'||canIdentify(result);
+    if(clarify)liveCommentContext?.awaitDetail(ref,id,code,result.detailText,result.seriesOptions);
+    if(boardSpeech.eligible(id,room))voiceCue('missing',room,{id,name,viewer:userId||'',ref,code,clarify,
+      ...(result.seriesOptions?{choices:result.seriesOptions.choices}:{})});
+  }else quoteProgress(event,'未入队',code);
+  emitLog('直播评论未入队',{id,code:result.code,reason:result.reason});
+  if(dataStore.recordMatchFailure(id,result.code,result.reason)&&mainWindow&&!mainWindow.isDestroyed())
+    mainWindow.webContents.send('live:failures-changed');
+}
+
+async function providerMiss(job,code,retry){
+  const event=modelRecovery?.original(job);
+  if(code!=='NO_MODEL'||!event||job.assumedModel){
+    quoteProgress(job,'估价失败',String(code||'NO_PRICE'));
+    douyinDM?.quoteFailed(job);
+    return;
+  }
+  if(!boardSpeech.eligible(event.id,event.room)){
+    emitLog('直播车型未发豆包',{id:event.id,code:'VOICE_SESSION_INACTIVE'});
+    douyinDM?.quoteFailed(job);
+    return;
+  }
+  const miss={ok:false,code,reason:'估价平台未找到对应车型'};
+  const result=retry?await modelRecovery.resolve(event,miss,retry):miss;
+  if(result.ok)return;
+  douyinDM?.quoteFailed(job);
+  quoteMiss(event,result);
+}
+
 function handleDouyinComment(comment) {
+  idleQuotes?.comment(comment.room);
   if (!String(comment.text || '').trim()) {
     emitLog('收到抖音评论但正文为空，已跳过保存', { room: comment.room, name: comment.name });
     return;
   }
   const {payload,...fields}=comment;
   const id = dataStore.saveLiveComment(fields);
-  const event = { ...fields, id };
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:comment', event);
+  const audioActive=boardSpeech.capture(id,comment.room);
+  const event = { ...fields, id, autoAtReceipt:audioActive };
+  // One route per comment. Keep the original quote path on classifier failure.
+  let prepared,parseError;
+  try {prepared=parseComment(event);}catch(error){parseError=error;}
   try {
-    const parsed = attemptLiveMatch(parseComment,board,event,accepted=>{
-      voiceCue('admitted',comment.room,{viewer:comment.userId||comment.name});
+    const analysis=liveCommentContext?.observe(payload?.identityPending?{...event,identityPending:true}:event,
+      prepared||{ok:false,code:'PARSE_ERROR',reason:parseError?.message});
+    if(analysis){
+      const {category,categoryName,reason,certainty,relation,contextStatus,interveningOtherComments,needsConditionExplanation,mode}=analysis;
+      const result=require('./app/live-comment-context').routeComment(event,analysis,prepared,parseComment);
+      const {ref,previous,parsed,conditionFollowup,purchaseFollowup}=result;
+      const amended=result.update&&board?.amendWaiting(parsed?.job,result.update);
+      const route=amended?(amended.repeat?'repeat':'merged'):result.route;
+      if(route==='merged')liveCommentContext.amended(result.update,amended.id);
+      prepared=parsed;
+      event.intent={category,categoryName,reason,certainty,relation,contextStatus,interveningOtherComments,route,ref,previous,conditionFollowup,purchaseFollowup,
+        ...(route==='merged'?{mergedInto:amended.id}:{}),
+        specialConditions:analysis.specialConditions,needsConditionExplanation,mode,knownVehicle:analysis.knownVehicle,
+        ...(analysis.vehicleComparison?{vehicleComparison:true}:{}),...(analysis.areaVisit?{areaVisit:true}:{})};
+      emitLog('直播留言分类',{id,分类:categoryName,依据:reason,自动播报:audioActive?'已开启':'未开启',
+        前文:contextStatus==='missing-viewer-id'?'缺观众ID，未关联':relation==='linked'?'已关联':relation==='missing-context'?'暂无前文':'新问题',
+        已隔其他观众留言:interveningOtherComments,特殊车况:event.intent.specialConditions,
+        模式:route==='quote'?'估价':route==='repeat'?'重复询价':route==='merged'?'并入待播报价':'评论回复',
+        ...(route==='merged'?{报价ID:amended.id}:{})});
+    }
+  }catch(error){emitLog('直播留言分类记录失败，保留原报价流程',{id,message:error.message});}
+  if(!event.intent&&prepared?.ok)event.intent={route:'quote'};
+  publishInteraction(event);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:comment', event);
+  if(['reply','repeat','merged'].includes(event.intent?.route))return;
+  try {
+    const admitted=accepted=>{
+      douyinDM?.admit(accepted);
+      // A masked nickname isn't a receipt: another viewer with the same
+      // name must not cancel a pending question about the missing model.
+      if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{viewer:comment.userId||''});
       // An optional image must never delay or invalidate an admitted quote.
       try {
         const avatar=payload?.avatarUrl || payload?.avatar_url || payload?.avatar;
-        if(!avatar || !applyQueuedAvatar({...accepted,avatar})) douyinBridgeProcess?.requestQueuedAvatar(accepted);
-      } catch(e){emitLog('已入队，忽略头像处理异常',{id,message:e.message});}
-    });
-    if (parsed.code==='REPEAT_VIEWER_QUOTE') emitLog('近期重复询价已跳过',{id});
-    if (!parsed.ok && !parsed.ignored) {
-      if (Object.hasOwn(voiceReasonLabels,parsed.code))
-        voiceCue('missing',comment.room,{name:comment.name,viewer:comment.userId||comment.name,code:parsed.separateVehicles?'MULTIPLE_CARS':parsed.code});
-      emitLog('直播评论未入队', { id, code: parsed.code, reason: parsed.reason });
-      if(dataStore.recordMatchFailure(id,parsed.code,parsed.reason) && mainWindow && !mainWindow.isDestroyed())
-        mainWindow.webContents.send('live:failures-changed');
+        avatarDelivery?.track(accepted,avatar);
+        douyinBridgeProcess?.requestQueuedAvatar(accepted);
+      } catch{emitLog('直播头像',{id,阶段:'发送入队回执异常'});}
+    };
+    const parsed = attemptLiveMatch(()=>{if(parseError)throw parseError;return prepared;},board,event,admitted);
+    if(parsed.ok){
+      if(prepared.job.reprice)liveCommentContext?.correcting(prepared.job);
+      else modelRecovery?.track(prepared.job,event);
     }
-  } catch (e) { emitLog('处理直播评论或写入未入队记录失败', { id, message:e.message }); }
+    else if(parsed.trimMismatch){
+      // The series is known. Re-identifying its spelling cannot validate an
+      // incompatible trim, and would allow the initial default trim back in.
+      liveCommentContext?.invalidTrim(event.intent?.ref,id);
+      quoteMiss(event,parsed);
+    }else if(canIdentify(parsed)&&modelRecovery&&audioActive){
+      void modelRecovery.resolve(event,parsed,job=>attemptLiveMatch(()=>({ok:true,job}),board,event,admitted))
+        .then(result=>quoteMiss(event,result))
+        .catch(e=>emitLog('处理未识别车型失败',{id,message:e.message}));
+    }else quoteMiss(event,parsed);
+  } catch (e) { voiceCue('quoteState',comment.room,{id,stage:'估价失败'});emitLog('处理直播评论或写入未入队记录失败', { id, message:e.message }); }
   emitLog('收到抖音直播评论', {
     room: comment.room,
     name: comment.name,
@@ -196,7 +321,9 @@ function handleDouyinComment(comment) {
 
 async function startDouyinBridge(room) {
   const intent=++liveConnectIntent;
-  const access=await checkLiveAccounts();
+  let access;
+  try{access=await checkLiveAccounts();}
+  catch(error){if(intent!==liveConnectIntent)return getLiveStatus();throw error;}
   if(intent!==liveConnectIntent)return getLiveStatus();
   if(!access.ok)throw Error('LIVE_ACCOUNT_REQUIRED: '+access.message);
   monitor?.capture.select(room);
@@ -206,24 +333,63 @@ async function startDouyinBridge(room) {
 }
 
 async function checkLiveAccounts(){
-  let access=accountState.connectionAccess(quotePool?.snapshot());
+  const getAccess=()=>accountState.connectionAccess(quotePool?.snapshot());
+  const access=getAccess();
   if(access.ok)return access;
   // Reuse checks already running at startup; never consume a quote to test login.
-  await Promise.allSettled([startupAccountVerification,guaziSessionRestore,...accounts.map(a=>a.checkPromise).filter(Boolean)]);
-  return accountState.connectionAccess(quotePool?.snapshot());
+  const checks=[{label:'车300启动登录检查',promise:startupAccountVerification},
+    {label:'瓜子登录恢复',promise:guaziSessionRestore},
+    ...accounts.filter(a=>a.checkPromise).map((a,index)=>({label:`车300账号检查 ${index+1}`,promise:a.checkPromise}))];
+  const scope=liveConnectWait.createScope(),started=Date.now();liveAccountWaits.add(scope);
+  emitLog('连接前检查登录账号',{checks:checks.map(check=>check.label)});
+  try{
+    const result=await liveConnectWait.waitForAccounts({getAccess,checks,scope,
+      onProgress:(stage,state)=>emitLog('连接前账号检查阶段结束',{stage,state,elapsedMs:Date.now()-started})});
+    emitLog('连接前账号检查结束',{ok:result.ok,elapsedMs:Date.now()-started});
+    return result;
+  }catch(error){
+    emitLog(error.code==='LIVE_CONNECT_CANCELLED'?'连接前账号检查已取消':'连接前账号检查未完成',
+      {code:error.code,message:error.message,pendingChecks:error.pendingChecks,elapsedMs:Date.now()-started});
+    if(error.code==='LIVE_ACCOUNT_CHECK_TIMEOUT')return {ok:false,code:error.code,message:error.message};
+    throw error;
+  }finally{liveAccountWaits.delete(scope);scope.cancel();}
+}
+
+function cancelLiveConnection(){
+  liveCommentContext?.session('');
+  idleQuotes?.stop();
+  const room=getLiveStatus().room;
+  ++liveConnectIntent;
+  for(const scope of liveAccountWaits)scope.cancel();
+  if(room){
+    const pending=(board?.pending.filter(j=>j.room===room).length||0)+Number(board?.current?.room===room);
+    const priced=board?.staged.filter(j=>j.room===room).length||0;
+    const stopped=board?.cancelRoom(room)||0;
+    boardSpeech.reset();
+    emitLog('手动断开直播，停止本场未展示报价',{count:stopped,未拿到价:pending,已拿价待上卡:priced});
+  }
+  return douyinBridgeSession.disconnect();
 }
 
 function initializeQuoteBoard() {
   const started=Date.now();
   parseComment = makeParser(dataStore.db);
   parseComment.warm();
+  try {
+    const catalog=dataStore.db.prepare("SELECT DISTINCT s.name,b.name brand FROM series s JOIN brands b ON s.category=b.category AND s.brand_id=b.id WHERE s.category='passenger'").all();
+    const places=dataStore.db.prepare('SELECT name FROM cities UNION SELECT name FROM provinces').all().map(r=>r.name);
+    liveCommentContext=new LiveCommentContext({classify:createCommentClassifier({catalog,places})});
+    modelRecovery=new LiveModelRecovery({db:dataStore.db,parse:parseComment,context:liveCommentContext,
+      recognizer:()=>doubaoFeature?.recognizer(),progress:quoteProgress,log:emitLog});
+  }catch(error){emitLog('直播留言分类初始化失败，保留原报价流程',{message:error.message});}
   const parsed=Date.now();
   initializeSharedPhotos(dataStore);
   emitLog('直播报价预备完成',{车型目录毫秒:parsed-started,历史车图毫秒:Date.now()-parsed});
   const history=require('./live-board-history');
-  let restored=[];try{restored=history.load(dataStore,runtimeLogFile)}catch(e){emitLog('读取上次直播报价失败',{message:e.message})}
+  const historyCardCount=readHistoryCardCount(dataStore);
+  let restored=[];try{restored=history.load(dataStore,runtimeLogFile,Math.max(5,historyCardCount+1))}catch(e){emitLog('读取上次直播报价失败',{message:e.message})}
   board = new QuoteBoard({
-    restored,
+    restored,historyCardCount,
     queueEvent:event=>monitor?.queue(event),
     readCachedPhoto:url=>dataStore.getVehiclePhoto(url),
     holdMs: readQuoteInterval(dataStore) * 1000,
@@ -232,15 +398,32 @@ function initializeQuoteBoard() {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:board', snapshot);
     },
     prepareVoice:boardSpeech.prepare,
+    superseded:card=>{
+      voiceCue('withdrawQuote',card.room,{id:card.id});
+      douyinDM?.quoteFailed(card);
+    },
+    priced:card=>{
+      emitLog('直播报价已取得',{id:card.id,自动播报:boardSpeech.eligible(card.id,card.room)?'已开启':'未开启'});
+      try{liveCommentContext?.quote(card);}catch(error){emitLog('记录短期估价上下文失败',{id:card.id,message:error.message});}
+      douyinDM?.priced(card);
+    },
+    quoteFailed:(card,code,retry)=>{
+      void providerMiss(card,code,retry).catch(e=>emitLog('处理估价失败回执异常',{id:card.id,message:e.message}));
+    },
     completed:(finished,cards,held)=>{
       boardSpeech.feature(finished,held);
-      try{history.save(dataStore,cards)}catch(e){emitLog('保存直播报价卡片失败',{id:finished.id,message:e.message})}
+      const interaction=cachedQuoteComment(finished);if(interaction)publishInteraction(interaction);
+      if(finished.origin!=='idle-cache')try{history.save(dataStore,cards)}catch(e){emitLog('保存直播报价卡片失败',{id:finished.id,message:e.message})}
     },
     log: (id, message) => emitLog('直播报价跳过', {id,message}),
     quote: requestLiveQuote
   });
+  idleQuotes=new IdleCacheQuotes({board,settings:readIdleQuoteSettings(dataStore),
+    readCache:createCachedCardReader(dataStore.db,url=>dataStore.getVehiclePhoto(url),
+      (input,q)=>validMapping(dataStore.db,sourceVehicle(dataStore,input),input,q)),log:emitLog});
 }
-function requestLiveQuote(input, { strictProvider = false, provider, requestScope } = {}) {
+function requestLiveQuote(input, { strictProvider = false, provider, requestScope, requiredModelYear } = {}) {
+  if(requiredModelYear)input={...input,requiredModelYear};
   return serializeBrowserWork(async () => {
     const scope = requestScope || new RequestScope('live');
     const timeout = setTimeout(() => scope.cancel(), 90000);
@@ -297,22 +480,30 @@ function testCommentQuote(ticket) {
   return requestLiveQuote({...lastTestMatch.input},{strictProvider:true});
 }
 
-function applyQueuedAvatar(msg) {
-  if(!board?.setQueuedAvatar(msg)) return false;
-  try {dataStore.db.prepare('UPDATE live_comments SET avatar_url=? WHERE id=? AND room=?').run(msg.avatar,msg.id,msg.room);}
-  catch(e){emitLog('已入队，头像未保存',{id:msg.id,message:e.message});}
-  return true;
-}
-
 function initializeDouyinBridge() {
+  avatarDelivery=new AvatarDelivery({board,db:dataStore.db,log:emitLog});
   const bridgeDataDirectory = path.join(path.dirname(runtimeLogFile), 'douyin-bridge');
   douyinBridgeProcess = new DouyinBridgeProcess({
     dataDirectory: bridgeDataDirectory,
-    onQueuedAvatar: applyQueuedAvatar,
+    onQueuedAvatar: msg=>avatarDelivery.receive(msg),
+    onViewerIdentity:identity=>douyinDM?.identity(identity),
     onOutput: (line, channel) => emitLog(channel === 'stderr' ? '抖音桥错误' : '抖音桥日志', { message: line }),
     onStatus: status => publishLiveStatus(getLiveStatus())
   });
   douyinBridge = new DouyinBridgeClient({
+    onEvent:event=>{
+      if(event.type==='comment-identity'){
+        if(!douyinBridgeSession?.active)return;
+        const id=liveCommentContext?.bindIdentity(event,(key,receipt,ref)=>
+          board?.bindQuoteRef(key,event.eventId,receipt,ref));
+        if(id){
+          voiceCue('identity',event.room,{id,userId:event.userId});
+          if(dataStore.bindLiveCommentIdentity(id,event.room,event.userId))emitLog('补齐直播留言账号ID',{id});
+        }
+        return;
+      }
+      if(event.type!=='comment')publishInteraction(event);
+    },
     onComment: comment => { if (douyinBridgeSession?.active) handleDouyinComment(comment); },
     onStatus: status => {
       publishLiveStatus(getLiveStatus());
@@ -392,9 +583,8 @@ function createMainWindow() {
     fullscreenable: true,
     title: app.getName(),
     icon: appIconPath,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 15, y: 15 },
-    backgroundColor: '#f2f2f2',
+    ...titlebar.options(process.platform),
+    ...require('./app/background-opacity').windowOptions(),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -403,9 +593,10 @@ function createMainWindow() {
     }
   });
 
+  titlebar.bind(mainWindow, process.platform);
   quitPolicy.bindMain(mainWindow);
   monitor?.bind(mainWindow);
-  const resetBoardVoice=()=>{if(!quitPolicy.exiting){boardSpeech.reset();voiceLibrary?.endLive()}};
+  const resetBoardVoice=()=>{doubaoFeature?.resetLive();if(!quitPolicy.exiting){boardSpeech.reset();voiceLibrary?.endLive()}};
   mainWindow.webContents.on('did-start-navigation',(_e,_url,inPlace,main)=>{if(main&&!inPlace)resetBoardVoice()});
   mainWindow.webContents.on('render-process-gone',resetBoardVoice);
   mainWindow.webContents.once('destroyed',resetBoardVoice);
@@ -583,17 +774,21 @@ function sessionSnapshotFile() {
 }
 
 function readSessionSnapshots() {
+  if(!fs.existsSync(sessionSnapshotFile()))return {};
+  if(!safeStorage.isEncryptionAvailable())throw Object.assign(new Error('本机登录备份暂不可读取，请稍后刷新；原备份已保留。'),{code:'SESSION_STORAGE_LOCKED'});
   try {
-    if (!safeStorage.isEncryptionAvailable() || !fs.existsSync(sessionSnapshotFile())) return {};
-    return JSON.parse(safeStorage.decryptString(fs.readFileSync(sessionSnapshotFile())));
+    const snapshots=JSON.parse(safeStorage.decryptString(fs.readFileSync(sessionSnapshotFile())));
+    if(!snapshots||typeof snapshots!=='object'||Array.isArray(snapshots))throw Error('Invalid session backup');
+    return snapshots;
   } catch (error) {
-    emitLog('读取本机登录状态失败', { message: error.message });
-    return {};
+    // Do not replace an unreadable backup with an empty object: a subsequent
+    // login/save would overwrite the saved sessions for every other account.
+    throw Object.assign(new Error('本机登录备份读取或解密失败，原文件已保留；请稍后刷新。'),{code:'SESSION_BACKUP_READ_FAILED'});
   }
 }
 
 function writeSessionSnapshots(snapshots) {
-  if (!safeStorage.isEncryptionAvailable()) return;
+  if (!safeStorage.isEncryptionAvailable()) throw Object.assign(new Error('本机登录信息暂未保存，请稍后重试；原备份已保留。'),{code:'SESSION_STORAGE_LOCKED'});
   fs.mkdirSync(path.dirname(sessionSnapshotFile()), { recursive: true });
   fs.writeFileSync(sessionSnapshotFile(), safeStorage.encryptString(JSON.stringify(snapshots)));
 }
@@ -623,16 +818,10 @@ async function saveAccountSession(accountId, partition) {
 }
 
 async function restoreAccountSessions() {
-  const snapshots = readSessionSnapshots();
   for (const account of accounts) {
-    const saved = snapshots[account.id];
-    if (!Array.isArray(saved) || !saved.length) continue;
-    const accountCookies = session.fromPartition(account.partition).cookies;
-    for (const cookie of saved) {
-      try { await accountCookies.set(cookieSetDetails(cookie)); }
-      catch (error) { emitLog('恢复部分登录状态失败', { account: account.label, message: error.message }); }
-    }
-    await accountCookies.flushStore();
+    const version=account.validationVersion||0;
+    try{await accountSessionRecovery.ensure(account,{isCurrent:()=>accounts.includes(account)&&!account.deleting&&!account.loginInProgress&&(account.validationVersion||0)===version});}
+    catch(error){emitLog('恢复本机账号登录信息未完成',{account:account.label,code:error.code,message:error.message});}
   }
 }
 
@@ -731,12 +920,13 @@ async function openChe300Login(targetUrl) {
   loginPhone = '';
   loginPhoneAccountId = currentAccountId;
   sessionVerified = false;
+  // Invalidate older checks/restores before clearing cookies for a fresh login.
+  reportAuthState('login-required');
   try {
     await clearStaleLoginSession();
   } catch (error) {
     emitLog('清除旧登录凭据失败', { message: error.message });
   }
-  reportAuthState('login-required');
   loginCompletion = new Promise((resolve) => {
     resolveLoginCompletion = resolve;
   });
@@ -2028,7 +2218,8 @@ function accountSnapshot() {
     phone: normalizePhone(account.phone), phoneMask: account.phoneMask || '', everAuthenticated:accountState.hasLoginHistory(account),
     requests: account.requests, totalRequests: account.totalRequests,
     status: account.status, cooldownUntil: account.cooldownUntil || 0,
-    hasSession: account.hasSession, loginInProgress: Boolean(account.loginInProgress)
+    hasSession: account.hasSession, loginInProgress: Boolean(account.loginInProgress),
+    checking:Boolean(account.checking),lastCheckMessage:account.lastCheckMessage||'',lastCheckCode:account.lastCheckCode||''
   }));
 }
 
@@ -2187,6 +2378,7 @@ async function probeAccount(account, budget = 10000, force = false) {
   if (account.deleting || !accounts.includes(account)) return false;
   if (account.cooldownUntil > Date.now()) {
     account.status = 'cooldown';
+    account.lastCheckCode='ACCOUNT_RESTRICTED';account.lastCheckMessage='检查完成：账号仍在限制期，限制解除后再刷新。';
     publishAccounts();
     return false;
   }
@@ -2202,14 +2394,20 @@ async function probeAccount(account, budget = 10000, force = false) {
   const isCurrent = () => (account.validationVersion || 0) === version && !account.loginInProgress;
   const work = async () => {
     let probe;
+    const scope=liveConnectWait.createScope();
     account.lastCheckAt = Date.now();
     const deadline = Date.now() + budget;
+    const waitStep=task=>scope.wait(task,{timeoutMs:Math.max(1,deadline-Date.now()),code:'ACCOUNT_CHECK_TIMEOUT',message:'账号检查超时，尚未确认登录状态，请稍后刷新。'});
     try {
       if (!isCurrent()) return account.status === 'authenticated';
-      account.hasSession = await partitionHasValidLoginCookie(account.partition);
+      account.checkScope=scope;account.checking=true;account.lastCheckMessage='正在检查登录状态…';account.lastCheckCode='CHECKING';publishAccounts();
+      const recovery=await waitStep(()=>accountSessionRecovery.ensure(account,{timeoutMs:Math.max(1,deadline-Date.now()),isCurrent}));
+      if(!isCurrent())return account.status==='authenticated';
+      account.hasSession = recovery.present;
       if (!account.hasSession) {
         account.status = 'signed-out';
         account.checkedAt = 0;
+        account.lastCheckMessage=recovery.message;account.lastCheckCode='NO_LOCAL_SESSION';
         publishAccounts();
         return false;
       }
@@ -2219,25 +2417,31 @@ async function probeAccount(account, budget = 10000, force = false) {
         partition: account.partition, backgroundThrottling: false, paintWhenInitiallyHidden: true,
         contextIsolation: true, nodeIntegration: false, sandbox: true
       } });
-      await loadChe300Page(probe, 'https://www.che300.com/pinggu?city=3&_session_check=' + Date.now(), Math.min(12000, budget));
-      await waitForPageCondition(probe,
-        "location.hostname === 'login.che300.com' || document.body.innerText.includes('退出') || [...document.querySelectorAll('input')].some(node => node.getClientRects().length && (node.placeholder || '').includes('手机号'))", Math.max(1, deadline - Date.now()));
-      const state = await loginPageState(probe);
+      await waitStep(()=>loadChe300Page(probe, 'https://www.che300.com/pinggu?city=3&_session_check=' + Date.now(), Math.max(1,deadline-Date.now())));
+      await waitStep(()=>waitForPageCondition(probe,
+        "location.hostname === 'login.che300.com' || document.body.innerText.includes('退出') || [...document.querySelectorAll('input')].some(node => node.getClientRects().length && (node.placeholder || '').includes('手机号'))", Math.max(1, deadline - Date.now())));
+      const state = await waitStep(()=>loginPageState(probe));
       if (!isCurrent()) return account.status === 'authenticated';
       const verified = Boolean(state && new URL(state.url).hostname === 'www.che300.com' && state.hasLogout && !state.hasPhoneInput);
       account.status = verified
         ? (account.cooldownUntil > Date.now() ? 'cooldown' : 'authenticated')
         : 'expired';
       account.checkedAt = verified ? Date.now() : 0;
+      account.lastCheckCode=account.status==='cooldown'?'ACCOUNT_RESTRICTED':verified?'AUTHENTICATED':'LOGIN_REQUIRED';
+      account.lastCheckMessage=account.status==='cooldown'?'检查完成：登录有效，但账号处于限制期。':verified?(recovery.restored?'检查完成：已恢复本机登录信息，并通过平台登录验证。':'检查完成：账号已登录，可用于估价。'):'检查完成：平台当前未确认登录，请点击“登录”。';
       return verified;
     } catch (error) {
       if (isCurrent()) {
-        account.status = account.hasSession ? 'unknown' : 'signed-out';
+        account.status = 'unknown';
+        account.lastCheckCode=error.code||'ACCOUNT_CHECK_FAILED';
+        account.lastCheckMessage=error.code?error.message:'本次登录检查未完成，请稍后刷新；详细原因见运行日志。';
         if (previousStatus !== 'authenticated') account.checkedAt = 0;
       }
       emitLog('账号状态暂时无法确认', { account: account.label, message: error.message });
       return false;
     } finally {
+      scope.cancel();
+      if(account.checkScope===scope){account.checking=false;delete account.checkScope;}
       if (probe && !probe.isDestroyed()) probe.destroy();
       if (isCurrent() && account.id === currentAccountId) sessionVerified = account.status === 'authenticated';
       publishAccounts();
@@ -2252,7 +2456,9 @@ async function refreshAccount(id) {
   if (!account || account.deleting) return accountSnapshot();
   if (account.loginInProgress) return accountSnapshot();
   emitLog('主动验证账号登录态', { account: account.label });
+  const started=Date.now();
   await probeAccount(account, 12000, true);
+  emitLog('账号刷新完成',{account:account.label,status:account.status,code:account.lastCheckCode,message:account.lastCheckMessage,elapsedMs:Date.now()-started});
   return accountSnapshot();
 }
 
@@ -2295,15 +2501,48 @@ async function getSessionState() {
 }
 
 app.whenReady().then(async () => {
+  doubaoFeature=require('./doubao-feature').registerDoubao({ipcMain,getWindow:()=>mainWindow,directory:applicationDataDir,app,log:emitLog,
+    latestCommentId:()=>boardSpeech.latestCommentId,
+    choosePath:async()=>{
+      const result=await dialog.showOpenDialog(mainWindow,{title:'选择豆包应用',properties:['openFile'],
+        filters:[{name:'豆包',extensions:process.platform==='darwin'?['app']:['exe']}]});
+      return result.canceled?'':result.filePaths[0];
+    }});
   panelDialog=require('./right-dialog').createRightDialog({ipcMain,nativeDialog:dialog,getWindow:()=>mainWindow});
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIconPath);
   monitor=startMonitor(applicationDataDir,emitLog);
   ipcMain.on('health:pong',event=>monitor?.pong(event));
   initializeDataStore();
+  try{douyinDM=require('./douyin-dm-feature').createDMFeature({ipc:ipcMain,store:dataStore,directory:applicationDataDir,crypto:safeStorage,log:emitLog,getWindow:()=>mainWindow});}
+  catch{emitLog('私信组件初始化未完成，估价功能不受影响');}
   require('./windows-update').registerWindowsUpdater({app,ipcMain,net:require('electron').net,getWindow:()=>mainWindow,store:dataStore,dir:applicationDataDir});
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
-    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,panelDialog,emitLog,p=>monitor?.alert(quoteVoiceAlert(p)));
+    try{
+      const count=voiceLibrary.installKeywordPack();
+      if(count)emitLog('已导入女声关键词回复',{录音:count});
+    }catch(e){emitLog('关键词回复包导入失败，原话术库保留',{原因:e.message});}
+    try{
+      const count=voiceLibrary.installQuickReplies();
+      if(count)emitLog('已更新女声固定回复',{录音:count});
+    }catch(e){emitLog('固定回复导入失败，原话术库保留',{原因:e.message});}
+    try{
+      const count=voiceLibrary.installIdentityReplies();
+      if(count)emitLog('已导入私信身份核实话术',{录音:count});
+    }catch(e){emitLog('身份核实话术导入失败，原话术库保留',{原因:e.message});}
+    try{
+      const count=voiceLibrary.installOpeningPack();
+      if(count)emitLog('已导入女声开场介绍',{录音:count});
+    }catch(e){emitLog('开场介绍导入失败，原话术库保留',{原因:e.message});}
+    try{
+      const count=voiceLibrary.installReminderPack();
+      if(count)emitLog('已导入点名提醒',{录音:count});
+    }catch(e){emitLog('提醒录音导入失败，原话术库保留',{原因:e.message});}
+    registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,panelDialog,emitLog,p=>{
+      monitor?.alert(quoteVoiceAlert(p));
+      if(p.stage==='开始播放')board?.voiceStarted(p.quoteId);
+      if(p.stage==='播完')liveCommentContext?.spoken(p.quoteId);
+    });
   } catch (error) {
     // Preserve damaged or read-only operator data without taking the quote board down.
     emitLog('语音库未打开，估价功能不受影响',{message:error.message});
@@ -2322,9 +2561,20 @@ app.whenReady().then(async () => {
   ipcMain.handle('live:test-match', (_event,text) => testCommentMatch(text));
   ipcMain.handle('live:test-quote', (_event,ticket) => testCommentQuote(ticket));
   ipcMain.handle('live:board', () => board.snapshot());
+  ipcMain.on('live:avatar-failed',(e,p)=>{
+    if(p&&e.sender===mainWindow?.webContents&&e.senderFrame===e.sender.mainFrame)avatarDelivery?.imageFailed(p);
+  });
+  ipcMain.handle('live:reply-context',(e,p)=>{
+    if(e.sender!==mainWindow?.webContents||e.senderFrame!==e.sender.mainFrame)return {};
+    return liveCommentContext?.replyContext(p)||{};
+  });
+  ipcMain.on('live:answered',(e,p)=>{
+    if(e.sender===mainWindow?.webContents&&e.senderFrame===e.sender.mainFrame)liveCommentContext?.answered(p);
+  });
   ipcMain.on('live:board-voice',(e,p)=>{
     if(e.sender!==mainWindow?.webContents||e.senderFrame!==e.sender.mainFrame)return;
     boardSpeech.receive(p);
+    if(p?.type==='room'&&typeof p.room==='string')emitLog('直播自动播报状态',{状态:p.room?'已开启':'未开启'});
   });
   // Supply readable pixels for a CDN thumbnail without changing renderer CORS policy.
   // Accept only the current job ID, never a URL from the renderer.
@@ -2354,11 +2604,12 @@ app.whenReady().then(async () => {
     return guaziAccounts.login(id);
   });
   registerQuoteSettingsIpc(ipcMain, dataStore, board);
+  registerIdleQuoteSettings(ipcMain,dataStore,idleQuotes);
   registerQuoteModelIpc(ipcMain, panelDialog, ()=>mainWindow, quoteLearning, applicationDataDir);
   ipcMain.handle('live:status', getLiveStatus);
   ipcMain.handle('live:check-accounts', checkLiveAccounts);
   ipcMain.handle('live:connect', connectDouyinBridge);
-  ipcMain.handle('live:disconnect', () => {++liveConnectIntent;return douyinBridgeSession.disconnect();});
+  ipcMain.handle('live:disconnect', cancelLiveConnection);
   ipcMain.handle('live:set-room', (_event, room) => setDouyinRoom(room));
   ipcMain.handle('live:comments', (_event, limit) => dataStore.listLiveComments(limit));
   registerFailureIpc(ipcMain,panelDialog,()=>mainWindow,dataStore);
@@ -2439,6 +2690,9 @@ app.whenReady().then(async () => {
 const quitPolicy = require('./windows-quit').windowQuitPolicy({
   app, platform: process.platform, windows: () => BrowserWindow.getAllWindows(),
   tasks: [
+    ['停止豆包独立连接', () => doubaoFeature?.close()],
+    ['停止估价私信', () => douyinDM?.close()],
+    ['停止空闲自动报价', () => idleQuotes?.stop()],
     ['停止飞书告警', () => monitor?.close()],
     ['停止报价恢复', () => quoteRecovery.close()],
     ['停止语音子进程', () => voiceLibrary?.close()],

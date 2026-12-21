@@ -2,7 +2,35 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 ipcRenderer.on('health:ping',()=>ipcRenderer.send('health:pong'));
 
+if (process.platform === 'win32' && process.isMainFrame) {
+  window.addEventListener('DOMContentLoaded', () => {
+    const controls = document.getElementById('windowsTitlebarControls');
+    if (!controls) return;
+    const toggle = controls.querySelector('[data-window-action="toggle-maximize"]');
+    ipcRenderer.on('titlebar:maximized', (_event, maximized) => {
+      toggle.dataset.maximized = String(maximized);
+      toggle.title = maximized ? '还原' : '最大化';
+      toggle.setAttribute('aria-label', toggle.title);
+    });
+    for (const button of controls.querySelectorAll('button')) {
+      button.addEventListener('click', () => ipcRenderer.send('titlebar:action', button.dataset.windowAction));
+    }
+    controls.parentElement.removeAttribute('aria-hidden');
+    controls.hidden = false;
+  }, { once: true });
+}
+
 contextBridge.exposeInMainWorld('desktop', {
+  doubao:{status:()=>ipcRenderer.invoke('doubao:status'),open:input=>ipcRenderer.invoke('doubao:open',input),
+    live:enabled=>ipcRenderer.invoke('doubao:live',enabled),
+    knowledge:()=>ipcRenderer.invoke('doubao:knowledge'),editKnowledge:input=>ipcRenderer.invoke('doubao:editKnowledge',input),
+    ask:input=>ipcRenderer.invoke('doubao:ask',input),close:()=>ipcRenderer.invoke('doubao:close'),
+    choose:()=>ipcRenderer.invoke('doubao:choose'),conversations:()=>ipcRenderer.invoke('doubao:conversations'),
+    select:input=>ipcRenderer.invoke('doubao:select',input),acknowledge:()=>ipcRenderer.invoke('doubao:acknowledge'),
+    configure:input=>ipcRenderer.invoke('doubao:configure',input),create:()=>ipcRenderer.invoke('doubao:create')},
+  douyinDM:{state:()=>ipcRenderer.invoke('douyin-dm:state'),open:()=>ipcRenderer.invoke('douyin-dm:open'),
+    verify:()=>ipcRenderer.invoke('douyin-dm:verify'),save:value=>ipcRenderer.invoke('douyin-dm:settings',value),
+    onState:cb=>ipcRenderer.on('douyin-dm:state',(_event,value)=>cb(value))},
   rightDialog:{onShow:cb=>ipcRenderer.on('right-dialog:show',(_event,data)=>cb(data)),reply:(id,response)=>ipcRenderer.send('right-dialog:reply',{id,response})},
   winUpdate:process.platform==='win32'?{
     state:()=>ipcRenderer.invoke('win-update:state'),check:()=>ipcRenderer.invoke('win-update:check'),
@@ -11,16 +39,19 @@ contextBridge.exposeInMainWorld('desktop', {
   }:null,
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   getVoiceCompute: ()=>ipcRenderer.invoke('voice:compute'),
-  setVoiceCompute: mode=>ipcRenderer.invoke('voice:set-compute',mode),
   onVoiceCompute: cb=>ipcRenderer.on('voice:compute-changed',(_event,status)=>cb(status)),
   setVoiceChannels: count=>ipcRenderer.invoke('voice:set-channels',count),
   onVoiceChannels: cb=>ipcRenderer.on('voice:channels-changed',(_event,status)=>cb(status)),
   warmVoice: p=>ipcRenderer.invoke('voice:warm',p),
   boardVoice: p=>ipcRenderer.send('live:board-voice',p),
+  liveReplyContext: p=>ipcRenderer.invoke('live:reply-context',p),
+  liveAnswered: p=>ipcRenderer.send('live:answered',p),
   makeLiveVoice: p=>ipcRenderer.invoke('voice:make-live',p),
   traceLiveQuote: p=>ipcRenderer.invoke('voice:quote-trace',p),
   traceLiveStock: p=>ipcRenderer.invoke('voice:stock-trace',p),
+  traceViewerReply: p=>ipcRenderer.invoke('voice:viewer-trace',p),
   dropLiveVoice: id=>ipcRenderer.invoke('voice:drop-live',id),
+  yieldWaitingReply: ids=>ipcRenderer.invoke('voice:yield-waiting-reply',ids),
   endLiveVoices: ()=>ipcRenderer.invoke('voice:end-live'),
   getVoices: () => ipcRenderer.invoke('voice:get'),
   generateVoice: p => ipcRenderer.invoke('voice:generate',p),
@@ -28,9 +59,12 @@ contextBridge.exposeInMainWorld('desktop', {
   getVoiceProgress: () => ipcRenderer.invoke('voice:progress-get'),
   onVoiceProgress: cb => ipcRenderer.on('voice:progress',(_event,p)=>cb(p)),
   saveVoiceRefText: (id,text) => ipcRenderer.invoke('voice:reference-text',{id,text}),
-  chooseVoiceReference: () => ipcRenderer.invoke('voice:reference'),
+  chooseVoiceReference: slot => ipcRenderer.invoke('voice:reference',slot),
   voiceReferenceAudio: id => ipcRenderer.invoke('voice:reference-audio',id),
   editVoice: p => ipcRenderer.invoke('voice:edit',p),
+  previewReply: p => ipcRenderer.invoke('voice:preview-reply',p),
+  saveReply: p => ipcRenderer.invoke('voice:save-reply',p),
+  clearReplyPreview: session => ipcRenderer.invoke('voice:clear-reply',session),
   importVoice: (scene,reason) => ipcRenderer.invoke('voice:import',scene?{scene,reason}:undefined),
   exportVoice: clip => ipcRenderer.invoke('voice:export',clip),
   voiceAudio: id => ipcRenderer.invoke('voice:audio',id),
@@ -80,12 +114,16 @@ contextBridge.exposeInMainWorld('desktop', {
   testCommentMatch: text => ipcRenderer.invoke('live:test-match', text),
   testCommentQuote: ticket => ipcRenderer.invoke('live:test-quote', ticket),
   getQuoteBoard: () => ipcRenderer.invoke('live:board'),
+  avatarFailed: (id,eventId) => ipcRenderer.send('live:avatar-failed',{id,eventId}),
   getFeaturedPhoto: id => ipcRenderer.invoke('live:featured-photo', id),
   resumeQuotes: () => ipcRenderer.invoke('live:resume-quotes'),
   exportQuoteModel: () => ipcRenderer.invoke('quote-model:export'),
   importQuoteModel: () => ipcRenderer.invoke('quote-model:import'),
   getQuoteSettings: () => ipcRenderer.invoke('live:quote-settings'),
+  getIdleQuoteSettings: () => ipcRenderer.invoke('live:idle-quote-settings'),
+  setIdleQuoteSettings: settings => ipcRenderer.invoke('live:set-idle-quote-settings', settings),
   setQuoteInterval: seconds => ipcRenderer.invoke('live:set-quote-interval', seconds),
+  setHistoryCardCount: count => ipcRenderer.invoke('live:set-history-card-count', count),
   onQuoteBoard: cb => ipcRenderer.on('live:board', (_event, snapshot) => cb(snapshot)),
   getLiveStatus: () => ipcRenderer.invoke('live:status'),
   connectLiveBridge: () => ipcRenderer.invoke('live:connect'),
@@ -99,6 +137,7 @@ contextBridge.exposeInMainWorld('desktop', {
   onMatchFailuresChanged: cb => ipcRenderer.on('live:failures-changed', () => cb()),
   onLiveStatus: (callback) => ipcRenderer.on('live:status', (_event, state) => callback(state)),
   onLiveComment: (callback) => ipcRenderer.on('live:comment', (_event, comment) => callback(comment)),
+  onLiveInteraction: callback => ipcRenderer.on('live:interaction', (_event, interaction) => callback(interaction)),
   onAuthState: (callback) => ipcRenderer.on('che300:auth-state', (_event, state) => callback(state)),
   onChe300WindowClosed: (callback) => {
     ipcRenderer.on('che300-window-closed', (_event, result) => callback(result));

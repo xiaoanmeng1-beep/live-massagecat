@@ -6,13 +6,15 @@
   let library,busy=false,action='',statusEpoch=0;
   const rules=window.LiveVoices,storeKey='live-voice-rules-v2';let prefs={};
   try{prefs=JSON.parse(localStorage.getItem(storeKey))||{}}catch{}
+  const currentTemplates=()=>rules.quoteTemplates(prefs.templates||library?.quoteTemplates);
   function save(){try{localStorage.setItem(storeKey,JSON.stringify(prefs));return true}catch{return false}}
   const channels=el('Channels'),channelHint=el('ChannelHint');
   let channelState=null,channelEvents=0,channelSaving=false;
   function drawChannels(status,error=''){
     channelState=status;
     channels.value=String(status?.max??1);channels.disabled=!status||channelSaving;
-    channelHint.textContent=error||(status?.max===2?(status.count===2?'双通道已启用':'当前单通道：'+status.reason):'');
+    channelHint.textContent=error||(status?.max===1&&status.count===2?status.reason:
+      status?.max===2?(status.count===2?'双通道已启用':'当前单通道：'+status.reason):'');
     channelHint.hidden=!channelHint.textContent;
   }
   api.onVoiceChannels(status=>{channelEvents++;drawChannels(status)});
@@ -38,29 +40,44 @@
   }
   timeoutInput.addEventListener('change',commitTimeout);
   timeoutInput.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();timeoutInput.blur()}});
-  const profile=()=>({engine:el('Model').value,style:el('Style').value,reference:library?.reference?.id,refText:el('RefText').value});
+  const gender=()=>el('Gender').value==='female'?'female':'male';
+  const chosen=()=>gender()==='female'?library?.references?.female:library?.reference;
+  const profile=()=>({engine:el('Model').value,style:el('Style').value,reference:chosen()?.id,refText:el('RefText').value});
   let warmEpoch=0,warmState="";
   function warm(){
     const p=profile(),seq=++warmEpoch;
-    if(!library||!(p.engine==='base'?library.canClone&&library.reference:library.canGenerate))return;
+    if(!library||!(p.engine==='base'?library.canClone&&chosen():library.canGenerate))return;
     el('Engine').textContent=warmState='正在预热本机语音模型…';
     api.warmVoice(p).then(()=>{if(seq===warmEpoch)el('Engine').textContent=warmState='模型已预热 · 直播和试听共用'}).catch(e=>{if(seq===warmEpoch)el('Engine').textContent=warmState='预热失败：'+e.message});
   }
-  window.addEventListener('voice-compute-changed',()=>{++warmEpoch;el('Engine').textContent=warmState='生成方式已更新，下一次任务使用新设置。'});
+  const progressCard=document.getElementById('viewerProgress');
+  const progress=progressCard&&window.ViewerProgress?new window.ViewerProgress(info=>{
+    progressCard.hidden=!info;
+    if(!info)return;
+    for(const [suffix,text] of Object.entries({Stage:info.title,Count:info.count,Text:info.message,Next:info.next,Issue:info.issue})){
+      const target=document.getElementById('viewerProgress'+suffix);
+      if(target.textContent!==text){target.textContent=text;target.title=text}
+    }
+  },event=>api.traceViewerReply?.(event)?.catch(()=>{})):null;
   const player=new rules.LivePlayer({
+    engineTimesQuotes:true,
+    yieldWaitingReply:ids=>api.yieldWaitingReply(ids).catch(()=>{}),
+    replyWidth:()=>channelState?.sharedModel&&channelState.max===2&&channelState.count===2?2:1,
+    readReplyContext:req=>api.liveReplyContext(req),
+    onViewer:event=>progress?.change(event),
+    answered:({ref,id,question,answer})=>api.liveAnswered({ref,id,question,answer}),
     trace:event=>{(event.scene?api.traceLiveStock(event):api.traceLiveQuote(event)).catch(()=>{})},
     release:p=>api.boardVoice({type:'release',...p}),
-    synth:(text,id,scene,deadline,quoteTimeoutSeconds,quoteId)=>api.makeLiveVoice({...profile(),text,id,scene,deadline,quoteTimeoutSeconds,quoteId}),abort:id=>api.dropLiveVoice(id).catch(()=>{}),settings:()=>({...prefs,templates:prefs.templates||library?.quoteTemplates}),
+    synth:(...args)=>api.makeLiveVoice(rules.liveSpeechRequest(library,profile(),...args)),
+    abort:id=>api.dropLiveVoice(id).catch(()=>{}),settings:()=>({...prefs,templates:currentTemplates()}),
     load:(id,item)=>item.bytes||(item.reference?api.voiceReferenceAudio(id):api.voiceAudio(id)),report:msg=>{el('Playing').textContent=msg},
     play(bytes,done,tag){
-      const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);
-      if(tag.scene==='quote')audio.onplaying=()=>{audio.onplaying=null;player.mark(tag.slot,'开始播放')};
-      if(tag.scene==='welcome'||tag.scene==='intro')audio.onplaying=()=>{audio.onplaying=null;player.trace({scene:tag.scene,stage:'开始播放'})};
-      audio.onended=()=>done();audio.onerror=()=>done('请确认 WAV 文件可播放');
-      audio.play().catch(e=>done(e.message));
-      return ()=>{audio.onplaying=audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
+      const started=()=>player.playing(tag);
+      if(tag.prefixBytes)return window.VoicePlayer.playWavPair(tag.prefixBytes,bytes,done,started);
+      return window.VoicePlayer.playWav(bytes,done,started);
     }
   });
+  window.addEventListener('doubao-live-handler',e=>player.setReplyHandler(e.detail||null));
   // Each visible recording owns its controls and cursor. Opening the settings does
   // not read every WAV into memory; closed banks never fetch their recordings.
   const widgets=new Map(),observer=new IntersectionObserver(entries=>{
@@ -102,13 +119,14 @@
   }
   const note=s=>{el('Note').textContent=s};
   let job=null,progressEvents=0;
-  const stages={queued:'排队等待（含模型预热）',waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',cancelling:'正在取消'};
+  const stages={queued:'排队等待（含模型预热）',waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',checking:'检查音色',retrying:'音色异常，正在重新生成',cancelling:'正在取消'};
   function drawJob(){
     el('Job').hidden=!job;if(!job)return;
     const stage=job.stage,secs=Math.max(0,Math.floor((Date.now()-job.started)/1000));
     const n={loading:1,preparing:2,generating:3,finishing:4}[stage];
     if(n)el('JobBar').value=n;else el('JobBar').removeAttribute('value');
-    el('JobText').textContent=(n?n+'/4 · ':'')+(stages[stage]||'处理中')+
+    const step=n?n+'/4 · ':'';
+    el('JobText').textContent=step+(stages[stage]||'处理中')+
       (stage==='generating'?' · 已合成约 '+(job.tokens/12.5).toFixed(1)+' 秒音频':'')+' · 已用 '+secs+' 秒';
     el('Cancel').disabled=stage==='cancelling';
   }
@@ -126,9 +144,11 @@
   if(['base','design'].includes(prefs.engine))el('Model').value=prefs.engine;
   el('Model').onchange=()=>{prefs.engine=el('Model').value;save();note('');render();warm()};
   panel.addEventListener('toggle',()=>{if(panel.open)warm()});
-  el('RefText').oninput=()=>{buttons();const id=library?.reference?.id;if(id)api.saveVoiceRefText(id,el('RefText').value).catch(e=>note(e.message))};
+  el('Gender').value=prefs.manualVoiceGender==='female'?'female':'male';
+  el('Gender').onchange=()=>{prefs.manualVoiceGender=gender();save();el('RefText').value=chosen()?.refText||'';note('');warmState='';render();warm()};
+  el('RefText').oninput=()=>{buttons();const src=chosen();if(src){src.refText=el('RefText').value;api.saveVoiceRefText(src.id,src.refText).catch(e=>note(e.message))}};
   el('PickReference').onclick=window.ButtonLoading.wrap(()=>work('reference',async()=>{
-    const next=await api.chooseVoiceReference();
+    const next=await api.chooseVoiceReference(gender());
     if(next){el('RefText').value='';setTimeout(warm,0)}
     return next;
   },'已选参考录音，可以直接生成。'));
@@ -137,8 +157,18 @@
     try{const value=localStorage.getItem(store);if(value!==null)field.value=value}catch{}
     field.addEventListener('input',()=>{try{localStorage.setItem(store,field.value)}catch{};buttons()});
   }
-  const names={welcome:'欢迎语',intro:'直播间介绍',quote:'估车报价',missing:'信息不足提醒'};
-  const banks=new Map();
+  const names={welcome:'欢迎语',intro:'直播间介绍',quote:'估车报价',reply:'关键词回复',missing:'信息不足提醒'};
+  const banks=new Map(),pendingConfirm=new WeakSet();
+  async function confirmEdit(button,message,task){
+    if(pendingConfirm.has(button))return;
+    pendingConfirm.add(button);
+    try{
+      // Waiting for a decision is not a running write. Start the spinner only
+      // after confirmation; keep the existing right-side confirmation intact.
+      if(await window.RightFeedback.confirm(message))return await window.ButtonLoading.run(button,task);
+    }catch(e){note('操作失败：'+e.message)}
+    finally{pendingConfirm.delete(button)}
+  }
   function append(scene){
     if(library?.draft)return edit(scene,{op:'append',draft:library.draft.clip,reason:banks.get(scene)?.reason?.value},'试听稿已加入「'+names[scene]+'」。');
   }
@@ -150,12 +180,15 @@
     for(const node of Array.from(bank.children).slice(1))detail.append(node);
     bank.append(detail);
     const info=document.createElement('p');info.className='voice-rule-hint';bank.querySelector('header').after(info);
-    info.textContent={welcome:'定时欢迎 · 每分钟最多一次 · 就绪的报价优先',intro:'空档约 3 秒补播 · 当前一句说完再接报价',quote:'提前备音 · 上主卡才播 · 主句播完再换卡',missing:'仅空档 · 昵称前五字＋老板 · 最多每分钟一次'}[scene];
+    info.textContent={welcome:'空档欢迎 · 读最近进房观众昵称（最多5字，跳过表情）· 每分钟最多一次',intro:'报价等介绍播完 · 观众回复可插播',quote:'上主卡才播 · 两辆车穿插一条回复 · 空闲时直接接介绍，不追加短录音',missing:'仅空档 · 读昵称前五字 · 最多每分钟一次'}[scene];
+    if(scene==='reply')info.textContent='同一条留言只随机播一条，不参与暖场。';
     if(scene==='quote'){
-      const ed=document.createElement('textarea');ed.setAttribute('aria-label','报价主句模板，每行一句');ed.rows=3;ed.value=(prefs.templates||rules.templates).join('\n');
+      const ed=document.createElement('textarea');ed.setAttribute('aria-label','报价主句模板，每行一句');ed.rows=3;ed.value=currentTemplates().join('\n');
+      const label=document.createElement('label'),title=document.createElement('span');
+      const refreshTitle=()=>{title.textContent=currentTemplates()===rules.templates?'自动接话示例 · 编辑后按自定义句子播':'自定义报价 · 每行一句'};
       ed.onchange=()=>{const v=ed.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-        if(!v.length||v.length>12||v.some(x=>x.length>90||!x.includes('{车系}')||!x.includes('{价格}'))){ed.value=(prefs.templates||rules.templates).join('\n');note('每句都要有 {车系} 和 {价格}，最多 12 句。');return}prefs.templates=v;save()};
-      const label=document.createElement('label');label.textContent='报价主句 · 每行一句';label.append(ed);summary.after(label);
+        if(!v.length||v.length>12||v.some(x=>x.length>90||!x.includes('{车系}')||!x.includes('{价格}'))){ed.value=currentTemplates().join('\n');note('每句都要有 {车系} 和 {价格}，最多 12 句。');return}prefs.templates=v;save();refreshTitle()};
+      parts.refreshTitle=refreshTitle;refreshTitle();label.append(title,ed);summary.after(label);
     }
     if(scene==='missing'){
       const select=document.createElement('select');select.setAttribute('aria-label','拦截原因');
@@ -167,6 +200,12 @@
 
     for(const key of ['import','append','count'])parts[key]=bank.querySelector('[data-'+key+']');
     parts.rows=bank.querySelector('ol');parts.rows.setAttribute('aria-label',name+'录音列表');
+    if(scene==='reply'&&window.ReplyManagement&&api.saveReply){
+      const manager=document.createElement('div'),audio=document.createElement('details'),heading=document.createElement('summary');
+      manager.id='replyManager';heading.textContent='逐条录音与 WAV 导入';
+      audio.append(heading,parts.rows,parts.import.parentElement);detail.append(manager,audio);
+      parts.groupView=window.ReplyManagement.replies(manager,{showAudio,clearAudio,commit:state=>{library=state;render()}});
+    }
     parts.import.onclick=window.ButtonLoading.wrap(()=>work('import',()=>api.importVoice(scene,parts.reason?.value),'录音已添加到「'+name+'」。'));
     parts.append.onclick=window.ButtonLoading.wrap(()=>append(scene));
     const target=document.createElement('button');target.type='button';target.textContent=name;
@@ -174,9 +213,9 @@
     banks.set(scene,parts);el('Banks').append(bank);
   }
   function buttons(){
-    const ready=base()?library?.canClone&&library.reference:library?.canGenerate&&el('Style').value.trim();
+    const ready=base()?library?.canClone&&chosen():library?.canGenerate&&el('Style').value.trim();
     el('Generate').disabled=busy||!!job||!ready||!el('Text').value.trim();
-    el('Model').disabled=busy||!library;
+    el('Model').disabled=busy||!library;el('Gender').disabled=busy||!!job||!library;
     el('PickReference').disabled=busy||!library?.canClone;
     el('RefText').disabled=busy;
     el('DesignFields').hidden=base();el('BaseFields').hidden=!base();
@@ -191,7 +230,9 @@
   }
   function render(){
     buttons();if(!library)return;player.update(library);
-    const ref=library.reference;
+    const femaleOption=el('Gender').querySelector('option[value="female"]');
+    if(femaleOption)femaleOption.textContent='女声 · '+(library.references?.female?.name||'参考录音');
+    const ref=chosen();
     showAudio(el('RefSlot'),base()&&ref?{clip:ref.id,text:ref.name}:null,true);
     showAudio(el('DraftSlot'),library.draft);
     el('RefName').textContent=ref?ref.name+' · '+ref.seconds.toFixed(1)+' 秒'+(ref.seconds<5?'（偏短）':''):'尚未上传参考 WAV';
@@ -201,9 +242,15 @@
   }
   function renderBank(scene,b){
     const all=library.scenes[scene].rows,reason=b.reason?.value;
+    b.refreshTitle?.();
+    b.groupView?.(all);
     const rows=reason?rules.rowsForReason(all,reason):all;
     const category=rules.reasonLabels[reason],list=b.rows;
     b.count.textContent=all.length+' 条';
+    if(scene==='intro'&&all.some(r=>r.groupMode==='variants')){
+      const scripts=new Set(all.map(r=>r.groupMode==='variants'?r.groupId:r.id));
+      b.count.textContent=scripts.size+' 段 · '+all.length+' 条录音';
+    }
     if(category){
       b.count.textContent=all.length+' 条 · 本类 '+rows.length+' 条';
       b.target.textContent=names[scene]+' · '+category;
@@ -220,27 +267,35 @@
       if(!n){
         const li=document.createElement('li'),p=document.createElement('p'),slot=document.createElement('div'),actions=document.createElement('div');
         actions.className='voice-actions';slot.dataset.playerRow=r.id;
-        const replace=document.createElement('button'),remove=document.createElement('button');
-        replace.type=remove.type='button';replace.textContent='用试听稿替换';remove.textContent='删除';
-        actions.append(replace,remove);li.append(p,slot,actions);
-        n={li,p,slot,replace,remove};b.nodes.set(r.id,n);
+        const replace=document.createElement('button'),remove=document.createElement('button'),keyword=document.createElement('button');
+        replace.type=remove.type=keyword.type='button';replace.textContent='用试听稿替换';remove.textContent='删除';keyword.dataset.keywordButton='';
+        actions.append(replace,keyword,remove);li.append(p,slot,actions);
+        const editor=window.VoiceKeywordEditor.mount({parent:li,button:keyword,save:rule=>saveCommentRule(scene,r.id,rule)});
+        n={li,p,slot,replace,remove,keyword,editor};b.nodes.set(r.id,n);
       }
       if(list.children[i]!==n.li)list.insertBefore(n.li,list.children[i]||null);
-      n.p.textContent=(i+1)+'. '+r.text;showAudio(n.slot,r);
+      const tag=r.groupMode==='variants'?(r.voiceGender==='female'?'女声':'男声'):r.groupOrder;
+      n.p.textContent=(i+1)+'. '+(r.groupTitle?'【'+r.groupTitle+' · '+tag+'】':'')+r.text;showAudio(n.slot,r);
       n.replace.disabled=busy||!library.draft;n.remove.disabled=busy;
-      n.replace.onclick=window.ButtonLoading.wrap(async()=>{if(await window.RightFeedback.confirm('用当前试听稿替换第 '+(i+1)+' 条？'))
-        return edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。')});
-      n.remove.onclick=window.ButtonLoading.wrap(async()=>{if(await window.RightFeedback.confirm('删除第 '+(i+1)+' 条录音？'))return edit(scene,{op:'remove',row:r.id},'已删除。')});
+      n.keyword.disabled=busy;n.editor.update(r);
+      n.replace.onclick=()=>confirmEdit(n.replace,'用当前试听稿替换第 '+(i+1)+' 条？',
+        ()=>edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。'));
+      n.remove.onclick=()=>confirmEdit(n.remove,'删除第 '+(i+1)+' 条录音？',()=>edit(scene,{op:'remove',row:r.id},'已删除。'));
     });
   }
   async function work(kind,call,msg){
     if(busy)return;busy=true;action=kind;note(kind==='generate'?'正在合成，请稍等。成功后可试听再入库。':'');render();
-    try{const next=await call();if(next?.cancelled){note('已取消生成，上一条试听稿保留。')}else if(next){library=next;note(msg)}}catch(e){note('操作失败：'+e.message)}
+    try{const next=await call();if(next?.cancelled){note('已取消生成，上一条试听稿保留。')}else if(next){library=next;note(msg)}return next}catch(e){note('操作失败：'+e.message)}
     finally{busy=false;action='';render()}
   }
   const edit=(scene,payload,msg)=>work('edit',()=>api.editVoice({scene,...payload}),msg);
+  async function saveCommentRule(scene,row,commentRule){
+    if(busy)return false;busy=true;note('');render();
+    try{library=await api.editVoice({scene,op:'commentRule',row,commentRule});return true}
+    finally{busy=false;render()}
+  }
   el('Generate').onclick=window.ButtonLoading.wrap(()=>{const p=base()
-    ?{engine:'base',text:el('Text').value,refText:el('RefText').value,reference:library?.reference?.id}
+    ?{engine:'base',text:el('Text').value,refText:el('RefText').value,reference:chosen()?.id}
     :{engine:'design',style:el('Style').value,text:el('Text').value};
     p.cleanAudio=el('Clean').checked;
     return work('generate',()=>api.generateVoice(p),'新试听稿已就绪，尚未加入任何场景。')});
@@ -254,18 +309,27 @@
   });
   let announcedRoom='';
   function announceRoom(){const room=player.auto&&library?player.room:'';
-    if(room!==announcedRoom){announcedRoom=room;api.boardVoice({type:'room',room})}}
+    if(room!==announcedRoom){announcedRoom=room;progress?.reset();api.boardVoice({type:'room',room})}}
   el('Auto').onchange=()=>{player.setAuto(el('Auto').checked);announceRoom();if(player.auto)warm();else api.endLiveVoices();
     note(player.auto?(player.room?'自动播报已开启。':'已开启，等待直播间进入采集状态。'):'自动播报已关闭。')};
-  function sync(s){const capture=s?.process?.capture;
-    player.live(s?.state==='connected'&&capture?.room===s.room&&capture?.phase==='listening'?s.room:'');announceRoom()}
+  function sync(s){player.live(rules.livePlaybackRoom(s,player.room));announceRoom()}
   api.onLiveStatus(s=>{statusEpoch++;sync(s)});
   api.getLiveStatus().then(s=>{if(!statusEpoch)sync(s)}).catch(()=>{});
   api.onVoiceCue(({scene,room,...event})=>player.cue(scene,room,event));
-  const timer=setInterval(()=>{player.tick();if(job)drawJob()},1000);
+  api.onLiveComment?.(event=>player.comment(event));
+  if(progress)api.onQuoteBoard?.(({current})=>{
+    if(current?.id>0&&progress.jobs.get(current.id)?.stage==='等待估价')progress.change({id:current.id,stage:'估价中'});
+  });
+  const timer=setInterval(()=>{player.tick();if(job)drawJob();if(progress&&!progressCard.hidden)progress.draw()},1000);
   window.addEventListener('pagehide',()=>{clearInterval(timer);player.setAuto(false);announceRoom();for(const slot of widgets.keys())clearAudio(slot);observer.disconnect();api.endLiveVoices()},{once:true});
   buttons();api.getVoices().then(state=>{if(!state?.scenes)return;library=state;
-    if(!prefs.templates&&state.quoteTemplates?.length){const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=state.quoteTemplates.join('\n')}
-    if(state.reference?.refText)el('RefText').value=state.reference.refText;
+    // An explicitly imported script revision replaces an older local template override once.
+    // Subsequent edits in this window remain authoritative until another approved import.
+    if(state.quoteTemplatesRevision&&state.quoteTemplatesRevision!==prefs.quoteTemplatesRevision&&state.quoteTemplates?.length){
+      prefs.templates=rules.quoteTemplates(state.quoteTemplates).slice();prefs.quoteTemplatesRevision=state.quoteTemplatesRevision;save();
+      const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=prefs.templates.join('\n');
+    }
+    if(!prefs.templates&&state.quoteTemplates?.length){const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=currentTemplates().join('\n')}
+    el('RefText').value=chosen()?.refText||'';
     render();warm()}).catch(e=>note('语音库读取失败：'+e.message));
 })();

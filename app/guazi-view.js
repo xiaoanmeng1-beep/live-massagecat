@@ -8,18 +8,20 @@
     if(frame)return;
     frame=requestAnimationFrame(()=>{
       frame=0;
-      const hidden=document.body.classList.contains('right-overlay-open') || panel.hidden || host.hidden || !byId('accountSettings').open || document.body.classList.contains('resizing-panels');
+      const hidden=document.body.classList.contains('right-overlay-open') || panel.hidden || host.hidden || byId('accountSettings').hidden || !byId('accountSettings').open || document.body.classList.contains('resizing-panels');
       const r=hidden?{x:0,y:0,width:0,height:0}:host.getBoundingClientRect();
+      const nav=byId('settingsNav');
+      if(nav&&!nav.hidden&&r.y<nav.getBoundingClientRect().bottom){api.setGuaziLoginBounds({x:0,y:0,width:0,height:0});return;}
       api.setGuaziLoginBounds({x:r.x,y:r.y,width:r.width,height:document.body.classList.contains('has-win-update')?Math.max(0,Math.min(r.height,innerHeight-44-r.y)):r.height});
     });
   }
-  api.onGuaziLoginState(({phase})=>{
+  api.onGuaziLoginState(({phase,message})=>{
     panel.hidden=phase==='closed';host.hidden=phase!=='ready';
     byId('guaziLoginSpinner').hidden=phase!=='loading';byId('retryGuaziLogin').hidden=phase!=='failed';
     if(phase==='loading'){
       byId('accountSettings').open=true;notice.textContent='正在加载瓜子登录表单…';
       panel.scrollIntoView({block:'center'});
-    }else if(phase==='failed')notice.textContent='瓜子登录页面加载失败，请重新加载';
+    }else if(phase==='failed')notice.textContent=message||'瓜子国内登录页面加载失败，请重新加载';
     else if(phase==='closed')notice.textContent='';
     bounds();
   });
@@ -37,6 +39,7 @@
   new MutationObserver(bounds).observe(document.body,{attributes:true,attributeFilter:['class']});
   document.querySelectorAll('.settings-group').forEach(g=>g.addEventListener('toggle',bounds));
   window.addEventListener('scroll',bounds,true);window.addEventListener('resize',bounds);
+  window.addEventListener('settings-category-change',bounds);
   let busy=false,accounts=[],poolAccounts=[],poolKey='',poolRevision=-1;
   const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e;};
   function draw(rows){

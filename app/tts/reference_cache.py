@@ -2,13 +2,32 @@
 from contextlib import contextmanager
 
 
-def read_reference(req, rate):
+def reference_excerpt(wav, window):
+    """Use a verified utterance for prompting, never edit the source in SQLite."""
+    import hashlib
+    import io
+    import wave
+    digest, rate, start, stop = window
+    if (hashlib.sha256(wav).hexdigest() != digest or
+            not all(type(v) is int for v in (rate, start, stop))):
+        raise ValueError("男声参考片段与原录音不匹配")
+    out = io.BytesIO()
+    with wave.open(io.BytesIO(wav), "rb") as src:
+        if src.getframerate() != rate or not 0 <= start < stop <= src.getnframes():
+            raise ValueError("男声参考片段范围有误")
+        src.setpos(start)
+        frames = src.readframes(stop - start)
+        if len(frames) != (stop - start) * src.getnchannels() * src.getsampwidth():
+            raise ValueError("男声参考录音不完整")
+        with wave.open(out, "wb") as dst:
+            dst.setparams(src.getparams())
+            dst.writeframes(frames)
+    return out.getvalue()
+
+
+def read_reference_wav(req):
     import sqlite3
     from pathlib import Path
-    import miniaudio
-    import mlx.core as mx
-    import numpy as np
-
     uri = Path(req["refDb"]).resolve().as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     try:
@@ -17,7 +36,15 @@ def read_reference(req, rate):
         con.close()
     if row is None:
         raise ValueError("参考录音已更换，请使用当前声音来源")
-    decoded = miniaudio.decode(row[0], output_format=miniaudio.SampleFormat.FLOAT32,
+    window = req.get("refWindow")
+    return reference_excerpt(row[0], window) if window else row[0]
+
+
+def read_reference(req, rate):
+    import miniaudio
+    import mlx.core as mx
+    import numpy as np
+    decoded = miniaudio.decode(read_reference_wav(req), output_format=miniaudio.SampleFormat.FLOAT32,
                                nchannels=1, sample_rate=rate)
     return mx.array(np.asarray(decoded.samples, dtype=np.float32))
 

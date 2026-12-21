@@ -68,6 +68,7 @@
   // A different title can wrap onto another line. Resolve the new zoom before
   // the renderer measures the destination; a deferred fit would move its edges mid-flight.
   content.addEventListener('banner-size-change',scheduleFit);
+  content.addEventListener('board-copy-change',scheduleFit);
   content.addEventListener('board-before-handoff',()=>{cancelAnimationFrame(frame);fit();});
   function layout() {
     const {min, max} = limits();

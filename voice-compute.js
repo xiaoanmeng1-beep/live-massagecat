@@ -1,14 +1,21 @@
 'use strict';
 const {execFile}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
-const validMode=mode=>mode==='cpu'||mode==='cuda';
-// Only the main process chooses the backend. Renderer input never becomes a path.
+const isCudaMode=mode=>mode==='cuda'||mode==='cuda-compat';
+const validMode=mode=>mode==='cpu'||isCudaMode(mode);
+// The Windows app always requests CUDA. The native worker decides whether
+// CUDA0 supports FA. Old voice.computeMode preferences stay untouched.
 class VoiceCompute{
   constructor(lib,{platform=process.platform,probe=execFile,exists=fs.existsSync}={}){
-    Object.assign(this,{lib,platform,probe,exists});this.mode=platform==='win32'?lib.store.computeMode():'cpu';
+    Object.assign(this,{lib,platform,probe,exists});
     this.devices=[];this.reason='';this.actual=null;this.checked=false;
   }
-  args(mode=this.mode){if(!validMode(mode))throw Error('未知的语音计算模式');return mode==='cuda'?['--gpu']:[]}
+  get mode(){return this.platform==='win32'?'cuda':'cpu'}
+  args(mode=this.mode){
+    if(!validMode(mode))throw Error('未知的语音计算模式');
+    if(mode==='cuda-compat')return ['--gpu','--gpu-compat'];
+    return mode==='cuda'?['--gpu']:[];
+  }
   snapshot(){return {supported:this.platform==='win32',mode:this.mode,available:this.devices.length>0,devices:this.devices,reason:this.reason,actual:this.actual}}
   async inspect(){
     if(this.pending){await this.pending;return this.snapshot()}
@@ -24,25 +31,19 @@ class VoiceCompute{
         const data=JSON.parse(r.stdout);
         if(!Array.isArray(data.devices))throw Error('shape');
         this.devices=data.devices.filter(d=>d.name==='CUDA0'&&typeof d.description==='string'&&Number.isFinite(d.totalMB)&&d.totalMB>0)
-          .map(d=>({name:d.name,description:d.description.slice(0,160),totalMB:Math.round(d.totalMB),freeMB:Number.isFinite(d.freeMB)?Math.round(d.freeMB):null}));
+          .map(d=>({name:d.name,description:d.description.slice(0,160),totalMB:Math.round(d.totalMB),freeMB:Number.isFinite(d.freeMB)?Math.round(d.freeMB):null,
+            autoFlashAttention:typeof d.flashAttention==='boolean'?d.flashAttention:null}));
         if(!this.devices.length)this.reason='未检测到可用的 NVIDIA CUDA 显卡，请检查显卡和驱动。';
       }catch{this.reason='显卡检测返回异常，请重新安装更新包。'}
     })().finally(()=>{this.checked=true;this.pending=null;this.onChange?.(this.snapshot())});
     await this.pending;return this.snapshot();
   }
   async state(){return this.checked?this.snapshot():this.inspect()}
-  async set(mode){
-    if(this.platform!=='win32')throw Error('此设置用于 Windows 语音引擎');
-    if(!validMode(mode))throw Error('请选择 CPU 或 NVIDIA 显卡');
-    if(mode==='cuda'){await this.inspect();if(!this.devices.length)throw Error(this.reason)}
-    this.lib.store.saveComputeMode(mode);this.mode=mode;
-    // Existing jobs keep their captured mode; new jobs use the new mode.
-    this.onChange?.(this.snapshot());return this.snapshot();
-  }
   observed(info){
     if(!info||!['CPU','CUDA0'].includes(info.device))return;
     this.actual={device:info.device,name:typeof info.name==='string'?info.name.slice(0,160):info.device};
+    if(info.device==='CUDA0'&&typeof info.flashAttention==='boolean')this.actual.flashAttention=info.flashAttention;
     this.onChange?.(this.snapshot());
   }
 }
-module.exports={VoiceCompute,validMode};
+module.exports={VoiceCompute,validMode,isCudaMode};

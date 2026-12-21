@@ -10,6 +10,12 @@
   --glass-filter:none;
   --glass-edge:rgba(255,255,255,.88);
   --glass-shine:inset 0 1px 1px #ffffffbd,0 3px 9px rgba(40,76,91,.11);
+  --app-backdrop:
+    radial-gradient(ellipse at 0 12%,#f1e6db 0%,transparent 46%),
+    radial-gradient(ellipse at 8% 102%,#70afac,transparent 50%),
+    radial-gradient(ellipse at 93% 28%,#8abada 0%,transparent 48%),
+    radial-gradient(ellipse at 74% 108%,#a9cfe6,transparent 55%),
+    linear-gradient(128deg,#d4e1df 0%,#bddae0 39%,#c3dff1 72%,#9fc6e2);
 }
 @supports (backdrop-filter:blur(1px)) {
   @media not (prefers-reduced-transparency:reduce) {
@@ -22,18 +28,25 @@
     }
   }
 }
-html {background:#b6d6df}
+html {background:transparent}
 body {
   min-height:100vh;
   color:var(--text);
-  background:
-    radial-gradient(ellipse at 0 12%,#f1e6db 0%,transparent 46%),
-    radial-gradient(ellipse at 8% 102%,#70afac,transparent 50%),
-    radial-gradient(ellipse at 93% 28%,#8abada 0%,transparent 48%),
-    radial-gradient(ellipse at 74% 108%,#a9cfe6,transparent 55%),
-    linear-gradient(128deg,#d4e1df 0%,#bddae0 39%,#c3dff1 72%,#9fc6e2);
+  background:transparent;
+  isolation:isolate;
+}
+body::before {
+  content:"";
+  position:fixed;inset:0;z-index:-1;pointer-events:none;
+  opacity:var(--app-background-opacity,1);
+  background:var(--app-backdrop);
   background-attachment:fixed;
 }
+/* Keep the window title strip and complete operator area opaque, including gaps
+   and scrolled content. Their palette never follows the fading board backdrop. */
+.titlebar-drag-region,.account-column {background:var(--app-backdrop);background-attachment:fixed}
+.background-opacity-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;font-size:12px}
+.background-opacity-row input,.background-opacity-row small{grid-column:1/-1;width:100%;margin:0}
 /* Preserve the real title bar, saved splitter width, banner footprint and host anchor. */
 #boardShell {width:100%}
 #liveBoard {background:transparent}
@@ -51,6 +64,25 @@ body {
 .board-avatar {background:rgba(219,234,224,.85);color:#264c48}
 #liveBoard .active-box:not(.quote-flight-layer) .featured-quote {
   background:var(--glass-hero);color:#12232e;
+}
+/* The existing glass material needs an opaque underlay of its own. Reuse the
+   viewport-aligned palette rather than changing card colors or fading their text.
+   Reduced-transparency / non-blur fallback above already uses solid surfaces. */
+@supports (backdrop-filter:blur(1px)) {
+  @media not (prefers-reduced-transparency:reduce) {
+    .board-masthead .valuation-banner,
+    .host-guide .host-caption,
+    #liveBoard .board-copy,
+    #liveBoard .queue-box,
+    #liveBoard .history-box .quote-card {
+      background:var(--glass-base),var(--app-backdrop);
+      background-attachment:scroll,fixed,fixed,fixed,fixed,fixed;
+    }
+    #liveBoard .active-box:not(.quote-flight-layer) .featured-quote {
+      background:var(--glass-hero),var(--app-backdrop);
+      background-attachment:scroll,fixed,fixed,fixed,fixed,fixed;
+    }
+  }
 }
 /* The moving shell is opaque enough not to double-print text over the next quote.
    Only transform/opacity animate; the stationary outline keeps its own shader. */

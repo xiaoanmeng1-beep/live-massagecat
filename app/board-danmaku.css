@@ -1,0 +1,9 @@
+/* Overlay only: no layout slot and no pointer interception on the public board. */
+.board-content {position:relative}
+.board-danmaku {position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:12;contain:strict}
+.board-danmaku-line {position:absolute;left:0;top:0;white-space:pre;pointer-events:none;
+  font:500 calc(16px * var(--danmaku-scale,1))/1.5 "PingFang SC","Microsoft YaHei",sans-serif;color:#fff;
+  text-shadow:-1px 0 #28494f,1px 0 #28494f,0 -1px #28494f,0 1px #28494f;
+  will-change:transform}
+.board-danmaku-idle {font-size:calc(19px * var(--danmaku-scale,1));line-height:calc(24px * var(--danmaku-scale,1))}
+.board-danmaku-name {color:#b1efd1}

@@ -1,4 +1,5 @@
 'use strict';
+const {isCudaMode}=require('./voice-compute');
 // Advisory rules, not a hardware-failure test. All thresholds are explicit in exports.
 const RULES=Object.freeze({computeSlowMs:60000,minObservationMs:20000,minSustainedMs:20000,
  maxSampleGapMs:6000,cpuBusyRatio:.8,systemBusyRatio:.9,physicalLowMB:1024,physicalLowRatio:.05,
@@ -104,10 +105,10 @@ function verdict(job,hardware={}){
    ['暂不建议仅为本次问题购买更大内存；优先按 CPU 和最后执行阶段的结论处理。']);
  }else if(anyLow||anyCommit)memory=result('suspected','采到短时内存压力，持续性待确认',
    ['短时低余量尚未达到连续 20 秒判据。'],['继续采样或同句复测，查看是否持续缺少内存。']);
- if(job.computeMode==='cuda'&&code!==0xc000001d)cpu=result('unknown','显卡模式：CPU 采样不足以定位生成瓶颈',
+ if(isCudaMode(job.computeMode)&&code!==0xc000001d)cpu=result('unknown','显卡模式：CPU 采样不足以定位生成瓶颈',
   ['实际后端：'+(job.backend||'尚未确认')+'；GPU 计算、CPU 辅助计算与等待需分别分析。'],
   ['查看显卡错误、显存采样和具体停顿步骤；不要仅凭 CPU 占用判断显卡性能。']);
- if(job.computeMode==='cuda'&&job.status==='memory-error'&&code!==0xc0000017&&code!==0xc000012d)
+ if(isCudaMode(job.computeMode)&&job.status==='memory-error'&&code!==0xc0000017&&code!==0xc000012d)
   memory=result('unknown','显卡模式分配异常，尚未区分显存与系统内存',['需结合 CUDA 错误与显存采样。'],['先保留单通道复测，不直接据此购买内存条。']);
  const cp=cpu.state==='problem',mp=memory.state==='problem';
  let summary=cp&&mp?'本次任务 CPU 和内存均出现问题，需分别处理':

@@ -1,0 +1,45 @@
+'use strict';
+// Compare catalogue titles, not free-form viewer messages. Year, mileage,
+// price, seats and equipment numbers are not engine badges.
+const MODEL_RULE_VERSION=5;
+const engines=require('./engine-badges.json');
+const clean=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/\b(?:19|20)\d{2}\s*年?款/g,' ');
+
+function powerOf(row,family=row){
+  const text=clean(row?.name);
+  const size=text.match(/(?<![\d.])([0-8]\.\d)(?![\d.]|\s*(?:万|kwh|度|米|吨|寸|英寸))\s*(tfsi|tsi|tdi|turbo|t|l|升|自吸)?/);
+  let litres=size?.[1],boost=/^t/.test(size?.[2])?'t':/^(?:l|自吸)$/.test(size?.[2])?'l':'';
+  // In "1.5L GTDi180" L is a volume unit, not an assertion of natural
+  // aspiration. Keep both the displacement and the exact GTDi variant.
+  if(size?.[2]==='l'&&/gtdi\s*\d{3}(?!\d)/.test(text))boost='t';
+  // e.g. 330TSI, 35 TFSI, 220TURBO, xDrive28i and C 200 L. Match
+  // the trim before considering a plain number (NX 260, RX 450h).
+  const badge=text.match(/(?<![\d.])(\d{2,3})\s*(?:tfsi|tsi|thp|turbo|tdi|t)(?![a-z\d])/i)?.[1]
+    ||text.match(/(?:[xs]drive|ecoboost|gtdi)\s*(\d{2,3})(?!\d)/)?.[1]
+    ||text.match(/(?<![a-z\d])([tb]\d)(?![a-z\d])/i)?.[1]
+    ||Array.from(text.matchAll(/(?<![\d.])(\d{3})(?:\s*(?:li|il|hi|ie|[ldieh]))?(?![a-z\d.]|\s*(?:座|万|公里|马力|周年|牛米|伏))/g)).at(-1)?.[1];
+  if(!litres&&badge&&family?.brandName){
+    const compact=text.replace(/[\s·・-]/g,'');
+    const rule=engines.find(r=>r.brand===family.brandName&&r.series===family.seriesName&&
+      (!r.years||r.years.includes(+row.year)));
+    const value=Object.entries(rule?.engines||{}).find(([,labels])=>labels.some(v=>compact.includes(v)))?.[0];
+    if(value){litres=value.slice(0,3);boost=value.slice(3)}
+  }
+  const drive=/四驱|全驱|xdrive|quattro|4matic|4motion|\bawd\b/.test(text)?4:
+    /前驱|后驱|两驱|sdrive|\b[fr]wd\b/.test(text)?2:0;
+  return {litres,boost,badge,drive};
+}
+function compatiblePower(a,b){
+  return !['litres','boost','badge','drive'].some(k=>a[k]&&b[k]&&a[k]!==b[k]);
+}
+function samePower(a,b){
+  return !!(a.badge&&a.badge===b.badge||a.litres&&a.litres===b.litres);
+}
+function compatibleModel(source,target,a=powerOf(source),b=powerOf(target,source)){
+  if(!source?.name||!target?.name)return false;
+  if(!compatiblePower(a,b))return false;
+  // A badge-only directory entry must not turn into a different, older
+  // (or newer) car just because no comparable engine is shown there.
+  return !source.year||!target.year||+source.year===+target.year||!(a.litres||a.badge)||samePower(a,b);
+}
+module.exports={MODEL_RULE_VERSION,powerOf,compatiblePower,samePower,compatibleModel};

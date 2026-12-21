@@ -5,7 +5,12 @@
   function person(job){
     const wrap=node('span','board-person'), face=node('span','board-avatar',job?Array.from(job.name||'观')[0]:'');
     if(/^https:\/\//i.test(job?.avatar||'')){
-      const img=document.createElement('img');img.alt='';img.referrerPolicy='no-referrer';img.addEventListener('error',()=>img.remove(),{once:true});img.src=job.avatar;face.append(img);
+      const img=document.createElement('img');img.alt='';img.referrerPolicy='no-referrer';
+      img.addEventListener('error',()=>{
+        img.remove();
+        if(job.id>0&&job.eventId)window.desktop.avatarFailed?.(job.id,job.eventId);
+      },{once:true});
+      img.src=job.avatar;face.append(img);
     }
     wrap.append(face,node('span','board-name',job?.name));return wrap;
   }
@@ -49,6 +54,11 @@
     ['晨光','奔驰A级','A 200 L','2020-07',6,5.27,6.02,'mercedes-a.png']
   ];
   function sampleCard(index,featured){
+    if(!samples[index]){
+      const card=node('li','quote-card empty-quote');card.setAttribute('aria-label','暂无报价');
+      card.append(vehiclePicture(),node('div','card-info','\u00a0'),node('div','card-price','\u00a0'));
+      return card;
+    }
     const [name,seriesName,trim,registration,mileage,low,high,photo]=samples[index];
     return quoteCard({name,seriesName,car:seriesName+' '+trim,input:{registration,mileage},low,high},featured,'./quote-samples/'+photo);
   }
@@ -75,6 +85,7 @@
     }else info.append(who);
     const context=node('small','quote-context',job.input.mileage+' 万公里');
     if(year)context.replaceChildren(node('span','',year+' 年'),' · ',node('span','',job.input.mileage+' 万公里'));
+    if(job.assumedModel)context.append(' · 按此款估');
     info.append(title,context);
     const price=node('div','card-price');
     if(featured)price.append(node('span','price-label','收车参考价'));
@@ -88,7 +99,7 @@
     return card;
   }
   const queue=byId('boardQueue'), current=byId('boardCurrent'), history=byId('boardHistory');
-  const historySlots=4;
+  let historySlots=window.BoardCardSettings.DEFAULT_HISTORY_CARD_COUNT;
   const edgeHost=byId('quoteEdge');
   // The visual is optional. Render results immediately, even if WebGL or the module fails.
   const edgeReady=import('./quote-edge.mjs').then(m=>m.createQuoteEdge(edgeHost)).catch(()=>null);
@@ -195,17 +206,17 @@
       if(Math.abs(delta)>1)animate(el,[{transform:'translateY('+delta+'px)'},{transform:'none'}],timing);
     }
   }
-  function renderCards(cards){
+  function renderCards(cards,resizeHistory=false){
     const job=cards[0],prev=previousCards[0],old=current.firstElementChild;
     const changed=key(job)!==key(prev);
     // A late avatar/name update must not cut the quote's running transition.
-    if(old&&job&&prev&&!changed&&sameCard({...prev,name:job.name,avatar:job.avatar},job)
+    if(!resizeHistory&&old&&job&&prev&&!changed&&sameCard({...prev,name:job.name,avatar:job.avatar},job)
       &&cards.length===previousCards.length&&cards.slice(1).every((j,i)=>sameCard(j,previousCards[i+1]))){
       const who=person(job);who.querySelector('.board-name').title=job.name||'';
       old.querySelector('.board-person').replaceWith(who);return;
     }
     if(changed||flight)settle();
-    const moving=old&&job&&prev&&changed&&key(cards[1])===key(prev)&&!reduced.matches;
+    const moving=historySlots>0&&!resizeHistory&&old&&job&&prev&&changed&&key(cards[1])===key(prev)&&!reduced.matches;
     const from=moving&&measureCard(old,true),tops=new Map(),retained=[];
     if(moving)for(const {el} of rows.values())tops.set(el,el.getBoundingClientRect().top);
     if(!old||((job||prev)&&!sameCard(job,prev))){
@@ -222,6 +233,7 @@
     }
     for(const [k,{el}] of rows)if(next.get(k)?.el!==el)el.remove();
     rows=next;
+    history.closest('.history-box').hidden=historySlots===0;
     if(moving){
       handoff(old,from,history.firstElementChild,retained,prev.photo===cards[1].photo);
       revealFeatured();
@@ -246,12 +258,14 @@
     if(slots!==queueSlots){queueSlots=slots;drawQueue();}
   }).observe(document.querySelector('.valuation-column'));
   function sameCard(a,b){
-    return a&&b&&key(a)===key(b)&&a.id===b.id&&a.name===b.name&&a.avatar===b.avatar&&a.car===b.car&&a.seriesName===b.seriesName&&a.photo===b.photo
+    return a&&b&&key(a)===key(b)&&a.id===b.id&&a.name===b.name&&a.avatar===b.avatar&&a.car===b.car&&a.seriesName===b.seriesName&&a.photo===b.photo&&a.assumedModel===b.assumedModel
       &&a.input.mileage===b.input.mileage&&a.input.registration===b.input.registration&&a.low===b.low&&a.high===b.high;
   }
   function draw(s){
     if(!s||s.rev<=rev)return;
     const first=rev<0;rev=s.rev;
+    const count=window.BoardCardSettings.validHistoryCardCount(s.historyCardCount)?Number(s.historyCardCount):historySlots;
+    const resizeHistory=count!==historySlots;historySlots=count;
     const people=new Map();
     for(const job of s.pending){const key=job.userId||job.name;if(!people.has(key))people.set(key,job);}
     const nextWaiting=[...people.values()];
@@ -260,8 +274,8 @@
     }
     byId('resumeLiveQuotes').hidden=!s.blocked;
     const cards=s.history;
-    if(first||cards.length!==previousCards.length||!cards.every((j,i)=>sameCard(j,previousCards[i]))){
-      renderCards(cards);
+    if(first||resizeHistory||cards.length!==previousCards.length||!cards.every((j,i)=>sameCard(j,previousCards[i]))){
+      renderCards(cards,resizeHistory);
       previousCards=cards;
     }
   }

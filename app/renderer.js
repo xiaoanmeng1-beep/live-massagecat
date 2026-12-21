@@ -138,11 +138,16 @@ function syncLoginPanelBounds() {
   loginPanelFrame = requestAnimationFrame(() => {
     loginPanelFrame = 0;
     if (loginPanel.hidden || panelResizePointer !== null) return;
-    if (!$('#accountSettings').open || document.body.classList.contains('right-overlay-open')) {
+    if ($('#accountSettings').hidden || !$('#accountSettings').open || document.body.classList.contains('right-overlay-open')) {
       window.desktop.setLoginPanelBounds({x:0,y:0,width:0,height:0});
       return;
     }
     const { x, y, width, height } = loginPanelHost.getBoundingClientRect();
+    const settingsNav = $('#settingsNav');
+    if (settingsNav && !settingsNav.hidden && y < settingsNav.getBoundingClientRect().bottom) {
+      window.desktop.setLoginPanelBounds({x:0,y:0,width:0,height:0});
+      return;
+    }
     window.desktop.setLoginPanelBounds({ x, y, width, height:document.body.classList.contains('has-win-update')?Math.max(0,Math.min(height,innerHeight-44-y)):height });
   });
 }
@@ -164,6 +169,7 @@ new ResizeObserver(syncLoginPanelBounds).observe(loginPanelHost);
 document.querySelectorAll('.settings-group').forEach(group=>group.addEventListener('toggle',syncLoginPanelBounds));
 window.addEventListener('resize', syncLoginPanelBounds);
 window.addEventListener('right-overlay-change', syncLoginPanelBounds);
+window.addEventListener('settings-category-change', syncLoginPanelBounds);
 window.addEventListener('scroll', syncLoginPanelBounds, true);
 
 const panelShell = $('.app-shell');
@@ -313,6 +319,7 @@ const douyinRoomInput = $('#douyinRoomInput');
 const connectDouyinBridgeButton = $('#connectDouyinBridge');
 const disconnectDouyinBridgeButton = $('#disconnectDouyinBridge');
 let liveConnectAttempt=0;
+let liveConnectOperation=null,liveConnectError='';
 const douyinBridgeMessage = $('#douyinBridgeMessage');
 const douyinBridgeBadge = $('#douyinBridgeBadge');
 const douyinProcessStatus = $('#douyinProcessStatus');
@@ -354,6 +361,12 @@ function renderDouyinBridgeStatus(status = {}) {
   const errorMessage = processState === 'error'
     ? status.process?.lastError
     : connectionState === 'error' ? status.lastError : '';
+  // Periodic idle/closed events describe the collector, not the pending login
+  // check. Keep its progress (or failure) instead of erasing it with "已断开".
+  if(waitingForRoom&&(liveConnectOperation||liveConnectError)){
+    setDouyinBridgeMessage(liveConnectOperation?.message||liveConnectError,liveConnectOperation?'info':'error');
+    return;
+  }
   if (errorMessage) setDouyinBridgeMessage(errorMessage, 'error');
   else if (listening) setDouyinBridgeMessage('正在监听新评论，匹配成功后才会报价。', 'success');
   else if (connectionState==='connected') setDouyinBridgeMessage(phase==='waiting-chat'
@@ -367,41 +380,71 @@ function renderDouyinBridgeStatus(status = {}) {
 
 async function connectDouyinBridgeFromForm() {
   const attempt=++liveConnectAttempt;
+  const operation=window.LiveConnectWait.createScope();
+  liveConnectOperation=operation;liveConnectError='';
+  operation.message='正在检查登录账号…';
   connectDouyinBridgeButton.disabled = true;
-  setDouyinBridgeMessage('正在检查登录账号…', 'info');
+  setDouyinBridgeMessage(operation.message, 'info');
   try {
-    const access=await window.desktop.checkLiveAccounts();
+    const access=await operation.wait(()=>window.desktop.checkLiveAccounts(),{
+      timeoutMs:window.LiveConnectWait.ACCOUNT_IPC_TIMEOUT_MS,
+      message:'登录账号检查未响应，请在“账号管理”刷新账号后重试。'});
     if(attempt!==liveConnectAttempt)return;
     if(!access.ok){
+      liveConnectError=access.message;
       setDouyinBridgeMessage(access.message,'error');
       return;
     }
     const value = douyinRoomInput.value.trim();
     if (!value) {
+      liveConnectError='请先填写直播间号或直播间链接。';
       setDouyinBridgeMessage('请先填写直播间号或直播间链接。', 'error');
       douyinRoomInput.focus();
       return;
     }
-    setDouyinBridgeMessage('正在启动内置桥接…', 'info');
-    renderDouyinBridgeStatus(await window.desktop.setLiveRoom(value));
+    operation.message='正在启动内置桥接…';
+    setDouyinBridgeMessage(operation.message, 'info');
+    const status=await operation.wait(()=>window.desktop.setLiveRoom(value),{
+      timeoutMs:window.LiveConnectWait.CONNECT_TIMEOUT_MS,message:'直播连接超时，请重试。'});
+    if(attempt!==liveConnectAttempt)return;
+    liveConnectOperation=null;
+    renderDouyinBridgeStatus(status);
   } catch (error) {
+    if(attempt!==liveConnectAttempt||error.code==='LIVE_CONNECT_CANCELLED')return;
+    // Issue cancellation now, before allowing a new click. Never apply the
+    // late response, which may belong to a newer connect/disconnect operation.
+    if(error.code==='LIVE_CONNECT_TIMEOUT')void window.desktop.disconnectLiveBridge().catch(()=>{});
     const accountError=String(error.message||'').split('LIVE_ACCOUNT_REQUIRED: ')[1];
     const message=accountError||error.message||'连接前检查失败，请重试。';
+    liveConnectError=message;
     setDouyinBridgeMessage(message, 'error');
   } finally {
-    connectDouyinBridgeButton.disabled = false;
+    operation.cancel();
+    if(attempt===liveConnectAttempt){
+      liveConnectOperation=null;
+      connectDouyinBridgeButton.disabled = false;
+    }
   }
 }
 
 async function disconnectDouyinBridgeFromForm() {
-  ++liveConnectAttempt;
+  const attempt=++liveConnectAttempt;
+  liveConnectOperation?.cancel();liveConnectOperation=null;liveConnectError='';
+  connectDouyinBridgeButton.disabled=false;
+  const operation=window.LiveConnectWait.createScope();
   disconnectDouyinBridgeButton.disabled = true;
   try {
-    renderDouyinBridgeStatus(await window.desktop.disconnectLiveBridge());
+    const status=await operation.wait(()=>window.desktop.disconnectLiveBridge(),{
+      timeoutMs:window.LiveConnectWait.DISCONNECT_TIMEOUT_MS,message:'断开请求未响应，请重试。'});
+    if(attempt!==liveConnectAttempt)return;
+    renderDouyinBridgeStatus(status);
     setDouyinBridgeMessage('已断开抖音评论桥。', 'info');
   } catch (error) {
+    if(attempt!==liveConnectAttempt)return;
+    liveConnectError=error.message || '断开操作未完成。';
     setDouyinBridgeMessage(error.message || '断开操作未完成。', 'error');
   } finally {
+    operation.cancel();
     disconnectDouyinBridgeButton.disabled = false;
   }
 }
@@ -1213,6 +1256,7 @@ function updateAccountButtons() {
 }
 
 function renderAccounts(accounts) {
+  const feedback=renderAccounts.refreshFeedback||(renderAccounts.refreshFeedback=new Map());
   cheQuotePool.accounts=accounts;
   const container = $('#accountList');
   container.replaceChildren();
@@ -1248,7 +1292,7 @@ function renderAccounts(accounts) {
     login.dataset.loadingKey='che300:'+account.id+':login';
     login.type = 'button';
     login.textContent = account.hasSession || ['authenticated', 'cooldown'].includes(account.status) ? '重新登录' : '登录';
-    login.addEventListener('click', window.ButtonLoading.wrap(() => accountAction(() => window.desktop.loginAccount(account.id))));
+    login.addEventListener('click', window.ButtonLoading.wrap(() => {feedback.delete(account.id);return accountAction(() => window.desktop.loginAccount(account.id));}));
     const select = document.createElement('button');
     select.dataset.loadingKey='che300:'+account.id+':select';
     select.type = 'button';
@@ -1267,8 +1311,21 @@ function renderAccounts(accounts) {
     refresh.addEventListener('click', window.ButtonLoading.wrap(async () => {
       if (refresh.disabled) return;
       refresh.disabled = true;
-      try { renderAccounts(await window.desktop.refreshAccount(account.id)); }
-      catch (error) { appendLocalLog('验证账号失败：' + (error.message || '未知错误')); await refreshLoginStatus(); }
+      feedback.set(account.id,{message:'正在检查登录状态…',pending:true});
+      renderAccounts(cheQuotePool.accounts);
+      const scope=window.LiveConnectWait.createScope();
+      try {
+        const rows=await scope.wait(()=>window.desktop.refreshAccount(account.id),{timeoutMs:15000,code:'ACCOUNT_REFRESH_TIMEOUT',message:'刷新未返回结果，请稍后重试；本次未确认账号是否失效。'});
+        const updated=rows.find(a=>a.id===account.id);
+        const message=updated?.lastCheckMessage||(updated?.status==='authenticated'?'检查完成：账号已登录，可用于估价。':'检查完成：未确认有效登录，请登录或稍后重试。');
+        feedback.set(account.id,{message});renderAccounts(rows);
+      } catch (error) {
+        feedback.set(account.id,{message:error.message||'刷新失败，请稍后重试。',error:true});
+        appendLocalLog('验证账号失败：' + (error.message || '未知错误'));
+        // A failed/timeout IPC must not start another unbounded account read.
+        // Preserve the visible cards and release this button for a real retry.
+        renderAccounts(cheQuotePool.accounts);
+      } finally {scope.cancel();refresh.disabled=false;}
     }));
     const remove = document.createElement('button');
     remove.dataset.loadingKey='che300:'+account.id+':remove';
@@ -1292,6 +1349,12 @@ function renderAccounts(accounts) {
     }));
     actions.append(login, select, refresh, remove);
     card.append(heading, status, actions);
+    if(feedback.has(account.id)){
+      const result=feedback.get(account.id),notice=document.createElement('small');
+      notice.className='account-policy account-refresh-result';notice.setAttribute('role','status');
+      notice.textContent=result.pending||result.error?result.message:account.lastCheckMessage||result.message;
+      card.append(notice);
+    }
     if(!window.AccountIdentity.normalizePhone(account.phone)){
       const hint=document.createElement('small');hint.className='account-policy';
       hint.textContent='重新登录一次即可补全并显示手机号。';card.append(hint);

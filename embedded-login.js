@@ -59,7 +59,7 @@ class EmbeddedLogin extends EventEmitter {
   setTitle() {}
   focus() { if (!this.isDestroyed()) this.webContents.focus(); }
 
-  setPhase(phase) {
+  setPhase(phase, message = '') {
     if (this.closed) return;
     this.phase = phase;
     if (phase !== 'ready') {
@@ -67,7 +67,7 @@ class EmbeddedLogin extends EventEmitter {
       this.lastFormState = '';
     }
     this.layout();
-    if (!this.parent.isDestroyed()) this.parent.webContents.send(this.channel + ':state', { phase });
+    if (!this.parent.isDestroyed()) this.parent.webContents.send(this.channel + ':state', { phase, message });
   }
 
   updateFormState(data) {

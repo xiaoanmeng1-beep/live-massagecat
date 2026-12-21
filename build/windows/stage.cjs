@@ -38,7 +38,7 @@ async function run(){
  const html=path.join(src,'app/index.html');fs.writeFileSync(html,fs.readFileSync(html,'utf8').replace('<script src="./board-banner.js">','<script src="./installed-defaults.js"></script>\n  <script src="./board-banner.js">'));
  }
  const resources=path.join(out,'resources');fs.rmSync(path.join(resources,'default_app.asar'),{force:true});
- await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,bridge-ws.mjs,bridge-browser.cjs}'});
+ await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,douyin-viewer-identity.mjs,bridge-ws.mjs,bridge-browser.cjs,app/douyin-im/**/*}'});
  for(const [dir,file] of [['obj-compat','valuation-voice.exe'],['obj-compat','voice-compat.dll'],['obj','voice-fast.dll']]){
    cp(path.join(tools,dir,file),path.join(resources,'voice-win',file));
  }

@@ -20,8 +20,51 @@ function maskPaint(text){
 // An explicitly labelled inspection grade is an attribute, not a second
 // vehicle. Only consume the label and its grade, never the rest of the clause.
 // A bare S级 or a vehicle following a verb ("检测奔驰S级") stays searchable.
-function vehicleText(value){
+function vehicleText(value,aionCodes){
   const text=maskPaint(normalize(value))
+    .replace(/[双三多]联屏/g,' ')
+    // Normalise only the parser's copy, not the chat message, TTS or
+    // a model-recognition request. Keep neighbouring numbers separate.
+    .replace(/([百千万]多?)(?:工里|公理)/g,'$1公里')
+    .replace(/(\d)\s*完(?=\s*公里)/g,'$1万')
+    .replace(/([万千])\s*([一二两三四五六七八九\d])仟(?=\s*公里)/g,'$1$2千')
+    .replace(/座位(?:数)?\s*[:：是]?\s*([2-9二两三四五六七八九])\s*(?:个|座|位)(?!\d)/g,'$1座')
+    .replace(/(?<![一二三四五六七八九十百])([二两三四五六七八九])座/g,(_,n)=>chineseNumber(n)+'座')
+    .replace(/(?<![a-z\d])hw\s*[234]\.0(?!\d)/g,part=>/特斯拉|毛豆|model\s*[3syx]/i.test(value)?' ':part)
+    .replace(/长安\s*(?=x70a(?![a-z]))/g,'长安欧尚')
+    .replace(/五菱(?:宏光)?迷你(?:ev)?(?=\s*(?:\d{3}\s*(?:km|公里)?续航|续航|马卡龙|[，,。]|$))/g,'宏光miniev ')
+    .replace(/(?<![a-z0-9])(gl[aceks]|cls|eq[abes])\s*(豪华|时尚|运动|动感)(?:版|型)?\s*([1-6]\d0)(?![\d.万千元公里])/g,'$1 $3 $2')
+    .replace(/(领克\s*0[1-9])(?=[1-3]\.\d\s*[tl](?![a-z]))/g,'$1 ')
+    .replace(/(?<![a-z\d])(hs\d)\.(?=\d{1,2}万公里)/g,'$1 ')
+    .replace(/(\d+)多万(?=\s*(?:公里|千米|km))/g,'$1万多')
+    .replace(/(?<![\d.])([1-6]\.\d)\.(?=\d+(?:\.\d+)?万(?:多)?公里)/g,'$1 ')
+    .replace(/(\d{2}年)\s*(1[0-2]|0?[1-9])份/g,'$1$2月')
+    .replace(/(?<![\d.])([012])\s+(\d)(?=年\s*\d{1,2}月份?\s*(?:上牌|落户))/g,'$1$2')
+    .replace(/(?<![\d.])(\d{3})((?:19|20)\d{2})(?=年|款)/g,'$1 $2')
+    .replace(/(\d\.\d[tl]|(?:plus|pro|max|ultra)\s+)\s*((?:19|20)\d{2})(?=\s+\d+(?:\.\d+)?(?:[tl]|万公里|公里))/g,'$1 $2年')
+    .replace(/(?<![\da-z.])([012]\d)\s*[-~至到/]\s*([012]\d)(?=的?[\u3400-\u9fff]{2,})(?!\s*(?:万|千|公里|年|款|月|元|个|块))/g,
+      (all,a,b)=>+b===+a+1?a+'-'+b+'款':all)
+    .replace(/(\d{3,4})\s*(?:公里|km)?\s*续航(?!\s*\d)/g,'续航$1 ')
+    .replace(/(哈[弗佛]\s*h6)\s*酷派/g,'$1 coupe ')
+    .replace(/长城(?:汽车)?\s*(?=h[256789](?!\d))/g,'哈弗')
+    .replace(/克迪亚克(?=\s*gt)/g,'柯迪亚克')
+    .replace(/(轩逸)\s*遵享/g,'$1尊享')
+    .replace(/(赛欧3)(?=[12]\.\d(?:[tl]|手动|自动|排量))/g,'$1 ')
+    .replace(/菜油(?=的?(?:风骏|皮卡|柴油车))/g,'柴油')
+    .replace(/(宋\s*(?:pro|plus))(?=\s*(?:\d{2,4}[年款]\s*)?dm(?![a-z]))/g,'$1新能源')
+    .replace(/(dm(?:[- ]?[ip])?)\s*(\d{2,3})km(?![a-z])/g,'$1 续航$2 ')
+    .replace(/秦\s*不拉屎(?=\s*(?:续航|ev|dm|电池))/g,'秦plus ')
+    .replace(/(?:湿式|干式)?双离合/g,' dct ')
+    .replace(/(?:不是|不要|并非|非)\s*传奇(?:版)?/g,' ')
+    .replace(/\/(?=\s*\d+(?:\.\d+)?\s*(?:万|w)?\s*(?:公里|千米|km))/g,' ')
+    // 吉利帝豪 is also an old make label. Keep the series token visible
+    // for a numbered generation and check that generation in the model list.
+    .replace(/((?:第)?[一二三四五六七八九1-9]代\s*)吉利\s*(?=帝豪(?![a-z]))/g,'$1')
+    // Match the catalogue spelling of the badge, not the brand alone. Keep
+    // trim and range evidence separate from the odometer further down.
+    .replace(/(?:广汽\s*)?(?:埃安|aion)\s*([a-z]+?\d*)(?:\s*(plus|puls|max|super))?(?![a-z])/g,
+      (raw,model,trim)=>aionCodes.has(model)?'aion '+model+(trim?' '+(trim==='puls'?'plus':trim):''):raw)
+    .replace(/(aion [a-z]+(?: plus| max| super)?)\s+([3-9]\d{2})(?=\s*(?:版|智驾|星耀|[,，。]|$|\d+万公里))/g,'$1 续航$2 ')
     .replace(/二驱/g,'两驱')
     .replace(/毛豆\s*y(?:\s*l)?(?![a-z0-9])/g,m=>m.replace(/\s+/g,''))
     // GLI.2.0T: the first dot separates fields; the decimal point belongs to the engine.
@@ -45,6 +88,10 @@ function prefilterComment(raw, plain) {
   if(!/[\p{L}\p{N}]/u.test(plain) || /^[\d零〇一二两三四五六七八九十百千万]+$/.test(plain))
     return ignore('只有数字或符号，没有车型信息');
   if(simpleAsk.test(plain))return ignore('只有问价，没有车型信息');
+  // Everyday product names can also be catalog aliases (e.g. 冰淇淋).
+  // A price per food/package unit is not a vehicle valuation request.
+  if(/多少(?:钱|米)?\s*(?:一|每)(?:斤|公斤|克|袋|盒|根|包)|(?:一|每)(?:斤|公斤|克|袋|盒|根|包)\s*多少钱/.test(raw))
+    return ignore('按商品重量或包装询价，不是车辆报价');
   if(/^(?:(?:行|好|行吧|好吧|没问题|可以)(?:那)?|那)?(?:你|我|咱们|你们)?(?:明天|今天|后天|下午|晚上|有空|改天)?(?:过来|来|去)(?:看看|看一下|看|试一下|试|聊聊|聊)(?:看)?车(?:吧|呀|啊|呢|啦|就行)?$/.test(plain))
     return ignore('只有看车安排，没有具体车型');
   if(/^(?:那(?:要是|如果)|要是|如果|假如|那)?(?:换过|修过|动过|换了|修了|爆过)(?:前|后|主驾|副驾|侧面|主副驾)?(?:安全)?(?:气囊|发动机|变速箱|保险杠|车门|大灯)(?:呢|啊|吗|么|咋办|怎么办|还能收吗|还收吗|影响价格吗)?$/.test(plain))
@@ -83,8 +130,9 @@ function gearboxType(value){
 const powerBadgeSuffix = 'tfsi|tsi|thp|turbo';
 const catalogNumberBadgeSuffix = powerBadgeSuffix+'|t';
 const electricFamilySuffix=/(?:新能源|phev|插电混动|插混|混动|双擎)$/;
-const hybridCue=/(?<!非|不是|并非|不要)(?:油电混合|混动|插混|插电式混合动力|phev(?![a-z]))/g;
+const hybridCue=/(?<!非|不是|并非|不要)(?:油电混合?|混动|插混|插电式混合动力|(?:phev|(?:e[ -]?)?hybrid)(?![a-z]))/g;
 const engineCatalog = require('./app/engine-badges.json');
+const {powerOf}=require('./app/provider-power');
 const verifiedBodies=new Map(require('./app/series-body-kinds.json').map(r=>[r.brand+':'+r.series,r.kind]));
 const bodyWord=/^(?:suv|mpv|轿车|越野车|皮卡)$/;
 const {pinyin,polyphonic} = require('pinyin-pro');
@@ -121,11 +169,18 @@ const catalogMake = value => {
   return key==='上汽商用车'?'上汽maxus':key.replace(/(?:汽车|商用车|乘用车)$/,'');
 };
 const catalogFamilyName = row => compact(row.name).replace(/\[[^\]]+\]$/,'').replace(/\(进口\)$/,'');
+// A catalog may attach several spellings to ONE series ID. Index each
+// spelling separately; never make the viewer type the entire bracket list.
+function splitCatalogNames(value) {
+  const key=compact(value), bracket=key.match(/^([^\[\]]+)\[([^\[\]]+)\]$/);
+  return {key,base:bracket?bracket[1]:key,
+    aliases:bracket?distinct(bracket[2].split(/[,，、;；/|]/).filter(Boolean)):[]};
+}
 function exactSeriesSpelling(hit) {
   if(hit.shortSeries||hit.variant||hit.nearMatch||hit.catalogFamily||hit.reverseTrim)return false;
   const name=catalogFamilyName(hit.row), brand=compact(hit.row.brandName);
   const key=compact(hit.key);
-  return key===name || key===(name.startsWith(brand)?name.slice(brand.length):brand+name);
+  return !!hit.approvedAlias || key===name || key===(name.startsWith(brand)?name.slice(brand.length):brand+name);
 }
 
 // Index extensions of REAL sibling series, not a list of special-case badges.
@@ -259,11 +314,16 @@ function matchCatalogBadge(name,stem,grade,allowLong=false) {
 }
 
 function matchTrimVariant(model, v, allowLong=false) {
-  if(v.startsWith('range:'))return new RegExp('(?<![\\d.])'+v.slice(6)+'\\s*(?:km|公里)(?![a-z])').test(normalize(model.name));
+  if(v==='豪华'&&/\bluxury\b/i.test(model.name))return true;
+  if(v.startsWith('range:')){
+    const name=normalize(model.name),n=v.slice(6);
+    return new RegExp('(?<![\\d.])'+n+'\\s*(?:km|公里)(?![a-z])').test(name)
+      ||new RegExp('\\baion\\s+\\w+(?:\\s+(?:plus|max|super))?\\s+'+n+'(?:\\s|版|$)').test(name);
+  }
   if(v.startsWith('near-trim:'))return v.slice(10).split('|').some(word=>compact(model.name).includes(word));
   if(v==='自动')return /自动|双离合|手自一体|(?:e?cvt|dsg|dct|amt|[4-9]at|s[ -]?tronic|tiptronic)(?![a-z])/.test(normalize(model.name));
   if(v==='手自一体')return /手自一体|自动(?!空调)|[4-9]\s*at(?![a-z0-9])/.test(normalize(model.name));
-  if(v==='powertrain:hybrid')return /混动|油混|油电混合|双擎|插混|插电式|(?:p?hev|i-hev|e:hev|em-[ip]|c-dm)(?![a-z])/i.test(model.name);
+  if(v==='powertrain:hybrid')return /混动|油混|油电混合|双擎|插混|插电式|超混电驱|(?:hybrid|p?hev|i-hev|e:hev|em-[ip]|c-dm)(?![a-z])/i.test(model.name);
   if(v==='四驱')return /四驱|全驱|全轮驱动|全时驱动|(?:xdrive|4matic|quattro|awd|4wd|4motion)/i.test(model.name);
   if(v==='两驱')return /两驱|前驱|后驱|前轮驱动|后轮驱动|(?:sdrive|fwd|rwd|2wd)/i.test(model.name);
   if(v==='后驱')return /后驱|后轮驱动|(?:rwd|sdrive)/i.test(model.name);
@@ -490,6 +550,15 @@ function withoutPrices(text) {
   // Amounts can precede the price cue. “7w还值多少” remains odometer shorthand;
   // neither a bare 万 nor an arbitrary decimal is by itself evidence of a price.
   return text
+    // “商家才卖三万二” and “车主要四万五” are spoken amounts. A
+    // following 公里 makes it a distance even when 卖/收 precedes it.
+    .replace(/(?:卖|买|要|收|开价|出价|标价)(?:我|了)?\s*[零〇一二两三四五六七八九十百]+万[零〇一二两三四五六七八九十百千]*(?![零〇一二两三四五六七八九十百千]|\s*(?:多|左右|上下|来)?\s*(?:公里|千米|km))/g,' ')
+    .replace(/(?<![\d.])(?:\d+(?:\.\d+)?[万w]\d*|[一二两三四五六七八九十]+万[一二三四五六七八九千百几]*|\d+(?:\.\d+)?k)\s*[,，]?\s*(?=(?:能不能|能|可以)(?:入|要吗|买)|(?:高了|贵了|贵吗|便宜了))/g,' ')
+    .replace(/(?<![\d.])\d+\.\d+(?=(?:是不是|会不会)?太?(?:贵了|便宜了|高了))/g,' ')
+    .replace(/(?:开价|车主要|卖家要|要价|要)\s*(?:\d{4,6}(?![\d年款]|多?公里)|\d+(?:\.\d+)?个多?)/g,' ')
+    .replace(/(?<![\d.])(?:\d+(?:\.\d+)?(?:万|w|个)\d*|\d+\.\d+|[一二两三四五六七八九十]+万[一二三四五六七八九]?)\s*(?=还?(?:可以吗|合适吗|贵吗|值不值|值得买|能不能买))/g,' ')
+    .replace(/(?<![\d.])\d+(?:\.\d+)?\s*(?:万|w)?\s*(?=(?:值得|可以|能)?入手(?:可以|合适|值|贵|吗|么|不|[?？]))/g,' ')
+    .replace(/(?:车商要|卖家要|他要|对方要|要|卖|收|花了?)\s*\d+(?:\.\d+)?\s*(?:万|w)(?![a-z\d.]|\s*(?:多|左右|上下|来)?\s*(?:公里|千米|km))/g,' ')
     .replace(/(?:预算|卖价|想卖|出价|报价|成交价|开价|要价|标价|喊价|砍到)\s*[:：]?\s*[零〇一二两三四五六七八九十百千]+万(?:元|块钱?)?(?!\s*(?:多|左右|上下)?\s*(?:公里|千米|km))/g,' ')
     .replace(/[零〇一二两三四五六七八九十百千]+万(?:元|块钱?)/g,' ')
     .replace(/(?:首付|贷款金额|尾款)\s*[:：]?\s*(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千]+)\s*(?:万元?|w|元|块钱?)/g,' ')
@@ -521,6 +590,9 @@ function extractMileage(text, {fallbackOnInvalid=false, isEditionAmount}={}) {
   function clearUnreadable(pattern) {
     rest=rest.replace(pattern,()=>{unreadable=true;return ' ';});
   }
+  // A vague count has no exact odometer. In particular don't parse the
+  // dangling “万公里” of “十几万公里” as a standalone one.
+  clearUnreadable(/(?:[一二两三四五六七八九]?十|[1-9]0)?几\s*万\s*(?:公里|千米|km)/g);
   // Consume the entire mixed numeral before the unit-bearing regex can grab
   // only its tail (10万零俩千公里 -> 10万, never 千公里 -> 0.1万).
   rest=rest.replace(/(?<![\d.])(\d+|[一二两三四五六七八九十百]+)\s*万\s*(零?\s*(?:俩|两|[一二三四五六七八九]|\d+)\s*千(?:[零一二两三四五六七八九十百\d\s]*))\s*(?:多|左右|上下|来)?\s*(公里|千米|km)/g,
@@ -532,10 +604,15 @@ function extractMileage(text, {fallbackOnInvalid=false, isEditionAmount}={}) {
   clearUnreadable(/\d+(?:[,，]\d{1,3})*[,，]\d{1,2}\s*(?:多|左右|上下)?\s*(?:公里|千米|km)(?![a-z])/gi);
   rest=rest.replace(/(?<![\d.])(\d{1,2})\s*万\s*([1-9]\d{3})\s*(?:多|左右)?\s*(公里|km)(?![a-z])/g,
     (_,wan,km,unit)=>(Number(wan)+Number(km)/10000)+'万'+unit);
+  // As in “五万六公里”, a single spoken digit after 万 is the
+  // thousands place. Require a distance unit; “他要五万六” is an offer.
+  rest=rest.replace(/(?<![\d.])(\d{1,2})\s*万\s*([1-9一二两三四五六七八九])(?=\s*(?:多|左右|上下)?\s*(?:公里|千米|km)(?![a-z]))/g,
+    (_,wan,digit)=>wan+'.'+chineseNumber(digit)+'万');
   clearUnreadable(/(?<![\d.])\d+(?:\.\d+)?\s*(?:(?:万|w)?\s*(?:公里|千米|km)|万|w)?\s*[-~–—至到]\s*\d+(?:\.\d+)?\s*(?:(?:万|w)?\s*(?:公里|千米|km)|万|w)/g);
   clearUnreadable(/(?:(?:公里数|里程)\s*[:：]?\s*)?(?<!\d)\d+万\d{1,3}(?![\d千百十])\s*(?:公里|千米|km)?|(?:公里数|里程)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?=$|[，,。！？!?])/g);
   clearUnreadable(/(?<![零〇一二两三四五六七八九十百千万点])[一二两三四五六七八九]{2,}\s*万\s*(?:公里|千米|km)/g);
   const explicit=[], bareValues=[];
+  let stated=false, approximate=false;
   rest = rest.replace(/(?:公里数\s*[:：]?\s*|里程\s*[:：]?\s*|跑了\s*|行驶\s*)?((?<![\d.])\d+(?:\.\d+)?|(?<![零一二两三四五六七八九十百千万])[零一二两三四五六七八九十百千万]+)\s*(万|w)?\s*(?:多|左右|上下|来)?\s*(公里|千米|km)|(?<![\d.])(?:(公里数|里程|跑了|行驶)\s*[:：]?\s*)?(\d+(?:\.\d+)?|[零一二两三四五六七八九十百千]+)\s*(?:万|w)(?![a-z0-9千百十车元块])/g,
     (whole, n, scale, unit, bareLabel, bare, offset, input) => {
       // Only an unlabelled amount can be part of a catalog edition. A real
@@ -544,6 +621,12 @@ function extractMileage(text, {fallbackOnInvalid=false, isEditionAmount}={}) {
       const count = chineseNumber(n || bare);
       const shorthand = n && /^\d+\.\d+$/.test(n) && count < 100 && unit === '公里'
         && !/(?:实际(?:才|只)?(?:跑|行驶)?|实跑|仅行驶|仅跑)\s*$/.test(input.slice(0,offset));
+      // Remember the match itself. An unrelated 续航 600 公里 elsewhere in
+      // the comment must not turn a guessed mileage or price into spoken fact.
+      if(unit&&(!shorthand||scale)){
+        stated=true;
+        if(/多/.test(whole))approximate=true;
+      }
       (unit||bareLabel?explicit:bareValues).push(Number((scale || bare || shorthand ? count : count / 10000).toFixed(6)));
       return ' ';
     });
@@ -554,7 +637,8 @@ function extractMileage(text, {fallbackOnInvalid=false, isEditionAmount}={}) {
   if((unreadable && !explicit.length) || mileage.length>1 || mileage.some(v=>!Number.isFinite(v)||v<=0||v>100)){
     return fallbackOnInvalid?{value:10,defaulted:true,unresolved:true,rest}:null;
   }
-  return { value: mileage[0] ?? 10, defaulted: !mileage.length, rest };
+  return { value: mileage[0] ?? 10, defaulted: !mileage.length, rest,
+    ...(stated&&!unreadable?{stated:true,...(approximate?{approximate:true}:{})}:{}) };
 }
 
 const quoteCue = /多少钱|值多少|多少收|多少米|什么价|啥价|报价|估价|卖多少|价还能砍|能收吗|收不收/;
@@ -563,6 +647,18 @@ const vehicleYear = /(?<![\d.])(?:(?:19|20)\d{2}(?=\s|[\u3400-\u9fff]|$)|\d{1,2}
 const vehicleDistance = /(?<![\d.])(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万]+)\s*(?:(?:万|w)?\s*(?:公里|千米|km)|[万w](?![\da-z元块]))/g;
 const vehiclePower = /(?<![\d.])\d\.\d\s*(?:t|l|自吸|涡轮)(?![a-z])/g;
 const calendarYear = token => token.length===2?(+token>=70?1900:2000)+ +token:+token;
+function requestedYear(text){
+  // One car, two explicitly requested alternatives: keep one (the last)
+  // consistently. Never flatten a production/registration pair, a model
+  // year vs. a licence year, dates with months, or two different cars.
+  if(!/(?:分别|各自|各).{0,8}(?:多少|几万|什么价|啥价|报个价)/u.test(text)||
+      /上牌|登记|出厂|生产|落户|年\s*\d{1,2}\s*月/u.test(text))return text;
+  return text.replace(/(?<![\d.])((?:19|20)?\d{2})\s*(年|款)?\s*([,、/和跟及与]|或是?)?\s*((?:19|20)?\d{2})\s*(年|款)/u,
+    (all,a,left,join,b,right)=>{
+      if((!join&&!left)||(left&&left!==right))return all;
+      return b+right;
+    });
+}
 const modelYearRange=/(?<![a-z\d.])((?:19|20)\d{2}|\d{2})\s*[-‐‑‒–—−~至到]\s*((?:19|20)\d{2}|\d{2})(?=\s*(?:年款|款))/g;
 const colorDescriptor = /^(?:[黑白银灰蓝红绿黄棕紫橙金]色|香槟色)/;
 // Only a single name-shaped token in front of an explicit quote request.
@@ -588,9 +684,12 @@ function maybeUnknownVehicle(raw, hasBrand) {
 }
 
 function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies } = {}) {
+  // The badge is a catalogue field, not a second, hand-maintained model list.
+  const aionCodes=new Set();
   const byFirst = new Map(), spacedLatinFamilies=[];
   const badgeStems = new Map(), seriesRows = new Map(), codeCache = new Map();
   let seriesExtensions;
+  const suffixPeers=new Map();
   const latinSeriesByBrand = new Map();
   const numberedFamilyAliases = new Map();
   const labelMakes=new Map();
@@ -602,6 +701,31 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
   const seriesKey = row => JSON.stringify([row.category,row.brand,row.id]);
   const versionQuery = db.prepare('select count(*) n, max(updated_at) t from metadata');
   const modelQuery = db.prepare('select id,year,name,min_registration_year lo,max_registration_year hi,catalog_price,rowid catalog_order from models where category=? and brand_id=? and series_id=?');
+  // Only compare siblings already proved to match the same year AND power.
+  // Count distinct explicit mentions, never our own guesses, later replay
+  // messages or copied spam. A fresh catalogue has no live_comments table.
+  let mentionQuery;
+  function commonSibling(base,options,id,rowsFor){
+    if(mentionQuery===undefined){
+      const fields=db.prepare('PRAGMA table_info(live_comments)').all().map(f=>f.name);
+      mentionQuery=fields.includes('id')&&fields.includes('comment_text')?
+        db.prepare('SELECT DISTINCT comment_text AS text FROM live_comments WHERE id < ? AND instr(comment_text,?)>0'):null;
+    }
+    const before=Number.isSafeInteger(id)&&id>0?id:Number.MAX_SAFE_INTEGER;
+    const history=new Set((mentionQuery?.all(before,base)||[]).map(r=>compact(r.text)));
+    const ranked=options.map(({row,models})=>{
+      const name=row.name.split('[')[0],key=compact(name);
+      let mentions=0;
+      for(const text of history){
+        const i=text.indexOf(key);
+        if(i>=0&&!/^(?:[a-z]|新能源|插混|插电)/.test(text.slice(i+key.length)))mentions++;
+      }
+      return {name,mentions,models,total:rowsFor(row).length};
+    });
+    // Catalogue depth is a tie-breaker, not a sales statistic.
+    return ranked.sort((a,b)=>b.mentions-a.mentions||b.models.length-a.models.length||
+      b.total-a.total||a.name.localeCompare(b.name))[0];
+  }
   let version, cities, provinces, brands, brandKeys, placeTokens, trimIndex;
   const preferredSeries = { l6:'理想l6', l7:'理想l7', l8:'理想l8', l9:'理想l9', mega:'理想mega' };
   function isOnlyBrandLabel(key,row) {
@@ -656,7 +780,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     if (next === version) return;
     version = next;
     byFirst.clear();spacedLatinFamilies.length=0;badgeStems.clear();seriesRows.clear();codeCache.clear();latinSeriesByBrand.clear();hanByDeletion.clear();familyByName.clear();numberedFamilyAliases.clear();trimIndex=null;
-    labelMakes.clear();preferredBareCodes.clear();abbreviatedFamilies.clear();titleLookup.clear();
+    labelMakes.clear();preferredBareCodes.clear();abbreviatedFamilies.clear();titleLookup.clear();aionCodes.clear();
     brands=distinct(db.prepare('select distinct name from brands').all().map(r=>removeSeparators(r.name)).filter(b=>b.length>=2))
       .sort((a,b)=>b.length-a.length);
     brandKeys=new Set(brands);
@@ -675,6 +799,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const phrase=normalize(row.name).replace(/\(进口\)$/,'').match(/^(电动)?([a-z]{2,12}(?:[ \t]+[a-z0-9]{1,14}){1,3})$/);
       if(row.category!=='commercial' && phrase){
         const parts=phrase[2].split(/[ \t]+/);
+        if(parts[0]==='aion' && row.brandName.includes('埃安'))aionCodes.add(parts[1]);
         spacedLatinFamilies.push({row,pattern:new RegExp('(?<![a-z0-9])'+parts.join('[ \\t]+')+'(?![a-z0-9])','g'),last:parts.at(-1),electric:!!phrase[1]});
         if(!phrase[1] && parts.length===2 && /^[a-z]$/.test(parts[1])){
           const entry=add(b+parts[1],row);
@@ -682,8 +807,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         }
       }
       // Catalog brackets are alternate spellings, not mandatory text in a viewer's comment.
-      const bracket = key.match(/^([^\[\]]+)\[([a-z0-9\u3400-\u9fff]{2,})\]$/);
-      const k = bracket ? bracket[1] : key;
+      const {base:k,aliases}=splitCatalogNames(row.name);
       seriesRows.set(seriesKey(row),row);
       for(const rule of familyAliases){
         if(rule.brand!==row.brandName || rule.series!==row.name)continue;
@@ -693,7 +817,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
           familyByName.set(name,entries);
         }
       }
-      if (bracket) add(key,row);
+      if (aliases.length) add(key,row);
       add(k,row);
       if (!k.startsWith(b)) add(b+k,row);
       else add(k.slice(b.length),row);
@@ -729,12 +853,13 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         }
       }
       const short=(k.startsWith(b)?k.slice(b.length):k);
-      // Bilingual names sometimes start with a Latin product code and end in
-      // a distinctive Chinese name (mu-X牧游侠). Require the actual make for
-      // this alias; never promote an unqualified configuration word to a car.
+      // The Chinese half of a bilingual catalog name is itself a vehicle
+      // name. Keep its parent ID even when the viewer omits the make/Latin half.
       const bilingual=short.match(/^[a-z]{2,10}([\u3400-\u9fff]{2,8})$/);
-      if(row.category!=='commercial' && bilingual && !genericTrim.test(bilingual[1]))
-        add(b+bilingual[1],row);
+      if(row.category!=='commercial' && bilingual && !genericTrim.test(bilingual[1])){
+        const descriptor=/^(?:改装车?|系列|厢式车|货车|纯电|插电|房车|越野|商务|皮卡|底盘)$/.test(bilingual[1]);
+        addWithBrand(descriptor?b+bilingual[1]:bilingual[1],row,'',true);
+      }
       const namedBadge=short.match(/^([a-z]{1,5}\d{1,4})([\u3400-\u9fff]{2,5})$/);
       if(namedBadge && !/新能源|纯电|插混|混动/.test(namedBadge[2])){
         add(namedBadge[1],row,'',true);add(b+namedBadge[1],row,'',true);
@@ -745,8 +870,9 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
           add(namedBadge[2],row,'',true);add(b+namedBadge[2],row,'',true);
         }
       }
-      if(row.category!=='commercial' && /^[a-z]{1,5}\d{1,3}l$/.test(short)){
-        add(short.slice(0,-1),row,'',true,true);add(b+short.slice(0,-1),row,'',true,true);
+      const shortBadge=short.replace(/\(进口\)$/,'').replace(electricFamilySuffix,'');
+      if(row.category!=='commercial' && /^[a-z]{1,5}\d{1,3}l$/.test(shortBadge)){
+        add(shortBadge.slice(0,-1),row,'',true,true);add(b+shortBadge.slice(0,-1),row,'',true,true);
       }
       if(k.startsWith(b) && /^[a-z]{1,6}级$/.test(k.slice(b.length))){
         add(k.slice(0,-1),row,'',true);
@@ -768,15 +894,17 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         if(!badgeStems.has(seriesStem[0]))badgeStems.set(seriesStem[0],[]);
         badgeStems.get(seriesStem[0]).push({row,stem:seriesStem});
       }
-      if (bracket) {
-        addWithBrand(bracket[2],row);
+      for (const alias of aliases) {
+        // A catalog can call a car “旗舰”. That configuration adjective
+        // belongs to its named make, not every other car's flagship trim.
+        addWithBrand(genericTrim.test(alias)?b+alias:alias,row,'',true);
         const localName=k.slice(b.length).match(/^(\d+)([\u3400-\u9fff]{2,})$/);
         if (k.startsWith(b) && localName) {
           // E.g. 马自达3 昂克赛拉[昂克塞拉]. Do not register “马自达3” alone.
           const [,modelNumber,nickname]=localName;
           addWithBrand(nickname,row);
-          add(b+modelNumber+bracket[2],row);
-          add(modelNumber+bracket[2],row);
+          add(b+modelNumber+alias,row);
+          add(modelNumber+alias,row);
         }
       }
       // A named series owns the alphanumeric suffix in its catalog name:
@@ -817,6 +945,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     }
     const peerFamilies=new Map();
     seriesExtensions=indexSeriesExtensions(seriesRows.values());
+    suffixPeers.clear();
+    for(const variants of seriesExtensions.values())if(variants.size>1){
+      const peers=[...variants.values()].flat();
+      for(const row of peers)suffixPeers.set(row,peers);
+    }
     for(const row of seriesRows.values()){
       const key=catalogMake(row.brandName)+':'+catalogFamilyName(row);
       const entries=peerFamilies.get(key)||[];
@@ -922,7 +1055,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // A dangling decimal before an engine unit is a spoken 2.0T-style
     // displacement, not punctuation connecting T to the following odometer.
     refresh();
-    const splitEngine=vehicleText(source).replace(/(?<![a-z0-9])([a-z]{1,8}\d{1,3})([1-6]\.\d)(?=\s*(?:[tl](?![a-z])|排量|手动|自动|自吸|涡轮))/g,
+    const splitEngine=vehicleText(source,aionCodes).replace(/(?<![a-z0-9])([a-z]{1,8}\d{1,3})([1-6]\.\d)(?=\s*(?:[tl](?![a-z])|排量|手动|自动|自吸|涡轮|值多少|多少钱|[，,。！？!?]|$))/g,
       (all,code,engine,index,text)=>{
         // 起亚K21.4手动 → K2 + 1.4, only with a matching written make and catalog series.
         const prefix=text.slice(0,index).trimEnd();
@@ -930,7 +1063,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
           prefix.endsWith(catalogMake(h.row.brandName))&&catalogFamilyName(h.row).replace(compact(h.row.brandName),'')===code);
         return exact?code+' '+engine:all;
       });
-    const raw=normalizeGroupedMileage(splitEngine).replace(/4s\s*店/g,m=>' '.repeat(m.length)).replace(/(?<![a-z\d.])([1-6])\.\s*([tl])(?=[^a-z]|$)/g,'$1.0$2').replace(modelYearRange,(whole,first,last)=>
+    const raw=normalizeGroupedMileage(splitEngine).replace(/4s\s*店|(?<![a-z\d]|ds\s*)4s(?=\s*(?:记录|保养|维修|维保|出险|定损))/g,m=>' '.repeat(m.length)).replace(/(?<![a-z\d.])([1-6])\.\s*([tl])(?=[^a-z]|$)/g,'$1.0$2').replace(modelYearRange,(whole,first,last)=>
       calendarYear(first)<=calendarYear(last) && calendarYear(last)<=today().getFullYear()?last:whole);
     const plain=removeSeparators(raw);
     const concise=raw.match(conciseQuoteLabel);
@@ -964,14 +1097,21 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // A numeric family written separately must be an exact entry of this
     // make. Do not compact the sentence or absorb a measured number.
     for(const b of brandSpans){
-      const digits=/^[ \t]+(\d{1,3})(?![\da-z.])/.exec(s.slice(b.end));
+      const digits=/^[ \t]*(\d{1,3})(?![\da-z.])/.exec(s.slice(b.end));
       if(!digits)continue;
       const end=b.end+digits[0].length, key=b.key+digits[1];
       const tail=s.slice(end);
+      const joined=digits[0]===digits[1];
+      if(joined&&!/^[ \t]+[\u3400-\u9fff]{2}/u.test(tail))continue;
       for(const a of byFirst.get(key[0])||[]){
         if(!a.key.startsWith(key)||compact(a.row.brandName)!==b.key||a.variant||a.shortSeries)continue;
         const suffix=a.key.slice(key.length);
-        const post=/^[a-z]{1,12}$/.test(suffix) && tail.match(new RegExp('^[ \\t]*'+suffix+'(?![a-z0-9])'));
+        // "马自达 3 昂克赛拉" is one *complete* catalogue name. Bare
+        // numeric families must not consume a distance or a model year.
+        const hanSuffix=/^[\u3400-\u9fff]{2,}$/u.test(suffix)&&catalogFamilyName(a.row)===a.key;
+        if(joined&&!hanSuffix)continue;
+        const post=hanSuffix?tail.match(new RegExp('^[ \\t]*'+suffix)):
+          /^[a-z]{1,12}$/.test(suffix) && tail.match(new RegExp('^[ \\t]*'+suffix+'(?![a-z0-9])'));
         if(suffix ? !post : !familyNumberEndsHere(tail) && !/^[ \t]+(?:dct|cvt|pro|max|plus|ultra)(?![a-z])/.test(tail))continue;
         const stop=end+(post?post[0].length:0);
         hits.push({...a,i:b.i,end:stop,key:s.slice(b.i,stop)});
@@ -1219,9 +1359,17 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       }
     }
     const numberBadgeHints=[];
-    const badgePattern=new RegExp('(?<![a-z0-9.])([1-9]\\d{1,2})(?:[ \\t]*('+catalogNumberBadgeSuffix+'))?(?![a-z0-9.])','g');
+    // A sibling may establish that a number IS a badge, not that this car
+    // supports it. Keep it as a constraint so X 280 cannot price an X 330.
+    const isBadge=(row,v)=>rowsFor(row).some(m=>matchTrimVariant(m,v))||
+      suffixPeers.get(row)?.some(peer=>rowsFor(peer).some(m=>matchTrimVariant(m,v)));
+    const badgePattern=new RegExp('(?<![0-9.])([1-9]\\d{1,2})(?:[ \\t]*('+catalogNumberBadgeSuffix+'))?(?![a-z0-9.])','g');
     for(const m of raw.matchAll(badgePattern)){
       const [token,number,suffix='']=m, i=offsets.indexOf(m.index), end=i+compact(token).length;
+      // 途观L380 has the same boundary as 途观L 380. Never detach a
+      // number from an arbitrary Latin token (C200, X3, a model code).
+      if(/[a-z]/.test(raw[m.index-1]||'')&&
+          !hits.some(h=>h.end===i&&exactSeriesSpelling(h)&&isBadge(h.row,'number-badge:'+number+':'+suffix)))continue;
       if(i<0 || (number.length<3 && !suffix)
           || /^\s*(?:公里|千米|km|万|w|块|元|年|月|款|座|岁|个|台|马力|这个价)/.test(raw.slice(m.index+token.length))
           || /(?:价格|落地|多少|预算|报价|卖了?|给了?|要价)\s*[:：]?\s*$/.test(raw.slice(0,m.index)))continue;
@@ -1235,7 +1383,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
             || context && catalogMake(h.row.brandName)!==catalogMake(context.key))continue;
         const gap=s.slice(Math.min(end,h.end),Math.max(i,h.i));
         if(gap.length>16 || vehicleJoiner.test(gap) || /(?:公里|落地|报价|多少)/.test(gap))continue;
-        if(rowsFor(h.row).some(r=>matchTrimVariant(r,variant)))parents.add(seriesKey(h.row));
+        if(isBadge(h.row,variant))parents.add(seriesKey(h.row));
       }
       if(!parents.size && context){
         // Brand + an exact typed badge can recover the series from its trims.
@@ -1841,6 +1989,16 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       groups.set(key,group);
     }
     let candidates=[...groups.values()];
+    // Some fully written names are registered under both the brand and
+    // a longer subsidiary brand. Only prefer the exact written brand when
+    // every candidate is for that very same name and no body was specified.
+    if(namedBrand&&candidates.length>1&&compact(anchor.row.name).startsWith(namedBrand)&&
+       bareSeriesCode.test(compact(anchor.row.name).slice(namedBrand.length))&&
+       !/皮卡|货车|商用|轻卡|微卡|重卡|双排|单排|运输车|冷藏车/u.test(raw)&&
+       candidates.every(g=>g[0].row.name===anchor.row.name&&g.some(h=>intersect(h,anchor)))){
+      const exact=candidates.filter(g=>compact(g[0].row.brandName)===namedBrand);
+      if(exact.length===1)candidates=exact;
+    }
     // Catalogs can list the same manufacturer and exact name under both
     // passenger and commercial divisions. An ordinary inquiry defaults to
     // passenger, while a real body type or trim code takes priority.
@@ -1870,6 +2028,24 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // Brand defaults are for a bare, catalog-backed code shared by makes,
     // never for a fully named vehicle or an independent second mention.
     const sameCodeSpan=h=>h.i===anchor.i && h.end===anchor.end && h.key===anchor.key;
+    // A short badge can be shared by a family car and a pickup. Only
+    // arbitrate the SAME written code. Never drop another vehicle mention.
+    if(!namedBrand&&bareSeriesCode.test(anchor.key)&&candidates.length>1&&
+        candidates.every(g=>g.some(sameCodeSpan))){
+      // The passenger directory itself also contains pickups. Classify the
+      // family by its catalogued body/options, not only the table partition.
+      const pickup=g=>verifiedBodies.get(g[0].row.brandName+':'+g[0].row.name)==='皮卡'||
+        rowsFor(g[0].row).some(m=>/皮卡/.test(m.name));
+      const passenger=candidates.filter(g=>g[0].row.category==='passenger'&&!pickup(g));
+      const commercial=candidates.filter(g=>!passenger.includes(g));
+      if(commercial.length){
+        const body=raw.match(/皮卡|货车|轻卡|微卡|重卡|双排|单排|厢式运输车|冷藏车|商用版|商用车?/);
+        if(body){
+          const matching=commercial.filter(g=>body[0]==='皮卡'?pickup(g):rowsFor(g[0].row).some(m=>m.name.includes(body[0])));
+          candidates=matching.length?matching:commercial;
+        }else if(passenger.length===1&&!/柴油|载重|自卸|牵引车/.test(raw))candidates=passenger;
+      }
+    }
     const hasAudiCode=candidates.some(g=>g.some(h=>h.row.brandName===preferredBrandForBareCodes && sameCodeSpan(h)));
     const sharedCode=candidates.some(g=>g.some(h=>h.row.brandName!==preferredBrandForBareCodes && sameCodeSpan(h)));
     const defaultBrand=!namedBrand&&preferredBareCodes.has(anchor.key)&&hasAudiCode&&sharedCode?preferredBrandForBareCodes:'';
@@ -1986,6 +2162,17 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       (comparable.some(literalFamily) || (namedBrand && comparable.every(o=>
         o.group.some(h=>!h.nearMatch && catalogMake(h.row.brandName)===namedBrand))));
     const rankField=(a,b)=>a==null||b==null?0:b-a;
+    // Only break an otherwise tied spelling within the SAME real family.
+    // Explicit trim/powertrain evidence is scored first; an unspecified
+    // electrified suffix must not block the unqualified catalog family.
+    const siblingRank=(a,b)=>{
+      const x=a.group[0].row,y=b.group[0].row;
+      if(x.brand!==y.brand||!sameSpan(a,b))return 0;
+      const xn=catalogFamilyName(x),yn=catalogFamilyName(y);
+      if(xn.replace(electricFamilySuffix,'')!==yn.replace(electricFamilySuffix,''))return 0;
+      const energy=/(?:新能源|插电|插混|纯电|电动版|混动|油电混合|phev)/i.test(raw);
+      return (Number(electricFamilySuffix.test(xn))-Number(electricFamilySuffix.test(yn)))*(energy?-1:1);
+    };
     const rank=(a,b)=>(sharedName && (b.result.evidence.brand+b.result.evidence.series-a.result.evidence.brand-a.result.evidence.series ||
       rankField(a.result.yearHit,b.result.yearHit) || rankField(a.result.engineHit,b.result.engineHit))) ||
       b.result.evidence.characters-a.result.evidence.characters || (titlePass?b.result.titleMatch.count-a.result.titleMatch.count:0) ||
@@ -1994,7 +2181,13 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       Number(b.group.some(h=>h.nearMatch?.homophone))-Number(a.group.some(h=>h.nearMatch?.homophone)) ||
       (a.group.some(h=>h.linkedHybrid) || b.group.some(h=>h.linkedHybrid)
         ? a.result.yearGap-b.result.yearGap || Number(a.group.some(h=>h.linkedHybrid))-Number(b.group.some(h=>h.linkedHybrid)):0) ||
-      (defaultBrand||sameProvenBadge?(a.result.yearGap??0)-(b.result.yearGap??0) || b.result.modelYear-a.result.modelYear:0);
+      (defaultBrand||sameProvenBadge?(a.result.yearGap??0)-(b.result.yearGap??0) || b.result.modelYear-a.result.modelYear:0) ||
+      siblingRank(a,b) ||
+      // A badge can occur in both catalogues (宏光 S1). Only break an
+      // actual tie, after registration year, engine and trim have been checked.
+      (crossVariants.length&&crossPeers(a.group,b.group)&&
+        !/商用|皮卡|货车|救险车|旅居车|房车|冷藏车|救护车|厢式运输车|工程车/.test(raw)
+          ?Number(a.group[0].row.category==='commercial')-Number(b.group[0].row.category==='commercial'):0);
     const valid=outcomes.filter(o=>o.result.ok).sort(rank);
     if(valid.length>1 && !rank(valid[0],valid[1])){
       const tied=valid.filter(o=>!rank(valid[0],o));
@@ -2034,7 +2227,10 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       // With indistinguishable names/configurations, an age mismatch alone is
       // not evidence that the viewer meant the remaining brand.
       const explicitModelYear=/(?<![\d.])(?:(?:19|20)\d{2}|\d{1,2})\s*(?:年款|款)/.test(raw);
-      const sameNamedCar=valid[0].result.yearHit && literalFamily(valid[0]) &&
+      const sameCatalogIdentity=outcomes.every(o=>o===valid[0]||
+        o.group[0].row.brand===valid[0].group[0].row.brand && o.group.some(h=>exactSeriesSpelling(h) &&
+          valid[0].group.some(other=>exactSeriesSpelling(other)&&h.key===other.key&&intersect(h,other))));
+      const sameNamedCar=(valid[0].result.yearHit || sameCatalogIdentity) && literalFamily(valid[0]) &&
         outcomes.every(o=>o===valid[0]||sameSpan(o,valid[0]));
       if(!defaultBrand && !explicitModelYear && !sameNamedCar && !valid[0].group.some(h=>h.reverseTrim||h.catalogFamily||h.divisionBadge) && valid.length===1 && outcomes.some(o=>o!==valid[0] && o.result.code==='NO_YEAR_MATCH'
           && !(valid[0].group.some(exactSeriesSpelling) && o.group.every(h=>h.reverseTrim&&!h.brandSpan))
@@ -2045,6 +2241,9 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
           && rowsFor(o.group[0].row).some(m=>+m.year>=1900 && +m.year<=today().getFullYear())
           && o.group[0].coverage>=valid[0].result.coverage))return ambiguous(candidates.map(g=>g[0]));
       const {coverage,yearGap,modelYear,yearHit,engineHit,evidence,order,...result}=valid[0].result;
+      // Keep the stated edition through a cross-provider lookup. Do not
+      // change the public five-field input, or confuse 上牌年 with 年款.
+      if(explicitModelYear&&yearHit===1)result.job.requiredModelYear=modelYear;
       result.exactFamily=valid[0].group.some(exactSeriesSpelling);
       const relevant=new Set(valid.flatMap(o=>[...o.result.evidence.relevant]));
       for(const h of candidateHits)for(const i of coveredPositions([h,...(h.extraSpans||[])]))relevant.add(i);
@@ -2063,7 +2262,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       let rest=raw;
       for(const span of [found,...(found.brandContext?[found.brandContext]:[]),...(found.extraSpans||[])].sort((a,b)=>b.i-a.i)){
         const start=offsets[span.i],end=offsets[span.end-1]+1;
-        rest=rest.slice(0,start)+' '.repeat(end-start)+rest.slice(end);
+        // A discontinuous make/series hit can enclose a date (“特斯拉
+        // 22年的 YP”). Mask its name, not that explicit registration year.
+        const masked=rest.slice(start,end).replace(/((?<!\d)(?:19|20)?\d\d年(?:款|\d{1,2}月份?)?)|[^]/g,
+          (_,date)=>date||' ');
+        rest=rest.slice(0,start)+masked+rest.slice(end);
       }
       const geoSpans=items=>items.flatMap(place=>{
         if(!place.name)return [];
@@ -2120,7 +2323,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         const descriptiveYear=other && new RegExp('(?<![\\d.])'+other[1]+'\\s*年\\s*(?:的\\s*)?$');
         const beforeName=other && group.some(h=>[h,h.brandSpan].some(span=>span &&
           descriptiveYear.test(raw.slice(0,offsets[span.i]))));
-        if(tagged.length===1 && other && (beforeName || /^\s*的/.test(rest.slice(other.index+other[0].length))) &&
+        const manufactured=other&&/^\s*(?:生产|出厂)/.test(rest.slice(other.index+other[0].length));
+        if(tagged.length===1 && manufactured&&calendarYear(other[1])<=calendarYear(tagged[0][1])){
+          // Manufacture is not the model year. Honor the explicit registration.
+          registrations.splice(0,2,tagged[0][1]);
+        }else if(tagged.length===1 && other && (beforeName || /^\s*的/.test(rest.slice(other.index+other[0].length))) &&
           calendarYear(other[1])<=calendarYear(tagged[0][1])){
           registrations.splice(0,2,tagged[0][1]);trims.push(other[1]);
         }
@@ -2175,11 +2382,37 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         ...(secondPass?[]:longestHits.filter(h=>!same(found,h)&&differentVehicleMentions(primary,h)&&!explains(found,h)).map(h=>h.key)),
         ...competingTrimWords,...(twins.includes(group)?crossVariants:[]),...(normalize(rest).match(trimMentions())||[])].filter(Boolean));
       if(importVariant && isImport(found))variants.push(importVariant);
+      // "14T" can mean 1.4T, but "20T" can also be a real trim badge.
+      // Keep a literal badge first. Expand only with positive evidence in
+      // this family, not by globally inserting dots in model numbers.
+      const short=rest.match(/(?<![a-z\d.])([1-4])(\d)t(?![a-z\d])/i);
+      if(short){
+        const familyRows=group.flatMap(h=>rowsFor(h.row)),litres=short[1]+'.'+short[2]+'t';
+        const literal=new RegExp('(?<![a-z\\d.])'+short[0]+'(?![a-z\\d])','i');
+        // A spelling from a much earlier generation is not evidence for
+        // this registration. E.g. 2007年A6进口 cannot explain 2020年A6.
+        const when=trims[0]||registrations[0],year=when?.length>=2&&calendarYear(when);
+        const fits=m=>!year||(trims.length?+m.year===year:year>=+m.lo&&year<=+m.hi);
+        if(!familyRows.some(m=>literal.test(m.name))&&familyRows.some(m=>fits(m)&&matchesEngine(m,series,litres)))
+          rest=rest.replace(short[0],litres);
+      }
       const power=rest.match(/(?<![\d.])(\d\.\d)\s*(t|l|自吸)(?![a-z])/)
         || rest.match(/(?<![\d.])(\d\.\d)(?![\d.])/);
       const engine=power && power[1]+(power[2]==='自吸'?'l':power[2]||'');
       if(/真省油|真好看|好帅|我喜欢|路过|点赞|怎么保养|怎么维修/.test(rest) && !(/多少|估价|报价/.test(rest)||registrations.length||trims.length||!mileage.defaulted))return ignore('只是在聊车，没有提供报价信息');
       let rows=[...new Map(group.flatMap(h=>rowsFor(h.row)).map(r=>[r.id,r])).values()];
+      // "45 两驱" is a power badge, not another year. Require a real
+      // matching catalogue badge on the already identified family.
+      const audiDrive=series.brandName==='奥迪'&&rest.match(/(?<![\d.])(\d{2})\s*([两二四])驱/u);
+      if(audiDrive){
+        const grade=audiDrive[1]+'tfsi';
+        const matching=rows.filter(m=>compact(m.name).includes(grade));
+        if(matching.length)rows=matching.filter(m=>/quattro|四驱/i.test(m.name)===(audiDrive[2]==='四'));
+      }
+      if(series.brandName==='保时捷'&&/718/.test(series.name)&&/敞篷/.test(raw)){
+        const roadster=/敞篷\s*t(?![a-z])/u.test(raw)?/\bboxster\s+t\b/i:/\bboxster\b/i;
+        rows=rows.filter(m=>roadster.test(m.name));
+      }
       if(found.bodyOptions)rows=rows.filter(m=>found.bodyOptions.has(m.id));
       if(titlePass)rows=rows.filter(m=>group.some(h=>h.titleHit?.has(titleBody(m.name))));
       variants.push(...distinct(rangeHints).filter(v=>rows.some(m=>matchTrimVariant(m,v))));
@@ -2216,8 +2449,16 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const naturalGas=/\bcng\b|天然气|油气两用/;
       const wantsNaturalGas=naturalGas.test(rest);
 
-      const directory=rows;
-      const fuelOK=m=>!wantsNaturalGas||naturalGas.test(normalize(m.name));
+      const generationNo=raw.match(/(?:^|[^\d])(?:第)?([一二三四五六七八九1-9])代(?!步|驾|理)/)?.[1];
+      const generationOf=m=>normalize(m.name).match(/第\s*([一二三四五六七八九1-9])\s*代/)?.[1];
+      const directory=generationNo&&rows.some(generationOf)
+        ?rows.filter(m=>chineseNumber(generationOf(m)||'0')===chineseNumber(generationNo)):rows;
+      const wantsDM=series.brandName==='比亚迪'&&raw.match(/(?<![a-z])dm(?:[- ]?([ip]))?(?![a-z])/);
+      const diesel=/(?:柴油|diesel)/i;
+      const wantsDiesel=/(?:柴油|diesel)/i.test(rest.replace(/(?:不是|非|不用|不烧)柴油/g,''));
+      const fuelOK=m=>(!wantsNaturalGas||naturalGas.test(normalize(m.name)))&&
+        (!wantsDiesel||diesel.test(m.name))&&
+        (!wantsDM||new RegExp('(?:^|[^a-z])dm[- ]?'+(wantsDM[1]||'[ip]?')+'(?![a-z])','i').test(m.name));
       // Some verified catalog aliases name the propulsion explicitly while
       // the model title only says 新能源. Trust that alias for its own trim,
       // not for every 新能源 vehicle (which may also be battery-electric).
@@ -2234,6 +2475,43 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         (gearboxType(m.name)===gearTypes[0] || gearboxType(m.name)===null && corroborated(m));
       const familyAnchors=group.filter(h=>h.catalogFamily||h.reverseTrim);
       const namedByEdition=familyAnchors.length===group.length;
+      // An old series can be the shared stem of newer siblings. Match the
+      // stated date and power first, before considering a popular variant.
+      const suffixes=seriesExtensions.get(series),typedYear=trims[0]||registrations[0];
+      if(suffixes?.size>1&&!yearConflict&&typedYear?.length>=2&&
+          /^[\u3400-\u9fff]+$/u.test(series.name)&&raw.includes(series.name)&&!/进口/.test(raw)){
+        const year=calendarYear(typedYear);
+        const inPeriod=m=>trims.length?+m.year===year:year>=+m.lo&&year<=+m.hi;
+        if(!directory.some(inPeriod)){
+          // "途观 330 X" is an explicit X, not a vote for the more
+          // common L. Only move a real suffix in this catalogue family.
+          const tail=raw.slice(raw.indexOf(series.name)+series.name.length);
+          const detached=/^\s*(\d{3}(?:\s*(?:tsi|tfsi|thp|turbo|t))?)[\s,、，]*([a-z][a-z0-9]*)/u.exec(tail);
+          if(detached&&suffixes.has(detached[2])){
+            const spelling=series.name+detached[2]+' '+detached[1]+' ';
+            return {...skip('AMBIGUOUS_SERIES','尾标后的车系后缀'),siblingText:raw.replace(series.name+detached[0],spelling)};
+          }
+          const families=[...suffixes.values()].flat().map(row=>({row,models:rowsFor(row).filter(inPeriod)}))
+            .filter(f=>f.models.length);
+          const badges=numberBadgeHints.map(h=>h.variant).filter(v=>families.some(f=>f.models.some(m=>matchTrimVariant(m,v))));
+          const eligible=families.map(({row,models})=>({row,models:models.filter(m=>
+            badges.every(v=>matchTrimVariant(m,v))&&(!engine||matchesEngine(m,row,engine)))})).filter(f=>f.models.length);
+          const choices=distinct((eligible.length?eligible:families).map(f=>f.row.name.split('[')[0])).sort();
+          if(families.length>1&&choices.length){
+            const base=series.name;
+            const sameYear=eligible.map(f=>({...f,models:f.models.filter(m=>+m.year===year)})).filter(f=>f.models.length);
+            const pick=choices.length>1&&(badges.length||engine)&&sameYear.length?
+              commonSibling(base,sameYear,comment.id,rowsFor):null;
+            return {...skip('AMBIGUOUS_SERIES','同年候选：'+choices.join(' / ')),seriesOptions:{base,choices},
+              ...(pick?{preferred:{name:pick.name,ids:pick.models.map(m=>m.id),year,engine}}:{})};
+          }
+        }
+      }
+      // A trim-only reverse lookup must also match the number. '纪念'
+      // alone cannot turn a 200万纪念 into a different 50万纪念 family.
+      const numberedEdition=raw.match(/(?<![\d.])(\d+)\s*万\s*纪念/);
+      if(numberedEdition&&namedByEdition&&!directory.some(m=>compact(m.name).match(/(\d+)万辆?纪念/)?.[1]===numberedEdition[1]))
+        return skip('NO_SERIES','纪念版数字与车系目录不符，需确认车型');
       rows=directory.filter(m=>fuelOK(m)&&gearOK(m)&&identity.every(v=>compatibleVariant(m,v)) &&
         (!namedByEdition||familyAnchors.some(h=>compatibleVariant(m,h.variant))));
       if(!rows.length)return {...skip('NO_TRIM','车系目录中没有对应的型号或动力标识'),constraint:'identity'};
@@ -2305,6 +2583,8 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         const earliest=Math.min(...family.flatMap(r=>rowsFor(r).map(m=>+m[yearField]))
           .filter(y=>Number.isFinite(y)&&y>=1900));
         if(Number.isFinite(earliest) && requested<earliest){
+          if(!namedBrand&&/^[a-z]{1,3}\d{1,3}$/.test(found.key))
+            return skip('AMBIGUOUS_SERIES','短型号与现有车系年份不符，需确认品牌车系');
           discardedYear=requested;registration=null;
         }
       }
@@ -2323,6 +2603,14 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       // A catalog's max registration year can lag behind reality. A car can
       // register after its model year, but never before the model existed.
       const listed=rows.filter(m=>fitsRegistration(m));
+      // A legacy title may also be the common prefix of several later
+      // series. Don't extend the old registration bounds across those
+      // siblings when the comment never specified which one it is.
+      if(!listed.length&&registration&&seriesExtensions.has(series)&&/^[\u3400-\u9fff]+$/u.test(series.name)){
+        const variantsByYear=[...seriesExtensions.get(series).values()]
+          .filter(group=>group.some(r=>rowsFor(r).some(m=>fitsRegistration(m))));
+        if(variantsByYear.length>1)return skip('AMBIGUOUS_SERIES','同名车系有多款不同后缀，需确认具体车型');
+      }
       const describedEdition=catalogTrims.some(w=>!isEquipment(w)) ||
         variants.some(v=>mentionedTrims.includes(v) && v!=='自动');
       const registeredRows=candidates.length===1 && (!listed.length||describedEdition)
@@ -2409,7 +2697,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
           (!engine||matchesEngine(m,series,engine)) &&
           details.every(v=>compatibleVariant(m,v)||compact(m.name).includes(compact(v))) &&
           editionBadges.every(b=>editionMarks(normalize(m.name)).some(e=>e.word===b.word)));
-        if(exact.length)rows=rows.filter(m=>+m.year===rankedYear);
+        // A generic grade (豪华/舒适) by itself is not sufficient to
+        // move an explicitly written model year into another generation.
+        const gradeOnly=explicit&&engine&&details.length&&details.every(v=>/^(?:豪华|尊贵|舒适|精英|旗舰|时尚|标准)(?:版|型)?$/.test(v))&&
+          !editionBadges.length&&rows.some(m=>+m.year===explicit&&matchesEngine(m,series,engine));
+        if(exact.length||gradeOnly)rows=rows.filter(m=>+m.year===rankedYear);
       }
       const best=Math.max(...rows.map(count));
       rows=rows.filter(m=>count(m)===best);
@@ -2464,7 +2756,19 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         mileage.unresolved?'里程不明确，使用 10 万公里':mileage.defaulted?'未写里程，使用 10 万公里':'',
         defaultCity?(provMatches.length||cityMatches.length?'地区信息不明确，使用广东广州':'未写城市，使用广东广州'):''
       ].filter(Boolean).join('；');
-      return {ok:true,...(written?{titleMatch:literal.get(m.id)}:{}),order:m.catalog_order,coverage:found.coverage,evidence:fits.get(m.id),yearGap:yearRank(m),modelYear:matchedYear,yearHit:rankedYear?Number(matchedYear===rankedYear):null,engineHit:engine?Number(!looseEngine):null,job:{id:comment.id,eventId:comment.eventId||'',name:comment.name||'直播观众',userId:comment.userId||'',room:comment.room||'',avatar:comment.avatarUrl||'',car:m.name,seriesName:series.name,city:city.name,province,input,reason}};
+      // The pricing input can contain a catalogue year and a default 10 万 km.
+      // Only carry details the viewer actually supplied into spoken phrasing.
+      const spokenDetails={};
+      const spokenBrand=series.brandName&&String(comment.text||'').includes(series.brandName)
+        &&!series.name.startsWith(series.brandName)?series.brandName:'';
+      if(dates.length===1 && dates[0][2]==='年' && dates[0][1].length>=2 &&
+          !discardedYear && calendarYear(dates[0][1])===registration)spokenDetails.year=registration;
+      if(mileage.stated){
+        spokenDetails.mileage=mileage.value;
+        if(mileage.approximate)spokenDetails.approximate=true;
+      }
+      return {ok:true,...(written?{titleMatch:literal.get(m.id)}:{}),order:m.catalog_order,coverage:found.coverage,evidence:fits.get(m.id),yearGap:yearRank(m),modelYear:matchedYear,yearHit:rankedYear?Number(matchedYear===rankedYear):null,engineHit:engine?Number(!looseEngine):null,job:{id:comment.id,eventId:comment.eventId||'',name:comment.name||'直播观众',userId:comment.userId||'',room:comment.room||'',avatar:comment.avatarUrl||'',car:m.name,seriesName:series.name,city:city.name,province,input,reason,
+        ...(spokenBrand?{spokenBrand}:{}),...(Object.keys(spokenDetails).length?{spokenDetails}:{})}};
     }
   }
   function parseOnce(comment) {
@@ -2472,7 +2776,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const join=/以及|还是|或者|对比|比较|和|与|跟|或|比(?!亚迪)/;
       if(!result.ok || !join.test(comment.text))return result;
       const makes=new Set();
-      for(const part of vehicleText(comment.text).split(join)){
+      for(const part of vehicleText(comment.text,aionCodes).split(join)){
         const clue=describeTitle(part,brands);
         // Leading make owns its series; “mini” inside “吉利熊猫mini” is
         // part of that title, not a second manufacturer.
@@ -2500,6 +2804,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       return confirmed({...result,matchPath:path});
     }
     const first=explain(comment);
+    if(first.seriesOptions||first.siblingText)return first;
     if(first.separateVehicles)return first;
     if(first.ok)return chooseRanked(first,'character-primary');
     const retryable=['NO_SERIES','AMBIGUOUS_SERIES','NO_TRIM','NO_YEAR_MATCH'];
@@ -2515,7 +2820,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         if(!recovered.ignored && first.code==='NO_SERIES' && recovered.code!=='NO_SERIES')diagnostic=recovered;
       }
     }
-    const raw=vehicleText(comment?.text);
+    const raw=vehicleText(comment?.text,aionCodes);
     const lookupQuery=version!==undefined && describeTitle(raw,brands);
     if(lookupQuery && (first.code==='NO_SERIES'||first.code==='CHAT'||first.code==='AMBIGUOUS_SERIES' && lookupQuery.all.reduce((n,t)=>n+t.length,0)>lookupQuery.length) &&
        (raw.search(vehicleYear)>=0 || raw.search(vehicleDistance)>=0 || quoteCue.test(raw)) &&
@@ -2530,9 +2835,86 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
   // Retry only a failed vehicle match. Keep original offsets within each
   // pass, and never split arbitrary numbers or promote unrelated chat.
   function parse(comment){
+    const source=normalize(comment?.text).trim();
+    if(source.length>500)return parseOnce(comment);
+    // A digit-by-digit year is not a quantity (一六年 vs 十六年).
+    const raw=requestedYear(source.replace(/(?<![零〇一二三四五六七八九十])(?:二[〇零]|一九)?[一二零〇九八七][零〇一二三四五六七八九](?=[年款])/g,
+      digits=>Array.from(digits,c=>String('零一二三四五六七八九'.indexOf(c==='〇'?'零':c))).join('')))
+      .replace(/^(?:大?哥|主播|老板)[，,\s]+(0\d|1\d|2[0-6])(?=[\u3400-\u9fff]{2,}.*(?:公里|千米))(?!年|款|万|公里|千米)/,'$1年');
+    const clarified=raw
+      .replace(/^((?:19|20)\d{2})\.(?=[\u3400-\u9fff]{2,})/,'$1年')
+      .replace(/^([012]\d)(?=a[3468]l(?:豪华|舒适|时尚|运动|动感|尊享|[，,。]|$)|星脉[1-4]\.\d)/,'$1年')
+      .replace(/^([012]\d)的(?=长安\s*x70a)/,'$1年的')
+      .replace(/(?<=^|[年款的\s，,]|奇瑞)虎([35789])(?!(?:\d|[.万千元块]|公里|km|[wW]))/g,'瑞虎$1')
+      .replace(/(?<!宝马)北京x([357])\s*(?=([012]\d)年款)/g,'beijing-x$1 ')
+      .replace(/东风风神奕旋/g,'东风风神奕炫')
+      .replace(/(?:霸道|灞道)(?=.{0,20}(?:[234]\.\d|2700|4000|3500))/g,'普拉多')
+      .replace(/(普拉多(?:\(进口\)|进口|中东版)?(?:[\s,，]*\d+(?:\.\d+)?\s*万\s*(?:公里|km))?)[\s,，]*(?:排量)?(2700|3500|4000)(?:cc)?(?!\d|[.]\d|\s*(?:公里|千米|km|米|块|元|万|w|千|刀))/g,
+        (_,series,cc)=>series+' '+(Number(cc)/1000).toFixed(1)+'l ');
+    if(clarified!==raw)return parse({...comment,text:clarified});
+    if(raw!==source)comment={...comment,text:raw};
+    // An equipment line is not a unique series. GT is sold on several
+    // BMWs, and an AMG number without the family isn't a Mercedes A-Class.
+    // Hand the description to the same catalogue-confirmation path as
+    // all other ambiguous vehicle descriptions, never a generic chat price.
+    const family=raw.match(/^(?:主播|老板|帮我看看)?(?:[12]\d{3}|\d{2})?[年款的,，\s]*(?:(?:奔驰\s*)?amg(?:\s*(?:35|43|45|53|63)s?)?|(?:宝马|bmw)\s*gt)/);
+    if(family&&/^[，,。!?\s]*(?:\d+(?:\.\d+)?(?:万|公里)|能卖|值|多少|什么价|还|$)/.test(raw.slice(family[0].length)))
+      return {...skip('AMBIGUOUS_SERIES','性能系列缺具体车系，需确认车型'),familyIncomplete:true};
+    // Don't let “传奇” win as a trim of 宝来 when followed by a
+    // conflicting model code. The original spelling is kept for lookup.
+    if(/传[奇祺]\s*js\d/i.test(raw)&&!raw.includes('宝来'))
+      return {...skip('MODEL_CONFLICT','车名和型号需确认'),familyIncomplete:true};
+    // A repeated paste is one request only when both descriptions agree,
+    // including all numbers. Similar vehicles and different offers stay separate.
+    const paste=raw.match(/^(.{8,}?)(贵吗|多少钱|合适吗|能买(?:吗|不)|能入手吗)[？?！!。]?(.{8,})$/u);
+    const description=s=>removeSeparators(s).replace(/([高中低]配)版/g,'$1');
+    if(paste&&description(paste[1])===description(paste[3])&&paste[1].search(vehicleYear)>=0)
+      return parse({...comment,text:paste[1]+paste[2]});
     const original=parseOnce(comment);
+    if(original.siblingText)return parseOnce({...comment,text:original.siblingText});
+    if(original.seriesOptions){
+      const {base,choices}=original.seriesOptions;
+      const tail=raw.slice(raw.indexOf(base)+base.length).trimStart();
+      const written=choices.find(n=>tail.startsWith(normalize(n.slice(base.length)))&&
+        !/^[a-z]/.test(tail.slice(n.length-base.length)));
+      if(written)return parseOnce({...comment,text:raw.slice(0,raw.indexOf(base))+written+' '+tail.slice(written.length-base.length)});
+      const {preferred}=original;
+      const name=preferred?.name||(choices.length===1?choices[0]:null);
+      if(name&&!/^[a-z]/.test(tail)){
+        const confirmed=parseOnce({...comment,text:raw.replace(base,name+' ')});
+        if(confirmed.ok&&confirmed.job.seriesName.split('[')[0]===name){
+          if(preferred){
+            const job=confirmed.job;
+            if(!preferred.ids.includes(job.input.modelId))return original;
+            const badge=powerOf({name:job.car}).badge||preferred.engine?.toUpperCase();
+            job.assumedModel=preferred.year+'款'+name+(badge?' '+badge:'');
+            job.seriesOptions=original.seriesOptions;
+            job.requiredModelYear=preferred.year;
+            job.reason='未写车系后缀，按同年同动力常见款 '+job.assumedModel+' 估；'+job.reason;
+          }
+          return confirmed;
+        }
+      }
+      return original;
+    }
+    // A typo can be rejected as CHAT before series recall. Only retry with
+    // concrete car details; keep year, engine, trim and mileage constraints.
+    if(!original.ok&&!original.separateVehicles&&raw.length<=500&&
+        (raw.search(vehicleYear)>=0||raw.search(vehicleDistance)>=0||/[一二零〇三四五六七八九]{2,4}[年款]/.test(raw))){
+      let repaired=raw.replace(/宝俊(?=\s*\d{3}(?!\d))/g,'宝骏')
+        .replace(/标志(?=\s*[2345]0(?:[178]|08)(?!\d))/g,'标致')
+        .replace(/昂可拉/g,'昂科拉').replace(/利微/g,'骊威')
+        .replace(/帕沙特/g,'帕萨特').replace(/凌度/g,'凌渡')
+        .replace(/(?<![检搜线])索(?:9|九)(?=[1-5]\.\d|[^\d]|$)/g,'索纳塔九')
+        .replace(/菠萝(?=\s*(?:手动|自动|两厢|两箱|[12]\.\d))/g,'polo')
+        .replace(/艾瑞泽\s*(?=领潮版)/g,'艾瑞泽5 ');
+      if(original.code==='NO_YEAR_MATCH')repaired=repaired.replace(/锋范(?!经典)/g,'锋范经典');
+      if(repaired!==raw){
+        const retry=parseOnce({...comment,text:repaired});
+        if(retry.ok)return retry;
+      }
+    }
     if(original.ok||original.ignored||original.separateVehicles)return original;
-    const raw=normalize(comment?.text).trim();
     let text=raw.replace(/马自达\s*cx一(?=\d)/g,'马自达cx-')
       .replace(/哈[佛弗]\s*h六(?![一二三四五六七八九十])/g,'哈弗h6')
       .replace(/改美瑞/g,'凯美瑞').replace(/销客/g,'逍客')
@@ -2546,6 +2928,13 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const prefix=input.slice(0,at).trimEnd();
       const codes=new Set((byFirst.get(stem[0])||[]).filter(h=>!h.variant && prefix.endsWith(compact(h.row.brandName)) &&
         exactSeriesSpelling(h)).map(h=>compact(h.key)));
+      // A full family name also supplies a boundary: 森雅R98万公里
+      // can be split at the catalogue suffix R9, not at an arbitrary digit.
+      for(const [base,variants] of seriesExtensions){
+        const name=catalogFamilyName(base);
+        if(name.length<2||!prefix.endsWith(name))continue;
+        for(const badge of variants.keys())if(badge.startsWith(stem))codes.add(badge);
+      }
       if(codes.has(word))return word;
       const splits=[];
       for(let n=1;n<digits.length;n++)if(codes.has(stem+digits.slice(0,n)))splits.push(n);
@@ -2567,6 +2956,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     }
     return original;
   }
+  parse.reselectTrim=require('./app/live-trim-correction').makeReselect(db,parse,{trimLabels,matchTrimVariant,gearboxType,matchesEngine,extractMileage});
   parse.warm=()=>{refresh();getTrimIndex();titleLookup.warm()};
   return parse;
 }

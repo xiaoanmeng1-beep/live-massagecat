@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {createHash,randomUUID}=require('node:crypto'),{execFile}=require('node:child_process');
 const {verdict}=require('./voice-health-verdict');
+const {validMode,isCudaMode}=require('./voice-compute');
 const {inspectWav}=require('./voice-health-audio');
 const {OPERATIONS,NUMBERS,sanitize,errorRecord,safeSample,execution,diagnosticReport}=require('./voice-health-report');
 const manifest=require('./app/tts/windows-model.json');
@@ -13,7 +14,7 @@ const failureStatuses=new Set(['timeout','engine-error','memory-error','gpu-erro
 function retainedFailure(j){
  if(!j||!failureStatuses.has(j.status)||!['warm','quote','preview'].includes(j.kind)||!Object.hasOwn(stages,j.phase)||!Number.isFinite(j.created)||!Number.isFinite(j.ended))return null;
  const out={id:typeof j.id==='string'&&/^[\w-]{1,80}$/.test(j.id)?j.id:'previous',kind:j.kind,status:j.status,phase:j.phase,created:j.created,ended:j.ended,samples:[],spans:{}};
- if(['cpu','cuda'].includes(j.computeMode))out.computeMode=j.computeMode;
+ if(validMode(j.computeMode))out.computeMode=j.computeMode;
  if(['CPU','CUDA0'].includes(j.backend))out.backend=j.backend;
  if(typeof j.deviceName==='string')out.deviceName=sanitize(j.deviceName).slice(0,160);
  for(const k of ['phaseAt','lastHeartbeatAt','textChars','outputSeconds','chunk','chunks','pid','segment'])if(bounded(j[k])!==undefined)out[k]=j[k];
@@ -177,11 +178,11 @@ function findings(job,hardware={}){
    const cores=(last.cpuMs-first.cpuMs)/(last.at-first.at);
    out.push('观察段引擎平均使用约 '+cores.toFixed(2)+' 个逻辑核；本机 '+(hardware.logicalCores||'?')+' 逻辑核。');
 
-   if(job.computeMode!=='cuda'&&cores<.05&&duration>60000)out.push('疑似等待或停滞：进程 CPU 增量较小；还需线程栈确认，未直接判为死锁。');
+   if(!isCudaMode(job.computeMode)&&cores<.05&&duration>60000)out.push('疑似等待或停滞：进程 CPU 增量较小；还需线程栈确认，未直接判为死锁。');
   }
 
  }
- out.push('磁盘瓶颈：未测得磁盘延迟/队列证据，暂未定因。'+(job.computeMode==='cuda'?
+ out.push('磁盘瓶颈：未测得磁盘延迟/队列证据，暂未定因。'+(isCudaMode(job.computeMode)?
   'GPU：请求显卡模式；实际设备 '+(job.backend||'尚未确认')+'。低 CPU 占用不等于显卡卡住。':'GPU：此任务使用 CPU 模式，显卡未参与推理。'));
  return out;
 }
@@ -224,7 +225,7 @@ class VoiceHealth{
   const at=this.now();
   this.secrets.set(req.id,[req.text,req.refText,this.lib.reference?.refText,req.refId,req.refDb,this.lib.engine].filter(x=>typeof x==='string'&&x));
   this.tasks.push({id:req.id,kind:req.healthTest?'selftest':req.warm?'warm':Number.isFinite(req.deadline)?'quote':'preview',
-   computeMode:req.computeMode==='cuda'?'cuda':'cpu',
+   computeMode:validMode(req.computeMode)?req.computeMode:'cpu',
    textChars:req.warm?3:typeof req.text==='string'?Array.from(req.text).length:null,phase:'queued',created:at,phaseAt:at,status:'running',timeline:[],samples:[],logs:[],spans:{}});
   // Keep every active task; bound completed history and total by the existing queue size.
   while(this.tasks.length>24){const i=this.tasks.findIndex(j=>j.ended);if(i<0)break;this.tasks.splice(i,1)}
@@ -276,7 +277,7 @@ class VoiceHealth{
   const j=this.task(id);if(!j||j.ended)return;
   const at=this.now();j.spans[j.phase]=(j.spans[j.phase]||0)+at-j.phaseAt;j.ended=at;
   j.status=err?errorKind(err):'complete';
-  if(j.computeMode==='cuda'&&j.status==='memory-error')j.status='gpu-error';
+  if(isCudaMode(j.computeMode)&&j.status==='memory-error')j.status='gpu-error';
   if(err)j.error=errorRecord(err,this.secrets.get(id));
   this.secrets.delete(id);
   if(j.kind!=='warm'&&!err){
@@ -309,7 +310,7 @@ class VoiceHealth{
   }
   const run=args=>new Promise(resolve=>this.probe(this.lib.windowsWorker(),args,{windowsHide:true,timeout:10000,maxBuffer:8192},(err,out,stderr)=>resolve({err,out:String(out||'').trim(),stderr:sanitize(stderr,[this.lib.engine])})));
   const mode=this.lib.compute?.mode||'cpu',args=this.lib.compute?.args(mode)||[];
-  this.check.requestedBackend=mode==='cuda'?'CUDA0':'CPU';
+  this.check.requestedBackend=isCudaMode(mode)?'CUDA0':'CPU';
   const p=await run(['--cpu-profile']);
   if(!p.err&&['compat-x64','fast-avx2'].includes(p.out))this.check.profile=p.out;
   const v=await run([...args,'--version']);this.check.engine=v.err?'failed':'started';
@@ -319,7 +320,7 @@ class VoiceHealth{
   if(v.err&&Number.isInteger(v.err.code))this.check.exitCode=v.err.code;
   try{const d=await fs.promises.statfs(this.lib.engine);this.check.freeDiskMB=Math.round(d.bavail*d.bsize/1048576)}catch{this.check.freeDiskMB=null}
   let gpuOK=true;
-  if(mode==='cuda'){
+  if(isCudaMode(mode)){
    const gpu=await this.lib.compute.inspect();gpuOK=gpu.available;
    if(!gpuOK){this.check.engine='failed';this.check.error=errorRecord(Error(gpu.reason));}
    this.check.gpu=gpu.devices;

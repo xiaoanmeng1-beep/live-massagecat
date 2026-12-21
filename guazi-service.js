@@ -1,6 +1,6 @@
 'use strict';
 const {localVehiclePhoto}=require('./vehicle-photos');
-const MODEL_RULE_VERSION=4;
+const {MODEL_RULE_VERSION,powerOf,samePower,compatibleModel}=require('./app/provider-power');
 const QUOTE_BASIS='dealer', GUAZI_CACHE_PREFIX='guazi:dealer:';
 const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/汽车|款|[\s·\-()（）\[\]]/g,'');
 const cleanId=x=>/^\d+$/.test(String(x||'')) && +x>0 ? String(x) : '';
@@ -21,6 +21,12 @@ function sourceVehicle(store,input) {
 }
 function matchingName(items,name,brand='',{partial=true}={}) {
   const wanted=norm(name),brands=(Array.isArray(brand)?brand:[brand]).map(norm).filter(Boolean);
+  // The domestic catalog calls 北京汽车 "BEIJING汽车". Never treat a
+  // transliterated prefix on 北京越野/北汽新能源 as the same brand.
+  if(!brands.length&&wanted==='beijing'){
+    const make=items.find(x=>norm(x.name)===wanted)||items.find(x=>norm(x.name)==='北京');
+    if(make)return make;
+  }
   // Brackets are alternate names, not another suffix glued to the main name.
   const aliases=value=>{const text=String(value||'');return [...new Set([text.replace(/\[[^\]]+\]/g,''),
     ...[...text.matchAll(/\[([^\]]+)\]/g)].map(m=>m[1])].map(norm).filter(Boolean))];};
@@ -77,10 +83,80 @@ function trimScore(a,b) {
 function chooseTrim(rows,source) {
   if(!rows.length)return null;
   const wanted=+source.year,yearGap=r=>Math.abs(+r.year-wanted);
-  return rows.map((r,i)=>({...r,order:i,score:trimScore(r.name,source.name)}))
-    .sort((a,b)=>yearGap(a)-yearGap(b) || +a.year-+b.year || b.score-a.score
-      || special(a.name)-special(b.name) || a.name.length-b.name.length || a.order-b.order)[0];
+  const expected=powerOf(source);
+  const choices=[];
+  for(const [order,row] of rows.entries()){
+    const actual=powerOf(row,source);
+    if(!compatibleModel(source,row,expected,actual))continue;
+    choices.push({row,order,confirmed:Number(samePower(expected,actual)),score:trimScore(row.name,source.name)});
+  }
+  const best=choices.sort((a,b)=>yearGap(a.row)-yearGap(b.row)||b.confirmed-a.confirmed||
+    b.score-a.score||special(a.row.name)-special(b.row.name)||+a.row.year-+b.row.year||
+    a.row.name.length-b.row.name.length||a.order-b.order)[0];
+  return best?{...best.row,order:best.order,score:best.score}:null;
   function special(name){return (name.match(/改款|臻藏|特别|纪念|限量/g)||[]).filter(word=>!source.name.includes(word)).length;}
+}
+// Some provider directories nest a family under another tag. The tag
+// alone is NOT a match: require the sub-family on the actual trim as well.
+function providerFamily(items,source,brand){
+  const makes=[source.brandName,brand.name];
+  const exact=matchingName(items,source.seriesName,makes,{partial:false});
+  if(exact)return {family:exact};
+  if(source.brandName==='现代'&&/^(?:沐飒|mufasa)/i.test(source.seriesName)){
+    const sub=/沐飒|mufasa/i;
+    const own=items.find(item=>sub.test(item.name));
+    if(own)return {family:own};
+    return {family:matchingName(items,'ix35',makes,{partial:false}),sub};
+  }
+  return {family:matchingName(items,source.seriesName,makes)};
+}
+function directoryModel(db,source,input,{family,sub},data){
+  const primary=s=>norm(s.split('[')[0]);
+  const local=primary(source.seriesName),foreign=primary(family.name);
+  // A neutral foreign title can denote an imported-only family. It is not
+  // evidence of an import when the local catalogue has a domestic twin.
+  if(local!==foreign){
+    const siblings=db.prepare('SELECT name FROM series WHERE category=? AND brand_id=? AND id<>?')
+      .all(source.category,source.brandId,source.seriesId).map(r=>primary(r.name));
+    if(local.includes('进口')&&!foreign.includes('进口')&&siblings.includes(local.replace(/进口/g,'')))return null;
+    // A partial name match must not change 森雅 to its separate R7 sibling.
+    if(foreign.startsWith(local)&&siblings.includes(foreign))return null;
+    if(!sub&&local.startsWith(foreign)&&siblings.includes(foreign))sub={test:name=>norm(name).includes(local)};
+  }
+  const registration=String(input.registration||'').slice(0,4);
+  const years=new Set(db.prepare('SELECT DISTINCT year FROM models WHERE category=? AND brand_id=? AND series_id=? AND CAST(min_registration_year AS INTEGER)<=CAST(? AS INTEGER) AND CAST(max_registration_year AS INTEGER)>=CAST(? AS INTEGER)')
+    .all(source.category,source.brandId,source.seriesId,registration,registration).map(r=>+r.year));
+  const rows=[];
+  for(const group of data.cheXingList||[]){
+    if(group.fieldValue==='-1')continue;
+    const year=Number(String(group.displayName).match(/\d{4}/)?.[0]);
+    // A stated model year is not a registration date. For a registration
+    // only, adjacent editions still need support in the local catalogue.
+    if(!year||input.requiredModelYear&&year!==+input.requiredModelYear||
+        year!==+source.year&&!years.has(year))continue;
+    for(const m of group.filterValue||[]){
+      const id=cleanId(m.fieldValue);if(!id)continue;
+      const name=String(m.displayName).replace(/^(\d{4}款)\s*/,'$1 '+family.name+' ');
+      if(!sub||sub.test(name))rows.push({id,name,year,seriesId:String(family.id)});
+    }
+  }
+  return chooseTrim(rows,source);
+}
+// Offline only; used by both the ordinary cache and idle-card reader.
+// No account, API call, migration or change to a historical price here.
+function validMapping(db,source,input,cached){
+  const target=cached?.providerModel;
+  if(!source||!cleanId(target?.id)||!cleanId(target.seriesId)||!compatibleModel(source,target)||
+      input.requiredModelYear&&+target.year!==+input.requiredModelYear)return false;
+  if(cached.modelRuleVersion===MODEL_RULE_VERSION)return true;
+  if(![3,4].includes(cached.modelRuleVersion))return false;
+  const read=scope=>{try{return JSON.parse(db.prepare("SELECT payload FROM provider_catalog WHERE provider='guazi' AND scope=?").get(scope)?.payload||'null');}catch{return null;}};
+  const brands=Object.values(read('brands')?.filterValue?.common||{}).flat(),brand=matchingName(brands,source.brandName);
+  if(!brand)return false;
+  const group=providerFamily((read('series:'+brand.id)?.filterValue?.tagList||[]).filter(x=>cleanId(x.id)),source,brand);
+  if(!group.family||String(group.family.id)!==String(target.seriesId))return false;
+  const data=read('models:'+group.family.id);
+  return !!data&&directoryModel(db,source,input,group,data)?.id===String(target.id);
 }
 function buildQuoteParams(model,input,cityId) {
   if(!cleanId(model.id)||!cleanId(model.seriesId)||!cleanId(cityId))throw Error('瓜子车型或城市ID无效');
@@ -117,22 +193,14 @@ class GuaziService {
   getCached(input){
     const key=quoteCacheKey(input);if(!key)return null;
     let cached=this.store.getQuote(key);
-    if(cached?.provider!=='guazi'||cached.quoteBasis!==QUOTE_BASIS||!cleanId(cached.providerModel?.id)||!cleanId(cached.providerModel?.seriesId))return null;
+    if(cached?.provider!=='guazi'||cached.quoteBasis!==QUOTE_BASIS)return null;
+    if(!normalizeQuote({priceBegin:cached.prices?.good?.low*10000,priceEnd:cached.prices?.good?.high*10000}).ok)return null;
+    const source=sourceVehicle(this.store,input);
+    if(!validMapping(this.store.db,source,input,cached))return null;
     if(cached.modelRuleVersion!==MODEL_RULE_VERSION){
-      // v4 changes family-name aliases only. A v3 quote can retain its real
-      // price without another request if that family is unchanged. All reads
-      // here are LOCAL and do not consult directory freshness/login state.
-      if(cached.modelRuleVersion!==3)return null;
-      const source=sourceVehicle(this.store,input);if(!source)return null;
-      const read=scope=>{try{return JSON.parse(this.store.db.prepare("SELECT payload FROM provider_catalog WHERE provider='guazi' AND scope=?").get(scope)?.payload||'null');}catch{return null;}};
-      const brands=Object.values(read('brands')?.filterValue?.common||{}).flat(),brand=matchingName(brands,source.brandName);
-      if(!brand)return null;
-      const family=matchingName((read('series:'+brand.id)?.filterValue?.tagList||[]).filter(x=>cleanId(x.id)),source.seriesName,[source.brandName,brand.name]);
-      if(!family||String(family.id)!==String(cached.providerModel?.seriesId))return null;
       cached={...cached,modelRuleVersion:MODEL_RULE_VERSION};this.store.saveQuote(key,cached);
     }
-    if(!normalizeQuote({priceBegin:cached.prices?.good?.low*10000,priceEnd:cached.prices?.good?.high*10000}).ok)return null;
-    const photo=localVehiclePhoto(this.store,sourceVehicle(this.store,input),cached.vehicle);
+    const photo=localVehiclePhoto(this.store,source,cached.vehicle);
     return {...cached,vehicle:{...cached.vehicle,...photo},ok:true,cached:true};
   }
   indexKnownPhotos(){
@@ -174,7 +242,7 @@ class GuaziService {
     if(!brand)return fail('NO_MODEL','瓜子目录未找到品牌：'+source.brandName);
     const series=await this.catalog('series:'+brand.id,'series',{brandId:brand.id});
     check();
-    const family=matchingName((series.filterValue?.tagList||[]).filter(r=>cleanId(r.id)),source.seriesName,[source.brandName,brand.name]);
+    const {family,sub}=providerFamily((series.filterValue?.tagList||[]).filter(r=>cleanId(r.id)),source,brand);
     if(!family)return fail('NO_MODEL','瓜子目录未找到车系：'+source.seriesName);
     const cities=await this.catalog('cities','cities');
     check();
@@ -185,11 +253,14 @@ class GuaziService {
     const cityId=cleanId(city.city_id);
     const data=await this.catalog('models:'+family.id,'models',{tagId:family.id,selectType:1,selectedCity:cityId,guazi_city:cityId});
     check();
-    const rows=(data.cheXingList||[]).filter(g=>g.fieldValue!=='-1').flatMap(g=>(g.filterValue||[])
-      .filter(m=>cleanId(m.fieldValue)).map(m=>({id:String(m.fieldValue),name:String(m.displayName).replace(/^(\d{4}款)\s*/,'$1 '+family.name+' '),
-        year:Number(String(g.displayName).match(/\d{4}/)?.[0]),seriesId:String(family.id)})));
-    const model=chooseTrim(rows,source);
-    if(!model)return fail('NO_MODEL','瓜子目录未找到可报价配置：'+source.seriesName);
+    const model=directoryModel(this.store.db,source,input,{family,sub},data);
+    if(!model){
+      // A known car with only conflicting trims is a provider miss, not
+      // an invitation for AI to change the car or ask for it again.
+      const listed=(data.cheXingList||[]).some(g=>g.fieldValue!=='-1'&&g.filterValue?.some(m=>
+        cleanId(m.fieldValue)&&(!sub||sub.test(m.displayName))));
+      return fail(listed?'PROVIDER_TRIM_CONFLICT':'NO_MODEL','瓜子目录未匹配到对应年款和动力：'+source.name);
+    }
     return {ok:true,source,model:{...model,imageUrl:family.icon||''},params:buildQuoteParams(model,input,cityId)};
   }
   async quote(input,scope) {
@@ -216,9 +287,9 @@ class GuaziService {
         this.store.db.prepare('INSERT OR IGNORE INTO provider_quote_audit VALUES (?,?,?)')
           .run(sampleKey,'配置映射修正：'+previous.providerModel?.name+' → '+matched.model.name,JSON.stringify(previous));
         this.invalidateSamples?.([sampleKey]);
-      } else if(cached?.provider==='guazi' && cached.quoteBasis===QUOTE_BASIS && normalizeQuote({priceBegin:cached.prices?.good?.low*10000,
+      } else if(cached?.provider==='guazi' && cached.quoteBasis===QUOTE_BASIS && compatibleModel(matched.source,cached.providerModel) && normalizeQuote({priceBegin:cached.prices?.good?.low*10000,
         priceEnd:cached.prices?.good?.high*10000}).ok) {
-        const upgraded={...cached,modelRuleVersion:MODEL_RULE_VERSION};this.store.saveQuote(key,upgraded);
+        const upgraded={...cached,providerModel:matched.model,vehicle:{...cached.vehicle,name:matched.model.name},modelRuleVersion:MODEL_RULE_VERSION};this.store.saveQuote(key,upgraded);
         const photo=localVehiclePhoto(this.store,sourceVehicle(this.store,input),cached.vehicle);
         return {...upgraded,vehicle:{...cached.vehicle,...photo},ok:true,cached:true};
       }
@@ -243,4 +314,4 @@ class GuaziService {
     }catch(e){return e.result||fail('GUAZI_REQUEST_FAILED',e.message);}
   }
 }
-module.exports={GuaziService,sourceVehicle,matchingName,chooseTrim,buildQuoteParams,normalizeQuote,normalizeError,MODEL_RULE_VERSION,QUOTE_BASIS,GUAZI_CACHE_PREFIX,quoteCacheKey};
+module.exports={GuaziService,sourceVehicle,matchingName,chooseTrim,buildQuoteParams,normalizeQuote,normalizeError,MODEL_RULE_VERSION,QUOTE_BASIS,GUAZI_CACHE_PREFIX,quoteCacheKey,validMapping};

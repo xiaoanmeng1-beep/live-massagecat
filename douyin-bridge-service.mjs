@@ -9,6 +9,7 @@ const {spawnPrivateBrowser}=browserLauncher;
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startWSServer } from './bridge-ws.mjs';
 import { RoomChatAvatars,roomWireTap } from './douyin-chat-avatars.mjs';
+import { readBoundViewer,RoomViewerIdentities,commentViewerIdentity,LateCommentIdentities } from './douyin-viewer-identity.mjs';
 import { randomUUID } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,7 +97,7 @@ export function diffNew(lines, seen, cap = 80) {
 
 // Runs in the page as well as in fixture replays. Build messages bottom-up.
 // A parent containing multiple events is a container, never a sender or a body.
-export function collectChatRows(root, grants=[], entrant=joinName) {
+export function collectChatRows(root, grants=[], entrant=joinName, includeIdentity=false) {
   if(!root)return [];
   const clean = s => String(s || '').replace(/\s+/g,' ').trim();
   const cue = /[：:]|来了|进入|直播间|送出|送了|送给主播|关注了主播|推荐了直播/;
@@ -135,7 +136,11 @@ export function collectChatRows(root, grants=[], entrant=joinName) {
       const id=el.getAttribute('data-message-id') || el.getAttribute('data-msg-id');
       if(id) row.id=id;
       // Do not inspect any images while discovering comments.
-      if(grants.length && (id || el.parentElement===root || el.getAttribute('data-e2e')==='chat-message')) row.element=el;
+      if((grants.length||includeIdentity) && (id || el.parentElement===root || el.getAttribute('data-e2e')==='chat-message')) row.element=el;
+      // Wrapped long comments may have neither a message attribute nor a
+      // direct list parent. Retain the exact text binding; never scan the
+      // surrounding wrapper for images.
+      if(includeIdentity&&current.body&&!row.textElement)row.textElement=el;
     }
     return {hasCue,parts:row?[row]:[]};
   }
@@ -146,7 +151,15 @@ export function collectChatRows(root, grants=[], entrant=joinName) {
   return parts.map(r=>{
     const key=keyOf(r), row={line:r.line,key}, g=allowed.get(key);
     if(counts.get(key)>1){row.ambiguous=true;return row;}
-    if(!g || g.line!==r.line || !r.element)return row;
+    const admitted=!!g&&g.line===r.line;
+    if((r.element||r.textElement)&&(includeIdentity||(g?.identity&&admitted))){
+      const identity=readBoundViewer(r.element||r.textElement,r.line.slice(0,r.line.indexOf('：')),r.line.slice(r.line.indexOf('：')+1),admitted,r.id);
+      if(identity)Object.assign(row,identity);
+    }
+    if(!r.element||row.avatar)return row;
+    // Reading a comment identity does not grant avatar inspection or trigger
+    // a lookup. The existing admitted-quote-only avatar path stays below.
+    if(!admitted)return row;
     // A text-only Douyin row can still have its own structured chat message.
     // Inspect only this admitted row's bound props, never a list, siblings or a profile.
     const rowName=r.line.slice(0,r.line.indexOf('：')), rowBody=r.line.slice(r.line.indexOf('：')+1);
@@ -202,6 +215,7 @@ export function collectChatRows(root, grants=[], entrant=joinName) {
 
 export function collectExpression(room,grants) {
   return String.raw`(() => {
+  const readBoundViewer = (${readBoundViewer.toString()});
   if(location.hostname!=='live.douyin.com'||location.pathname.split('/')[1]!==${JSON.stringify(room)})return null;
   const out={};
   const entrant = (${joinName.toString()});
@@ -217,7 +231,7 @@ export function collectExpression(room,grants) {
     window.__chatRoot = best;
   }
   const chatRoot = window.__chatRoot;
-  out.rows = (${collectChatRows.toString()})(chatRoot || document.body, ${JSON.stringify(grants)}, entrant);
+  out.rows = (${collectChatRows.toString()})(chatRoot || document.body, ${JSON.stringify(grants)}, entrant, true);
   return out;
 })()`;
 }
@@ -349,28 +363,40 @@ function reportCapture(phase,readable=phase==='listening') {
   if(process.connected)process.send({type:'capture-status',room:currentRoom,phase,readable},()=>{});
 }
 // Only a parent-process admission can consume a recently emitted comment ticket.
-export function avatarAdmissions() {
+function reportAvatarMiss({room,eventId,id},reason){
+  if(process.connected)process.send({type:'queued-avatar-result',room,eventId,id,reason},()=>{});
+}
+export function avatarAdmissions(onMiss=()=>{}) {
   const tickets=new Map(), accepted=new Map();
   return {
     issued(room,row,eventId) {
-      tickets.set(eventId,{room,line:row.line,key:row.key,ambiguous:!!row.ambiguous,eventId,at:Date.now()});
+      // Preserve the IDs observed at arrival, not the whole message or image.
+      // The row can scroll out before the next poll after quote admission.
+      const {line,key,wireId,recipientUid,recipientSecUid}=row;
+      tickets.set(eventId,{room,line,key,wireId,recipientUid,recipientSecUid,ambiguous:!!row.ambiguous,eventId,at:Date.now()});
       if(tickets.size>600)tickets.delete(tickets.keys().next().value);
     },
     accept(msg,room) {
       const t=tickets.get(msg?.eventId);
-      if(!t || msg.type!=='queued-avatar' || msg.room!==room || t.room!==room || !Number.isSafeInteger(msg.id) || msg.id<=0)return;
+      if(msg?.type!=='queued-avatar'||msg.room!==room||!Number.isSafeInteger(msg.id)||msg.id<=0)return;
+      if(!t||t.room!==room){if(!accepted.has(msg.eventId))onMiss(msg,'ticket-missing');return;}
       tickets.delete(msg.eventId);
       if(Date.now()-t.at<5000)accepted.set(t.eventId,{...t,id:msg.id});
+      else onMiss(msg,'ticket-expired');
     },
     take(room) {
-      const batch=[...accepted.values()].filter(t=>t.room===room && Date.now()-t.at<5000);
+      const batch=[];
+      for(const t of accepted.values()){
+        if(t.room!==room)continue;
+        if(Date.now()-t.at<5000)batch.push(t);else onMiss(t,'ticket-expired');
+      }
       accepted.clear();return batch;
     },
     reset(){tickets.clear();accepted.clear();}
   };
 }
-const admissions=avatarAdmissions();
-function resetRoomState(){seen=new Set();historySkipped=false;admissions.reset();cdpRef?.avatars.reset();}
+const admissions=avatarAdmissions(reportAvatarMiss);
+function resetRoomState(){seen=new Set();historySkipped=false;admissions.reset();cdpRef?.avatars.reset();cdpRef?.identities.reset();cdpRef?.late.reset();}
 
 async function run(hub) {
   hubRef = hub;
@@ -385,19 +411,21 @@ async function run(hub) {
   if (!found) throw new Error('无法获得直播间页面（尝试过 :9110 :9222 :9223）');
   const { port, target } = found;
   console.log('[' + stamp() + '] 已挂接浏览器 :%d → %s', port, target.url);
-  const avatars=new RoomChatAvatars();
-  const tap=process.connected?roomWireTap(roomFromPage(target.url),()=>currentRoom,avatars,()=>admissions.reset()):null;
+  const avatars=new RoomChatAvatars(reportAvatarMiss);
+  const identities=new RoomViewerIdentities();
+  const late=new LateCommentIdentities();
+  const tap=process.connected?roomWireTap(roomFromPage(target.url),()=>currentRoom,avatars,()=>{admissions.reset();identities.reset();late.reset();}):null;
   const { ws, rpc } = await attachCDP(target,tap);
   try { await ensureRoomNavigation(target,currentRoom,rpc); }
   catch (error) { try { ws.close(); } catch {} throw error; }
-  cdpRef = { ws, rpc, avatars };
+  cdpRef = { ws, rpc, avatars, identities, late };
   reportCapture('waiting-chat');
   console.log('['+stamp()+'] 已挂接直播间页面，等待评论区就绪。');
   let active=true,polling=false;
   const reconnect=()=>setTimeout(()=>run(hub).catch(e=>{console.error(e.message);reconnect();}),3000);
   const fail=err=>{
     if(!active)return;
-    active=false;clearInterval(timer);clearInterval(watch);cdpRef=null;admissions.reset();avatars.reset();reportCapture('opening');
+    active=false;clearInterval(timer);clearInterval(watch);cdpRef=null;admissions.reset();avatars.reset();identities.reset();reportCapture('opening');
     console.log('['+stamp()+'] 评论桥连接断开：'+err.message);
     try{ws.close();}catch{}
     reconnect();
@@ -406,9 +434,12 @@ async function run(hub) {
     if(!active||polling||ws.readyState!==1)return;
     polling=true;
     const targetRoom=currentRoom, generation=tap?.generation;
-    const grants=avatars.request(admissions.take(targetRoom));
+    const newlyAdmitted=admissions.take(targetRoom);
+    const grants=avatars.request(newlyAdmitted);
+    const identityGrants=identities.request(newlyAdmitted);
+    const allGrants=[...new Map([...grants,...identityGrants].map(g=>[g.eventId,g])).values()];
     try{
-      const r=await rpc('Runtime.evaluate',{expression:collectExpression(targetRoom,grants.map(({key,line})=>({key,line}))),returnByValue:true});
+      const r=await rpc('Runtime.evaluate',{expression:collectExpression(targetRoom,allGrants.map(({key,line})=>({key,line,identity:true}))),returnByValue:true});
       const rows=r?.result?.value?.rows;
       if(!active||targetRoom!==currentRoom||generation!==tap?.generation)return;
       if(!Array.isArray(rows)){reportCapture('waiting-chat');return;}
@@ -418,18 +449,25 @@ async function run(hub) {
       for(const result of avatars.resolve(grants,rows)){
         if(process.connected)process.send(result,()=>{});
       }
+      for(const result of identities.resolve(rows,avatars.frames)){
+        if(process.connected)process.send(result,()=>{});
+      }
       if(!historySkipped && rows.length){
         historySkipped=true;diffNew(rows,seen,Infinity);
         reportCapture('listening');
         console.log('['+stamp()+'] 已读到直播数据，跳过挂接前已有消息');return;
       }
       if(historySkipped && rows.length)reportCapture('listening');
+      for(const receipt of late.resolve(targetRoom,rows,avatars.frames))hub.broadcast(receipt);
       for(const row of diffNew(rows,seen)){
         const ev=parseChatLine(row.line);
         if(!ev||ev.kind==='system')continue;
         if(ev.kind==='comment'){
           const eventId=randomUUID();admissions.issued(targetRoom,row,eventId);
-          hub.broadcast({type:'comment',eventId,room:targetRoom,name:ev.name,text:ev.text});
+          const identity=commentViewerIdentity(row,avatars.frames);
+          const pending=!identity&&late.track(targetRoom,eventId,row);
+          hub.broadcast({type:'comment',eventId,room:targetRoom,name:ev.name,text:ev.text,
+            ...(identity||{}),...(pending?{identityPending:true}:{})});
         } else if(ev.kind==='gift')hub.broadcast({type:'gift',room:targetRoom,name:ev.name,raw:ev.gift,gift:mapGift(ev.gift),count:ev.count});
         else hub.broadcast({type:ev.kind,name:ev.name,room:targetRoom});
       }

@@ -1,4 +1,5 @@
 'use strict';
+const {MODEL_RULE_VERSION}=require('./app/provider-power');
 const BLACK_CAR = 'car-silhouette.svg';
 // Resolve the exact URL stored on this quote, without a provider call or a
 // series-name guess. Keep its key so saving the board doesn't copy the blob.
@@ -29,7 +30,7 @@ function initializeSharedPhotos(store){
       const q=JSON.parse(row.payload);
       // Older Guazi mappings may have been corrected. Keep their image bytes,
       // but do not spread an unchecked old mapping through the shared index.
-      if(row.cache_key.startsWith('guazi:')&&q.modelRuleVersion!==4)continue;
+      if(row.cache_key.startsWith('guazi:')&&q.modelRuleVersion!==MODEL_RULE_VERSION)continue;
       if(!/^https:\/\//i.test(q.vehicle?.imageUrl||''))continue;
       const models=source.all(id);
       if(new Set(models.map(m=>m.brandId+':'+m.seriesId)).size!==1)continue;

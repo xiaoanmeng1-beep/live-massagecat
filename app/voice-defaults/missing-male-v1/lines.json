@@ -1,0 +1,32 @@
+[
+  {
+    "reason": "DATE",
+    "text": "你这车哪年上的牌呀？说个年份就行。",
+    "sha256": "d0b05b2b202c1df35305e1e809bb646af98f810dc123495a6d97c83a3c57cdbe"
+  },
+  {
+    "reason": "AMBIGUOUS_SERIES",
+    "text": "叫这个名的车还真有好几款，你这台是哪个牌子的呀？",
+    "sha256": "cd4b09311ecd717e5285d94546933933479b0189dd941f2604481841a829fe07"
+  },
+  {
+    "reason": "MODEL_CONFLICT",
+    "text": "哎，前面这个车名跟后边的型号我有点对不上，你再帮我看一眼呗。",
+    "sha256": "ac0a997b16426a8ed48faca871379caccc590d59e31b1fa2a584756a8b7f2d0e"
+  },
+  {
+    "reason": "NO_SERIES",
+    "text": "你说的是哪款车呀？把牌子跟车名一块儿发我呗。",
+    "sha256": "bf6752e9d458675d2e7d30648b5578218658ca01e9c2dc2938f94a31239aba5a"
+  },
+  {
+    "reason": "NO_TRIM",
+    "text": "你这台是哪个版本的呀？记不清的话，先说说多大排量的。",
+    "sha256": "d5792e2acabea83e482891a8e0a5f8924039683d160b27ef0335c17e1993892b"
+  },
+  {
+    "reason": "NO_YEAR_MATCH",
+    "text": "你刚说的那个年份，是哪年的款，还是哪年上的牌呀？",
+    "sha256": "5fdae6846b7f1ba04e77f7e446327d6b127f4e2a4e2ac8fac5280b7d1a6ce494"
+  }
+]

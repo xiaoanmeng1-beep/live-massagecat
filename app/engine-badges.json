@@ -1,5 +1,60 @@
 [
   {
+    "brand": "大众", "series": "途观L", "years": [2021],
+    "engines": {"1.4t": ["280tsi"], "2.0t": ["330tsi", "380tsi"]},
+    "source": "https://www.autohome.com.cn/spec/48260/",
+    "badgeSource": "https://www.autohome.com.cn/config/spec/48261.html",
+    "highSource": "https://www.autohome.com.cn/config/spec/48264.html"
+  },
+  {
+    "brand": "大众", "series": "途观L", "years": [2022],
+    "engines": {"2.0t": ["330tsi", "380tsi"]},
+    "source": "https://www.autohome.com.cn/config/spec/52616.html",
+    "badgeSource": "https://www.autohome.com.cn/config/spec/50131.html"
+  },
+  {
+    "brand": "大众", "series": "途观X", "years": [2021, 2022],
+    "engines": {"2.0t": ["330tsi", "380tsi"]},
+    "source": "https://www.autohome.com.cn/drive/202201/1233304-2.html",
+    "badgeSource": "https://www.autohome.com.cn/drive/ah100/202011/200000492.html"
+  },
+  {
+    "brand": "大众", "series": "途安", "years": [2018],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.autohome.com.cn/spec/40103/"
+  },
+  {
+    "brand": "宝马", "series": "宝马X1", "years": [2016, 2018, 2019],
+    "engines": {"1.5t": ["sdrive18li"], "2.0t": ["drive20li", "drive25li"]},
+    "source": "https://www.bmw-brilliance.cn/cn/zh/news/news/2016-05-20.html"
+  },
+  {
+    "brand": "福特", "series": "蒙迪欧", "years": [2020],
+    "engines": {"1.5t": ["ecoboost180"], "2.0t": ["ecoboost200"]},
+    "source": "https://xr793.us/wp-content/uploads/2025/02/2020-Ford-Mondeo-CHN.pdf#page=4"
+  },
+  {
+    "brand": "路虎", "series": "揽胜星脉(进口)", "years": [2023],
+    "engines": {"2.0t": ["250ps"]},
+    "source": "https://www.landrover.com.cn/experiences/news/23MY-Range-Rover-Velar-Launch.html"
+  },
+  {
+    "brand": "宝马", "series": "宝马X1", "years": [2013, 2014, 2015],
+    "engines": {"2.0l": ["sdrive18i"], "2.0t": ["drive20i", "drive28i"]},
+    "source": "https://www.press.bmwgroup.com/china/article/detail/T0126416ZH_CN/",
+    "badgeSource": "https://www.press.bmwgroup.com/global/article/attachment/T0126433EN/188309#page=5"
+  },
+  {
+    "brand": "大众", "series": "帕萨特[Passat]", "years": [2016],
+    "engines": {"1.8t": ["330tsi"]},
+    "source": "https://www.autohome.com.cn/drive/201606/889107-13.html"
+  },
+  {
+    "brand": "日产", "series": "轩逸", "years": [2023],
+    "engines": {"1.2l": ["超混电驱"]},
+    "source": "https://www.autohome.com.cn/spec/61942"
+  },
+  {
     "brand": "福特", "series": "金牛座", "years": [2017],
     "engines": {"2.0t": ["ecoboost245"]},
     "source": "https://www.guazi.com/car-detail/c153417845167766.html"
@@ -44,6 +99,11 @@
     "source": "https://www.gac-toyota.com.cn/download/configpdf/levin.pdf"
   },
   {
+    "brand": "大众", "series": "速腾", "years": [2018],
+    "engines": {"1.4t": ["280tsi"],"1.2t": ["180tsi"]},
+    "source": "https://www.autohome.com.cn/news/201710/908764.html"
+  },
+  {
     "brand": "大众", "series": "速腾", "years": [2019, 2020, 2021, 2022, 2023],
     "engines": {"1.4t": ["280tsi"]},
     "source": "https://cjml-auto.oss-cn-shanghai.aliyuncs.com/pdf/1743601518201.pdf"
@@ -59,6 +119,13 @@
     "source": "https://media.mercedes-benz.com/en/article/0b7d4e07-7832-43d1-8654-8a69b7adb810"
   },
   {
+    "brand": "奥迪", "series": "奥迪A6L", "years": [2020],
+    "engines": {"2.0t": ["40tfsi", "45tfsi"], "3.0t": ["55tfsi"]},
+    "source": "https://www.autohome.com.cn/spec/44493/",
+    "badgeSource": "https://www.autohome.com.cn/spec/44497/",
+    "highSource": "https://www.autohome.com.cn/spec/44501/"
+  },
+  {
     "brand": "奥迪", "series": "奥迪A6L", "years": [2025, 2026],
     "engines": {"3.0t": ["55tfsi"]},
     "source": "https://www.audi.cn/content/dam/OneWeb/faw_vw/pdf/2025/a6l_new/A6L_%E8%BD%A6%E5%9E%8B%E6%8A%98%E9%A1%B5.pdf"
@@ -72,5 +139,55 @@
     "brand": "雪佛兰", "series": "迈锐宝XL", "years": [2020],
     "engines": {"2.0t": ["550t"]},
     "source": "https://www.saicmotor.com/m/xwzx/xwk/2020/53968.shtml"
+  },
+  {
+    "brand": "雪佛兰", "series": "迈锐宝XL", "years": [2019],
+    "engines": {"2.0t": ["550t"]},
+    "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2019/51461.shtml"
+  },
+  {
+    "brand": "别克", "series": "英朗", "years": [2016],
+    "engines": {"1.5l": ["15n"], "1.4t": ["18t"]},
+    "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2016/44076.shtml"
+  },
+  {
+    "brand": "别克", "series": "英朗", "years": [2017],
+    "engines": {"1.5l": ["15n"]},
+    "source": "https://www.autohome.com.cn/spec/28696/"
+  },
+  {
+    "brand": "别克", "series": "英朗", "years": [2018],
+    "engines": {"1.3t": ["18t"], "1.0t": ["15t"]},
+    "source": "https://www.saicmotor.com/m/xwzx/xwk/2018/51244.shtml"
+  },
+  {
+    "brand": "吉利", "series": "星越", "years": [2019],
+    "engines": {"2.0t": ["350t"], "1.5t": ["300t"]},
+    "source": "https://www.autohome.com.cn/news/201905/935090.html"
+  },
+  {
+    "brand": "大众", "series": "探岳", "years": [2021],
+    "engines": {"2.0t": ["330tsi", "380tsi"], "1.4t": ["280tsi"]},
+    "source": "https://www.autohome.com.cn/news/202105/1153731.html"
+  },
+  {
+    "brand": "大众", "series": "朗逸", "years": [2019],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.csvw.com/campaign/mediadownload-allnewlavida-news02.html"
+  },
+  {
+    "brand": "大众", "series": "朗行", "years": [2017],
+    "engines": {"1.4t": ["230tsi"]},
+    "source": "https://www.autohome.com.cn/spec/29390/"
+  },
+  {
+    "brand": "大众", "series": "速腾", "years": [2016],
+    "engines": {"1.4t": ["230tsi", "280tsi"]},
+    "source": "https://car.autohome.com.cn/config/spec/26309.html"
+  },
+  {
+    "brand": "雪佛兰", "series": "探界者", "years": [2019],
+    "engines": {"2.0t": ["550t"]},
+    "source": "https://www.autohome.com.cn/spec/37340/"
   }
 ]

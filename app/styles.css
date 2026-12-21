@@ -43,8 +43,46 @@ button {
   z-index: 20;
   inset: 0 0 auto;
   height: var(--window-drag-height);
+  user-select: none;
   -webkit-app-region: drag;
+  app-region: drag;
 }
+
+#windowsTitlebarControls:not([hidden]) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+}
+#windowsTitlebarControls, #windowsTitlebarControls * {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+#windowsTitlebarControls button {
+  width: 46px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: #152e3c;
+  background: transparent;
+  cursor: default;
+}
+#windowsTitlebarControls svg {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+}
+#windowsTitlebarControls [data-maximized="true"] .maximize-icon,
+#windowsTitlebarControls button:not([data-maximized="true"]) .restore-icon { display: none; }
+#windowsTitlebarControls button:hover { background: #15364c18; }
+#windowsTitlebarControls button:active { background: #15364c28; }
+#windowsTitlebarControls button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+#windowsTitlebarControls [data-window-action="close"]:hover { background: #c42b1c; color: white; }
+#windowsTitlebarControls [data-window-action="close"]:active { background: #a82619; color: white; }
 
 .app-shell {
   width: min(680px, 100%);
@@ -1309,6 +1347,7 @@ button.form-row {
 .history-box {padding:0 clamp(10px,2.8cqi,19px) clamp(9px,2.6cqi,17px)}
 .history-box h2 {margin:2px 0 var(--board-gap)}
 #boardHistory {display:grid;gap:var(--board-gap)}
+#boardHistory .empty-quote > * {visibility:hidden}
 .quote-card {display:grid;grid-template-columns:clamp(56px,20cqi,132px) minmax(0,1fr) max-content;align-items:center;gap:clamp(6px,2.2cqi,15px);padding:clamp(7px,1.9cqi,13px);min-width:0}
 .card-info {display:grid;align-content:center;gap:3px;min-width:0}
 .car-name {font-size:clamp(14px,2.95cqi,21px);line-height:1.28;overflow-wrap:anywhere}
@@ -1426,6 +1465,25 @@ button.form-row {
 .live-board:has(.quote-flight-layer) #boardHistory > :first-child .board-vehicle-photo img {background:transparent}
 /* Each private control group opens independently; keep the public board untouched. */
 .account-column > .settings-group {margin:0 0 7px;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}
+#douyinDMSettings .settings-body {display:grid;gap:9px;min-width:0}
+#douyinDMSettings p {margin:0;overflow-wrap:anywhere}
+#douyinDMMessage {width:100%;min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;font:inherit;font-size:13px;line-height:1.5;color:var(--text);background:var(--glass-field,#fff)}
+#douyinDMSettings label {font-size:12px;display:flex;align-items:center;gap:6px}
+#douyinDMSettings .douyin-dm-toggle {justify-content:space-between;gap:12px;font-weight:600}
+#douyinDMEnabledState {display:block;margin-top:3px;font-size:11px;font-weight:400;color:#425b65}
+#douyinDMEnabled {appearance:none;-webkit-appearance:none;position:relative;flex:0 0 38px;width:38px;height:22px;margin:0;border:1px solid #9ba9b1;border-radius:12px;background:#c3ccd2;cursor:pointer}
+#douyinDMEnabled::before {content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .15s}
+#douyinDMEnabled:checked {background:#267fae;border-color:#267fae}
+#douyinDMEnabled:checked::before {transform:translateX(16px)}
+#douyinDMEnabled:focus-visible {outline:2px solid #3189ef;outline-offset:3px}
+#douyinDMEnabled:disabled {opacity:.55;cursor:default}
+#douyinDMSettings .douyin-dm-editor-actions {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#douyinDMSave {padding:6px 10px;border:1px solid #acd0f7;border-radius:5px;background:#f6faff;color:#176fc7;font:inherit;font-size:12px;cursor:pointer}
+#douyinDMSave:disabled {opacity:.55;cursor:default}
+#douyinDMStatus {font-size:11px;line-height:1.5}
+#douyinDMSettings .douyin-dm-sender {display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--line);font-size:12px}
+#douyinDMStatus:empty,#douyinDMRecent:empty {display:none}
+#douyinDMRecent {margin:0;padding-left:18px;font-size:11px;overflow-wrap:anywhere}
 .settings-group > summary {display:list-item;padding:10px 12px;cursor:pointer;font-size:13px;font-weight:600;line-height:1.4}
 .settings-group > summary:focus-visible {outline:2px solid #3189ef;outline-offset:-2px;border-radius:7px}
 .settings-group > summary .douyin-bridge-badge {float:right}

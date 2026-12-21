@@ -2,19 +2,140 @@
 (function(root){
 const Base=typeof module!=='undefined'&&module.exports?require('./voice-playback'):root.VoicePlayer;
 const amount=typeof module!=='undefined'&&module.exports?require('./quote-amount'):root.QuoteAmount;
+const conversation=typeof module!=='undefined'&&module.exports?require('./quote-conversation'):root.QuoteConversation;
+const keywords=typeof module!=='undefined'&&module.exports?require('./voice-keywords'):root.VoiceKeywords;
+const ReplyQueue=typeof module!=='undefined'&&module.exports?require('./doubao-request-queue').DoubaoRequestQueue:root.DoubaoRequestQueue;
+const ReplyGuard=typeof module!=='undefined'&&module.exports?require('./live-reply-guard'):root.LiveReplyGuard;
+const Progress=typeof module!=='undefined'&&module.exports?require('./viewer-progress'):root.ViewerProgress;
 const segmenter=new Intl.Segmenter('zh',{granularity:'grapheme'});
+function spokenNickname(raw){
+  let name='',n=0;
+  for(const {segment} of segmenter.segment(String(raw??''))){
+    if(/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(segment)||!/[\p{L}\p{N}]/u.test(segment))continue;
+    name+=segment;if(++n===5)break;
+  }
+  return name;
+}
 function salutation(raw){
-  const name=String(raw??'').trim();
-  if(!name)return '老板';
-  let first='',n=0;for(const {segment} of segmenter.segment(name)){first+=segment;if(++n===5)break}
-  return first+'老板';
+  const name=spokenNickname(raw);
+  return name.endsWith('老板')?name:name+'老板';
+}
+// Local quotes and offline fallbacks only. Never edit a Doubao reply here.
+function addressViewer(text,raw,call=spokenNickname(raw)){
+  const name=spokenNickname(raw);
+  if(!name||!call||!text)return text;
+  const title=name.endsWith('老板')?name:name+'老板';
+  let body=text.trim();
+  for(;;){
+    const lead=body.startsWith(title)?title:body.startsWith(name)&&/^[，,！!：:\s]/u.test(body.slice(name.length))?name:'';
+    if(!lead)break;
+    body=body.slice(lead.length).replace(/^[，,！!：:\s]+/u,'');
+  }
+  return call+'，'+body.replace(/^(?:老板|这位老板)[，,！!：:\s]+/u,'');
+}
+function answerContext(text,name){
+  if(!name||!text.startsWith(name))return text;
+  const rest=text.slice(name.length);
+  return /^(?:老板)?[，, ]/u.test(rest)?rest.replace(/^(?:老板)?[，, ]+/u,''):text;
+}
+// One text for the panel, the playback queue and the next turn. Only check
+// for an empty reply; punctuation, names, numbers and phrasing stay intact.
+function spokenResponse(raw){
+  return typeof raw==='string'&&raw.trim()?raw:'';
+}
+// The live UI and offline review feed the exact same request to make-live.
+function liveSpeechRequest(library,profile,text,id,scene,deadline,quoteTimeoutSeconds,quoteId,voice){
+  const source=voice?.gender==='female'?library?.references?.female:library?.reference;
+  if(voice&&!source)throw Error('请先设置'+(voice.gender==='female'?'女':'男')+'声来源');
+  return {...profile,...(voice?{engine:'base'}:{}),reference:source?.id,refText:source?.refText,
+    question:scene==='reply'?voice?.question:undefined,viewerName:voice?.viewerName,verbatim:voice?.verbatim===true,
+    ...(scene==='quote'&&voice?.quoteDelivery?{quoteDelivery:voice.quoteDelivery,nameAt:voice.nameAt}:{}),
+    viewerReply:['comment','reply','missing'].includes(scene),replyStartBy:voice?.replyStartBy,
+    text,id,scene,deadline,quoteTimeoutSeconds,quoteId};
+}
+function revisedLine(event,name,spoken,call){
+  const price=amount.chatPrice(spoken);
+  const line=event.reprice.seriesChange?'那我改按'+event.reprice.label+'估，收车大概在'+price+'左右。':
+    '你这台'+event.series+'是'+event.reprice.label+'啊，那收车大概在'+price+'左右。';
+  return event.reprice.continuation?line:addressViewer(line,name,call);
+}
+function normalLine(name,{series,low,high},call){
+  return addressViewer('这台'+series+'，正常收的话，大概在'+amount.conversational(low,high)+'左右。',name,call);
+}
+function purchaseFallback(name,{series,low,high},call){
+  return addressViewer('这台'+series+'，我这边拿到的是收车价，大概在'+amount.conversational(low,high)+'左右，不是个人买入价。',name,call);
 }
 const reasonLabels=Object.freeze({MULTIPLE_CARS:'不止一辆车',DATE:'年份不清',AMBIGUOUS_SERIES:'多个可能车型',MODEL_CONFLICT:'车名与型号矛盾',NO_SERIES:'车系未识别',NO_TRIM:'配置不匹配',NO_YEAR_MATCH:'年份无对应车款'});
 function rowsForReason(rows,code){return Object.hasOwn(reasonLabels,code)?rows.filter(row=>row.reason===code):[]}
-const templates=['{车系}，{价格}。','这台{车系}，参考价{价格}。','{车系}这台，大概{价格}。','这辆{车系}，收车大概{价格}。','{车系}，我这边看到的是{价格}。'];
+function clarification(code,choices){
+  if(choices?.length===2)return '你这台是'+choices[0]+'还是'+choices[1]+'？在评论区说一下就行。';
+  if(code==='DATE'||code==='NO_YEAR_MATCH')return '这台车是哪年上的牌呀？上牌年份补在评论区就行。';
+  if(code==='NO_TRIM')return '你这台具体是哪一款呀？把配置名发评论区就行。';
+  return '你这台是什么车呀？把车型补在评论区就行。';
+}
+// Exact previous factory list. Both an imported catalogue and local preferences
+// can still contain it. Never replace a reordered, shortened or edited list.
+const previousTemplates=[
+  '你这台{车系}，现在收的话大概在{价格}左右。',
+  '这台{车系}，我这边看下来收车大概是{价格}。',
+  '{车系}是吧？现在收这台车，差不多是{价格}。',
+  '你这个{车系}呢，收车价大概是在{价格}。',
+  '按你说的这个情况，{车系}收车大概能到{价格}。',
+  '你问的这台{车系}，现在大概能收{价格}。',
+  '这辆{车系}现在什么价呢？收车大概是{价格}。',
+  '{车系}这款，收车的话差不多在{价格}左右。'
+];
+const previousChatTemplates=[
+  '你这台{车系}，咱们现在大概能收个{价格}。',
+  '{车系}是吧？这车我们收的话，差不多{价格}。',
+  '大概{价格}，你这台{车系}，收回来差不多就这个数。',
+  '你问的{车系}我给你看了，收车大概在{价格}左右。',
+  '要是现在卖，你这辆{车系}大概能收{价格}。',
+  '像你这款{车系}，咱们收回来，大概也就是{价格}这么个价。',
+  '{车系}我这边看了下，大概能收个{价格}。',
+  '你这台{车系}，咱们说收车价的话，差不多在{价格}左右。',
+  '这辆{车系}，我看差不多是{价格}，说的是收车价。',
+  '咱们这边收{车系}，现在大概能给到{价格}。'
+];
+const {templates}=conversation;
+function quoteTemplates(list){
+  if(!list?.length||list===templates)return templates;
+  return [previousTemplates,previousChatTemplates,templates].some(stock=>stock.length===list.length&&stock.every((s,i)=>s===list[i]))?templates:list;
+}
+function customLine(at,event,spoken){
+  return at.text.replaceAll('{车系}',()=>event.series).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken);
+}
 const WELCOME_INTERVAL_MS=60000,QUOTE_GRACE_MS=3000;
-const quoteTimeout=Object.freeze({defaultSeconds:15,min:1,max:360});
+// A long intro cannot be cut by a price. Allow one short handoff at the
+// end of a price, but never wait for a lookup, an AI answer or a new job.
+const PRICE_HANDOFF_MS=1500;
+// Shared cadence for worker admission and playback. Only played prices count
+// on air: a retry, cancelled clip or cached idle car is not another viewer.
+const QUOTES_PER_REPLY=2;
+// A freshness limit on *starting* an ordinary reply, not a TTS timeout.
+const REPLY_WAIT_MS=60000;
+function expiredReply(req,now){return Number.isFinite(req.startBy)&&now>req.startBy}
+function byArrival(a,b){return a.request.startBy-b.request.startBy||a.request.id-b.request.id}
+// Same comment window as LiveCommentContext, plus an idle bound in quiet rooms.
+const NAME_OTHER_COMMENTS=15,NAME_IDLE_MS=120000;
+// Playback-only view: do not leak the temporary voice or virtual clip IDs
+// into saved keyword rules, voice selection, or manual auditions.
+function broadcastLibrary(state){
+  if(!state.liveMaleOnly)return state;
+  const scenes={};
+  for(const [key,bank] of Object.entries(state.scenes)){
+    scenes[key]={...bank,rows:bank.rows.map(row=>{
+      if(row.voiceGender!=='female'&&row.commentRule?.gender!=='female')return row;
+      const replace=(row.voiceGender||row.commentRule?.gender)==='female';
+      return {...row,voiceGender:'male',clip:replace?'live-male:'+row.clip:row.clip,
+        ...(row.commentRule?{commentRule:{...row.commentRule,gender:'male'}}:{})};
+    })};
+  }
+  return {...state,scenes};
+}
+const quoteTimeout=Object.freeze({defaultSeconds:60,min:1,max:360});
 function validQuoteSeconds(n){return Number.isInteger(n)&&n>=quoteTimeout.min&&n<=quoteTimeout.max}
+function specialQuoteSeconds(n){return quoteSeconds(n)}
 function quoteSeconds(n){return validQuoteSeconds(n)?n:quoteTimeout.defaultSeconds}
 class LivePlayer extends Base{
   constructor(opts){
@@ -22,32 +143,116 @@ class LivePlayer extends Base{
     this.wakeIn=opts.wakeIn||((ms,fn)=>{const t=setTimeout(fn,ms);t.unref?.();return ()=>clearTimeout(t)});
     this.settings=opts.settings||(()=>({}));this.trace=opts.trace||(()=>{});this.slots=new Map();this.release=opts.release||(()=>{});this.featured=null;
     this.welcomeDue=null;this.idle=this.now();this.lastMissing=-Infinity;
+    this.commentQueue=[];this.commentEvents=new Set();this.quoteRun=0;
+    this.replyJobs=new Set();
+    this.recentTakes=[];
+    this.guard=new ReplyGuard(this.now);
+    // Only the native queue knows when a real job actually owns a synthesis slot.
+    this.engineTimesQuotes=opts.engineTimesQuotes===true;
+    this.replyWidth=opts.replyWidth||(()=>1);
+    this.yieldWaitingReply=opts.yieldWaitingReply;
+    this.names=new Map();this.answered=opts.answered||(()=>{});
+    this.cacheProfile=opts.cacheProfile||(()=>null);
+    this.onViewer=opts.onViewer||(()=>{});
+    this.readReplyContext=opts.readReplyContext;
+  }
+  viewer(id,stage,data={}){
+    if(!Number.isSafeInteger(id)||id<=0)return;
+    // Only playbackFinished can confirm that the viewer heard an answer.
+    if(Progress.finished(stage))this.guard.finish(id,false);
+    this.onViewer({id,stage,...data});
+  }
+  playing(tag){
+    if(tag.scene==='quote'){
+      if(tag.slot.dead)return;
+      tag.slot.audible=true;this.mark(tag.slot,'开始播放');
+    }
+    if(tag.scene==='welcome'||tag.scene==='intro')this.trace({scene:tag.scene,stage:'开始播放'});
+    const r=tag.comment;
+    if(!r||r.dead||r.playing)return;
+    r.playing=true;
+    this.viewer(r.request.id,'开始播放',{gender:r.voice?.gender});
+    this.prepareComment();
   }
   mark(entry,stage,reason,terminal=false,reasonCode){
     if(entry?.quoteId==null||entry.terminal)return;
     if(terminal)entry.terminal=true;
+    this.viewer(entry.quoteId,stage,{gender:'male',reason});
     this.trace({stage,quoteId:entry.quoteId,elapsedMs:this.now()-entry.started,...(reason?{reason:String(reason)}:{}),...(reasonCode?{reasonCode}:{})});
   }
   settle(entry,stage,reason,reasonCode){
     if(!entry||this.slots.get(entry.quoteId)!==entry)return;
     this.mark(entry,stage,reason,true,reasonCode);
-    entry.cancelTimeout?.();entry.cancelGrace?.();entry.bytes=null;
+    entry.cancelTimeout?.();entry.cancelGrace?.();entry.cancelExtra?.();entry.bytes=null;
     this.slots.delete(entry.quoteId);
     this.release({id:entry.quoteId,room:entry.room});
+    // A reset clears all entries synchronously. Never revive one mid-reset.
+    if(this.engineTimesQuotes&&this.slots.size)queueMicrotask(()=>this.prepareAhead());
+  }
+  prepareAhead(){
+    // Limit synthesized prices, not the text work that can be done while
+    // the engine is busy. Keep later price cards editable until their turn.
+    const width=this.replyWidth()===2?2:1;
+    let left=1+width;
+    for(const slot of this.slots.values()){
+      if(slot.idle)continue;
+      if(--left<0)break;
+      if(slot.deferred&&!slot.dead){
+        slot.deferred=false;
+        void this.prepare(slot,'quote');
+      }
+    }
+  }
+  prefetchQuoteAnswer(){
+    // Use an idle sender for one priced car at a time. Do not submit the
+    // entire board to the shared conversation or occupy a TTS lane here.
+    if(!this.engineTimesQuotes||!this.askReply||this.askingReply||this.replyQueue?.running||this.prefetching)return;
+    let next;
+    for(const slot of this.slots.values()){
+      if(slot.cancelExtra)return;
+      if(!next&&slot.deferred&&slot.supplement&&!slot.dead&&!slot.quoteAnswer&&
+          !this.waitingForAnswer(slot.supplement,slot))next=slot;
+    }
+    if(!next)return;
+    const answer=this.estimate(next);
+    if(!answer)return;
+    this.prefetching=answer;
+    const release=()=>{
+      if(this.prefetching!==answer)return;
+      this.prefetching=null;void this.replyQueue?.pump();
+    };
+    answer.then(release,release);
   }
   playbackFinished(tag,err){
+    if(tag.scene==='comment'){
+      const entry=tag.comment;
+      if(!err)this.quoteRun=0;
+      this.replyJobs.delete(entry);
+      this.commentQueue=this.commentQueue.filter(r=>r!==entry);
+      if(!err)this.guard.finish(entry.request.id,true);
+      this.viewer(entry.request.id,err?'播放失败':'播完',{gender:entry.voice?.gender,reason:err});
+      if(!err&&entry.request.ref)this.answered({...entry.request,answer:entry.answer||entry.row.text});
+    }
+    if(tag.scene==='welcome'&&tag.nameOnly&&this.welcomeTask===tag.welcome){
+      tag.welcome.follow=true;
+      // A failed name clip still leaves the existing welcome recording available.
+    }
     if(!err&&(tag.scene==='intro'||tag.scene==='welcome'))this.trace({scene:tag.scene,stage:'播完'});
     if(tag.scene==='quote'){
       const s=tag.slot;
-      if(!err&&!s.noTail&&this.slots.size===1&&this.rng()<1/3){
-        const tails=this.library.scenes.quote.rows.filter(r=>r.role==='tail');
-        if(tails.length)this.tail={row:this.choose('tail',tails),slot:s};
+      if(!err&&!s.idle){
+        this.quoteRun=Math.min(QUOTES_PER_REPLY,this.quoteRun+1);
+        this.guard.finish(s.quoteId,true,s.voice.verbatim?s.supplement?.id:s.quoteId);
       }
+      if(!err&&s.supplement?.ref)this.answered({...s.supplement,answer:s.answer});
+      else if(!err&&s.ref)this.answered({ref:s.ref,id:s.quoteId,question:'',answer:s.contextText??answerContext(s.text,s.voice.viewerName)});
       this.settle(s,err?'播放失败':'播完',err);
     }
     if(err)return;
     if(tag.scene==='missing'&&this.miss===tag.miss){
-      if(tag.nameOnly)tag.miss.follow=true;else this.miss=null;
+      const {ref,id,custom}=tag.miss;
+      if(ref)this.answered({ref,id,question:'',answer:custom.text});
+      this.miss=null;
     }
   }
   choose(key,rows){
@@ -61,15 +266,72 @@ class LivePlayer extends Base{
     }
     state.last=state.bag.pop();return rows.find(r=>r.id===state.last);
   }
+  callViewer(name){
+    if(!name)return '';
+    // Plain names are the norm. Leave a few calls between extra titles, even
+    // on a streak of lucky draws. Never guess a gender or double a title.
+    const titled=/(?:老板|先生|女士|同学|老师|师傅|师父|大佬|阿姨|哥|姐|叔|姨|爷|总|老)$/u.test(name);
+    const gap=this.last.bossGap||0;
+    const add=!gap&&!titled&&!/^(?:用户|游客)?\d+$/u.test(name)&&this.rng()<(name.length===1 ? .65 : .22);
+    this.last.bossGap=add||name.endsWith('老板')?3:Math.max(0,gap-1);
+    return add?salutation(name):name;
+  }
+  nextIntro(){
+    const all=this.library.scenes.intro?.rows;
+    if(!all?.length)return null;
+    if(!this.opening){
+      this.opening=all.filter(r=>r.groupId==='intro-female-v1')
+        .sort((a,b)=>a.groupOrder-b.groupOrder).map(r=>r.id);
+    }
+    while(this.opening.length){
+      const id=this.opening.shift(),row=all.find(r=>r.id===id);
+      if(row)return row;
+    }
+    const rotation=all.filter(r=>r.groupId!=='intro-female-v1');
+    const rows=rotation.length?rotation:all;
+    // Old and individually imported recordings retain their existing shuffle.
+    if(!rows.some(r=>typeof r.groupId==='string'&&r.groupId)){
+      this.introSequence=null;return this.choose('intro-stock',rows);
+    }
+    const signature=JSON.stringify(rows.map(r=>[r.id,r.clip,r.groupId,r.groupOrder,r.groupMode]));
+    if(this.introSequence?.signature!==signature)this.introSequence={signature,pending:[]};
+    const state=this.introSequence;
+    if(!state.pending.length){
+      const groups=new Map();
+      for(const row of rows){
+        const key=typeof row.groupId==='string'&&row.groupId?'group:'+row.groupId:'row:'+row.id;
+        if(!groups.has(key))groups.set(key,{id:key,rows:[]});
+        groups.get(key).rows.push(row);
+      }
+      const group=this.choose('intro-groups',Array.from(groups.values()));
+      // Two full recordings of the same script are alternatives, not consecutive lines.
+      // Draw the script first so a two-voice script has the same weight as a single take.
+      if(group.rows[0].groupMode==='variants'){
+        return group.rows.length===1?group.rows[0]:group.rows[Math.floor(this.rng()*group.rows.length)];
+      }
+      state.pending=group.rows.slice().sort((a,b)=>(a.groupOrder||0)-(b.groupOrder||0)).map(r=>r.id);
+    }
+    const id=state.pending.shift();return rows.find(r=>r.id===id);
+  }
   kill(r,why='停止或离开房间',reasonCode){
     if(!r||r.dead)return;
+    if(r.request)this.viewer(r.request.id,'取消',{reason:why});
     r.dead=true;r.bytes=null;
+    this.replyJobs.delete(r);
     if(r.pending)this.abort(r.key);
     this.settle(r,'取消',why,reasonCode);
   }
   stop(clear=true){
+    this.clearHandoff();
+    if(clear){this.recentTakes.length=0;this.lastTakeAt=null}
+    if(clear){this.quoteRun=0;this.names.clear();this.cancelConsults();for(const entry of this.commentQueue)this.kill(entry);this.commentQueue=[];this.commentEvents.clear();this.guard.reset()}
+    else if(this.current?.comment&&this.commentQueue.includes(this.current.comment)){
+      this.kill(this.current.comment);this.commentQueue=this.commentQueue.filter(r=>r!==this.current.comment);
+    }
     if(this.current?.scene==='quote')this.settle(this.current.slot,'取消','当前报价播放已停止');
-    if(clear){for(const s of this.slots.values())this.kill(s);this.featured=null;this.kill(this.miss);this.miss=null;this.tail=null;this.welcomeDue=null}
+    if(this.current?.nameOnly&&this.current.scene==='welcome'&&!this.welcomeTask?.follow){this.kill(this.welcomeTask);this.welcomeTask=null}
+    if(clear){this.introSequence=null;this.opening=null;for(const s of this.slots.values())this.kill(s);this.featured=null;this.kill(this.miss);this.miss=null;this.welcomeDue=null;
+      this.kill(this.welcomeTask);this.welcomeTask=null;this.welcomeViewer=null}
     this.idle=this.now();super.stop(clear);
   }
   armWelcome(){
@@ -78,7 +340,20 @@ class LivePlayer extends Base{
   setAuto(on){super.setAuto(on);this.armWelcome()}
   live(room){if(this.room===room)return;this.stop();super.live(room);this.lastMissing=-Infinity;this.armWelcome()}
   update(state){
+    state=broadcastLibrary(state);
     this.library=state;
+    this.commentQueue=this.commentQueue.filter(entry=>{
+      if(entry.generated||entry.clarify||entry.warning)return true;
+      const bank=state.scenes[entry.bank],row=bank?.rows.find(r=>r.id===entry.row.id);
+      if(bank?.enabled!==false&&row&&keywords.signature(row)===entry.signature)return true;
+      if(this.current?.comment===entry)this.stop(false);
+      this.kill(entry);return false;
+    });
+    const greeting=this.welcomeTask;
+    if(greeting&&!state.scenes.welcome.rows.some(row=>row.id===greeting.custom.id&&row.clip===greeting.custom.clip)){
+      if(this.current?.welcome===greeting)this.stop(false);
+      this.kill(greeting);this.welcomeTask=null;
+    }
     const r=this.miss;
     if(r&&!rowsForReason(state.scenes.missing.rows,r.code).some(x=>x.id===r.custom.id&&x.clip===r.custom.clip)){
       if(this.current?.miss===r)this.stop(false);
@@ -89,22 +364,430 @@ class LivePlayer extends Base{
     if(!entry.pending||entry.dead)return;
     this.kill(entry,`生成超过 ${entry.timeoutSeconds} 秒`,'SYNTH_TIMEOUT');this.drain();
   }
+  estimate(entry){
+    if(entry.quoteAnswer)return entry.quoteAnswer;
+    const ask=this.askReply;
+    if(!ask||!entry.supplement)return null;
+    const expiresAt=(this.engineTimesQuotes?this.now():entry.started)+entry.timeoutSeconds*500;
+    if(this.now()>=expiresAt)return null;
+    entry.askUntil=expiresAt;
+    this.viewer(entry.quoteId,'等待豆包',{gender:'male'});
+    const answer=new Promise(resolve=>{
+      let active=true;
+      const valid=()=>active&&!entry.dead&&this.askReply===ask&&this.now()<expiresAt;
+      const finish=text=>{
+        if(!active)return;
+        active=false;entry.cancelExtra=null;cancelTimer();resolve(text);
+      };
+      entry.cancelExtra=()=>finish(null);
+      const cancelTimer=this.wakeIn(expiresAt-this.now(),entry.cancelExtra);
+      Promise.resolve().then(async()=>{
+        if(!valid())return null;
+        const compare=entry.supplement.comparison===true||entry.supplement.purchase===true;
+        const question={...entry.supplement,discount:!compare,expiresAt};
+        let result=await ask(entry.deferred?{...question,ifIdle:true}:question,valid);
+        if(result?.code==='PREFETCH_BUSY'&&valid()){
+          // No question was queued/sent. The card remains editable. If the
+          // price has advanced to a real TTS slot in the meantime, ask now.
+          if(entry.deferred){
+            entry.quoteAnswer=null;this.viewer(entry.quoteId,'等待播报',{gender:'male'});return null;
+          }
+          result=await ask(question,valid);
+        }
+        if(!valid()||!result?.ok||!result.reply?.trim())return null;
+        entry.continuation=entry.continuation||result.continuation===true;
+        return result.reply;
+      }).then(finish,()=>finish(null));
+    }).then(script=>{
+      if(!entry.dead&&entry.quoteAnswer===answer)this.viewer(entry.quoteId,script?'豆包已回复':'改播正常报价',{gender:'male'});
+      return script;
+    });
+    entry.quoteAnswer=answer;
+    return answer;
+  }
   async prepare(entry,scene){
     entry.pending=true;
-    if(scene==='quote'){
+    if(scene==='quote'&&Number.isFinite(entry.deadline)){
       const remaining=entry.deadline-this.now();
       if(remaining<=0){this.expire(entry);return}
       entry.cancelTimeout=this.wakeIn(remaining,()=>this.expire(entry));
     }
-    this.mark(entry,'开始合成');
     try{
-      const b=await this.synth(entry.text,entry.key,scene,entry.deadline,entry.timeoutSeconds,entry.quoteId);
+      // Only one TTS job: use the complete answer or the normal quote on failure.
+      const estimate=this.estimate(entry);
+      if(estimate){
+        const script=await estimate;
+        if(entry.dead)return;
+        if(script){
+          entry.text=entry.answer=script;
+          entry.voice.verbatim=true;
+        }else if(entry.continuation&&entry.answer){
+          entry.text=entry.answer;
+        }
+      }
+      entry.synthAt=this.now();
+      this.mark(entry,'开始合成');
+      const b=await this.synth(entry.text,entry.key,scene,entry.deadline,entry.timeoutSeconds,entry.quoteId,entry.voice);
       if(entry.dead)return;
-      if(scene==='quote'&&this.now()>=entry.deadline){this.expire(entry);return}
+      if(scene==='quote'&&(b?.timedOut===true||this.now()>=entry.deadline)){this.expire(entry);return}
       if(!b?.length)throw Error('未返回音频');
+      if(scene==='quote'&&!entry.idle)this.recordTake(entry);
       entry.bytes=b;this.mark(entry,'音频就绪');
     }catch(e){if(!entry.dead){this.settle(entry,'合成失败',e.message);this.report('已跳过本条播报：'+e.message)}}
     finally{entry.cancelTimeout?.();entry.pending=false;if(!entry.dead)this.drain()}
+  }
+  expireNames(viewer){
+    const now=this.now();
+    for(const [owner,slot] of this.names){
+      if(now-slot.last>=NAME_IDLE_MS){this.names.delete(owner);continue}
+      if(viewer===undefined)continue;
+      if(owner===viewer){slot.last=now;slot.others=0}
+      else if(++slot.others>=NAME_OTHER_COMMENTS)this.names.delete(owner);
+    }
+  }
+  clearIdle(){
+    // Cancelling the timer alone leaves the old synthetic quote occupying
+    // the only TTS worker and its board hold. Never interrupt another viewer.
+    for(const s of this.slots.values())if(s.idle){
+      if(this.current?.slot===s)this.stop(false);
+      this.kill(s,'真人留言优先');
+    }
+  }
+  suppressMuted(){
+    // Don't stop a clip mid-sentence. Drop only this viewer's unplayed
+    // ordinary answers and fixed clips, never prices or price supplements.
+    const muted=req=>this.guard.muted(req.id);
+    this.replyQueue?.discard(muted,'REPLY_MUTED');
+    const pending=new Set([...this.replyJobs,...this.commentQueue]);
+    if(this.askingReply)pending.add(this.askingReply);
+    for(const r of pending){
+      if(r.dead||r.started||!muted(r.request))continue;
+      r.dead=true;this.replyJobs.delete(r);
+      if(r.pending&&r.request.startBy)this.yieldWaitingReply?.([r.key]);
+      this.viewer(r.request.id,'刷屏暂停');
+    }
+    this.commentQueue=this.commentQueue.filter(r=>!r.dead);
+    this.drain();
+  }
+  repeatAction(id,action){
+    if(!action)return false;
+    if(action==='warn'){
+      const name=spokenNickname(this.guard.name(id));
+      const gender=this.library.liveMaleOnly?'male':'female',key=this.ident();
+      const text=addressViewer('老板，这条刚刚回过啦，别刷屏哈。',name,this.callViewer(name));
+      this.viewer(id,'刷屏提醒',{gender});
+      // Local announcement: no extra Doubao turn and no entry in the
+      // viewer's answer history. Its own successful end arms the pause.
+      this.commentQueue.push({key,warning:true,dynamic:true,request:{id,name},
+        row:{clip:key,text},voice:{gender,viewerName:name}});
+      this.drain();
+    }else{
+      this.viewer(id,action==='quiet'?'刷屏暂停':'重复留言');
+      if(action==='quiet')this.suppressMuted();
+    }
+    return true;
+  }
+  comment(event={}){
+    if(event.autoAtReceipt===false||!this.auto||!this.room||event.room!==this.room||!this.library)return;
+    const id=event.eventId||event.id;
+    if(id!=null){const key=this.room+':'+id;if(this.commentEvents.has(key))return;this.commentEvents.add(key);
+      if(this.commentEvents.size>1000)this.commentEvents.delete(this.commentEvents.values().next().value);}
+    this.clearIdle();
+    const name=spokenNickname(event.name);
+    this.viewer(event.id,'收到留言',{name:event.name,text:event.text});
+    const viewer=event.userId?'id:'+event.userId:'name:'+name;
+    this.expireNames(viewer);
+    if(event.intent?.route==='merged'){
+      this.guard.revise(event);
+      this.viewer(event.id,'已并入报价',{mergedInto:event.intent.mergedInto});
+      return;
+    }
+    if(event.intent?.route==='repeat'){
+      if(!this.repeatAction(event.id,this.guard.begin(event,'repeat')))this.viewer(event.id,'重复询价');
+      return;
+    }
+    if(event.intent?.route==='quote'||(!event.intent?.route&&event.intent?.category===1)){
+      this.guard.begin(event,'quote');
+      this.viewer(event.id,'等待估价');return;
+    }
+    if(keywords.justThanks(event.text||'')){this.viewer(event.id,'道谢收尾');return}
+    const priced=event.intent?.purchaseFollowup||event.intent?.conditionFollowup;
+    if(this.repeatAction(event.id,this.guard.begin(event,priced?'supplement':'reply')))return;
+    const request={id:event.id,name,ref:event.intent?.ref,question:event.text,receivedAt:event.receivedAt,previous:event.intent?.previous,
+      linked:event.intent?.relation==='linked'};
+    if(event.intent?.vehicleComparison){this.consult(request);return}
+    if(event.intent?.purchaseFollowup){
+      this.consult({...request,purchase:true});return;
+    }
+    if(event.intent?.conditionFollowup&&this.askReply){
+      this.consult({...request,discount:true});return;
+    }
+    const hits=keywords.matches(this.library,event.text,event.intent);
+    if(!hits.length){this.consult(request);return}
+    const {scene,row}=hits.length===1?hits[0]:hits[Math.floor(this.rng()*hits.length)];
+    const rule=row.commentRule,dynamic=rule.readName===true&&!!name;
+    this.viewer(event.id,'已匹配话术',{gender:rule.gender||row.voiceGender||'male'});
+    if(dynamic&&!this.names.has(viewer))this.names.set(viewer,{last:this.now(),others:0});
+    this.commentQueue.push({key:this.ident(),bank:scene,row,signature:keywords.signature(row),
+      request,text:name,voice:{gender:rule.gender||row.voiceGender||'male'},dynamic,viewer});
+    this.drain();
+  }
+  setReplyHandler(ask){
+    if(ask===this.askReply)return;
+    // A lost connection can clear the handler while the IPC call is
+    // resolving. Cancel that call; a buyer still gets the local price.
+    const pending=!ask&&this.readReplyContext&&this.askingReply?.request;
+    this.cancelConsults();this.askReply=ask;
+    if(pending?.purchase)this.consult(pending);
+  }
+  cancelConsults(){
+    this.prefetching=null;
+    for(const entry of this.slots.values()){
+      entry.cancelExtra?.();
+      if(entry.deferred)entry.quoteAnswer=null;
+    }
+    this.replyQueue?.stop();this.replyQueue=null;
+    if(this.askingReply)this.kill(this.askingReply);
+    this.askingReply=null;
+    for(const job of this.replyJobs)this.kill(job);
+    this.replyJobs.clear();
+    if(this.current?.comment?.generated)this.stop(false);
+    this.commentQueue=this.commentQueue.filter(entry=>{
+      if(!entry.generated)return true;
+      this.kill(entry);return false;
+    });
+  }
+  waitingForAnswer(req,ownSlot){
+    // An answer enters the transcript only after it has been spoken. A
+    // follow-up waits for its own topic, never for a different viewer.
+    const ref=req?.ref;
+    if(!req?.linked||!ref?.viewer)return false;
+    const earlier=(id,other)=>id<req.id&&ref.viewer===other?.viewer&&
+      ref.topic===other.topic&&ref.generation===other.generation;
+    for(const s of this.slots.values()){
+      if(s!==ownSlot&&!s.dead&&!s.terminal&&!s.idle&&earlier(s.quoteId,s.supplement?.ref||s.ref))return true;
+    }
+    const pending=r=>!r.dead&&earlier(r.request.id,r.request.ref);
+    if(this.askingReply&&pending(this.askingReply))return true;
+    if(this.replyQueue?.pending.some(({input})=>earlier(input.id,input.ref)))return true;
+    for(const r of this.replyJobs)if(pending(r))return true;
+    return this.commentQueue.some(pending);
+  }
+  consult(request){
+    if((!this.askReply&&!(request.purchase&&this.readReplyContext))||!this.room||!this.auto){this.viewer(request.id,'豆包未启用');return}
+    const now=this.now();
+    if(!request.purchase&&!request.discount){
+      const received=Number.isSafeInteger(request.receivedAt)?Math.min(now,request.receivedAt):now;
+      request={...request,startBy:received+REPLY_WAIT_MS};
+      if(expiredReply(request,now)){this.viewer(request.id,'回复过期',{reason:'EXPIRED_AT_INTAKE'});return}
+    }
+    this.replyQueue?.discard(req=>expiredReply(req,now),'REPLY_EXPIRED');
+    const replyGender=req=>this.library.liveMaleOnly||req.discount||req.purchase?'male':'female';
+    this.viewer(request.id,'等待回复',{gender:replyGender(request)});
+    // The sender owns one question and at most two unsent ones. Once the
+    // text arrives it belongs to the speech scheduler, not the sender.
+    this.replyQueue??=new ReplyQueue(async req=>{
+      const gender=replyGender(req);
+      const entry=this.askingReply={request:req,key:this.ident(),generated:true,voice:{gender}};
+      try{
+        if(expiredReply(req,this.now())){this.viewer(req.id,'回复过期',{reason:'EXPIRED_BEFORE_SEND'});return}
+        let result;
+        if(this.askReply){
+          this.viewer(req.id,'等待豆包',{gender});
+          try{result=await this.askReply(req,()=>!entry.dead&&!expiredReply(req,this.now()));}
+          catch(error){if(!req.purchase||!this.readReplyContext)throw error;}
+        }
+        if(!entry.dead&&(expiredReply(req,this.now())||result?.code==='REPLY_EXPIRED')){
+          this.viewer(req.id,'回复过期',{reason:result?.questionSent===false?'EXPIRED_BEFORE_SEND':'EXPIRED_WAITING_DOUBAO'});return
+        }
+        if(!entry.dead&&!req.purchase&&!req.discount&&result?.code==='QUEUE_REPLACED'){this.viewer(req.id,'新留言替换');return}
+        if(!entry.dead&&result?.skipSpeech){this.viewer(req.id,'仅记录补充');return}
+        if(req.purchase&&!entry.dead&&!result?.basis&&this.readReplyContext){
+          const prior=await this.readReplyContext({id:req.id,ref:req.ref,purchase:true});
+          result={...result,basis:prior?.basis,continuation:prior?.continuation};
+        }
+        if(entry.dead)return;
+        if(result?.ok)this.viewer(req.id,'豆包已回复',{gender});
+        let text=result?.ok?spokenResponse(result.reply):'';
+        if(text){
+          entry.answer=text;
+          entry.voice.verbatim=true;
+        }else if(req.discount||req.purchase){
+          // Offline / timed out: the previous explicit trade-in fallback.
+          if(!result?.basis){this.viewer(req.id,'缺少报价参考');return}
+          const call=result.continuation?req.name:this.callViewer(req.name);
+          text=req.purchase?purchaseFallback(req.name,result.basis,call):normalLine(req.name,result.basis,call);
+          entry.answer=answerContext(text,req.name);
+          if(result.continuation&&entry.answer)text=entry.answer;
+        }else throw Error(result?.code||'豆包未返回正文');
+        entry.text=text;
+        this.replyJobs.add(entry);
+        // If the previous text was already submitted but is still waiting
+        // behind a price, return it to the text pool. Only the main process
+        // can tell a queued job from an active synthesis / quality retry.
+        if(req.startBy&&this.yieldWaitingReply){
+          const pending=[...this.replyJobs].filter(r=>r.pending);
+          const older=pending.filter(r=>r.request.startBy&&byArrival(r,entry)<0);
+          if(older.length&&pending.length>=this.replyWidth())this.yieldWaitingReply(older.map(r=>r.key));
+        }
+        this.prepareComment();
+      }catch(e){if(!entry.dead){
+        this.viewer(req.id,'豆包失败',{reason:e.message,gender});
+        this.report('豆包回复：'+e.message)
+      }}
+      finally{
+        if(this.askingReply===entry)this.askingReply=null;
+        // A skipped/failed question also unblocks a related fixed clip.
+        if(!entry.dead&&!entry.text&&this.commentQueue.length)this.drain();
+      }
+    },req=>expiredReply(req,this.now())||(!this.prefetching&&!this.waitingForAnswer(req)));
+    const sender=this.replyQueue;
+    void sender.submit(request).then(result=>{
+      if(result?.code==='QUEUE_REPLACED'){
+        this.viewer(request.id,'新留言替换');
+        if(sender===this.replyQueue)this.drain();
+      }
+      if(result?.code==='QUEUE_CLOSED')this.viewer(request.id,'取消');
+      if(result?.code==='REPLY_MUTED')this.viewer(request.id,'刷屏暂停');
+      if(result?.code==='REPLY_EXPIRED')this.viewer(request.id,'回复过期',{
+        reason:this.waitingForAnswer(request)?'EXPIRED_WAITING_PREVIOUS':'EXPIRED_BEFORE_SEND'});
+    });
+  }
+  async renderReply(entry){
+    const text=entry.text;
+    const req=entry.request,gender=entry.voice.gender;
+    try{
+      entry.pending=true;
+      this.viewer(req.id,'开始合成',{gender});
+      entry.synthAt=this.now();
+      const bytes=await this.synth(text,entry.key,req.discount||req.purchase?'quote':'reply',undefined,
+        req.discount||req.purchase?specialQuoteSeconds(this.settings().quoteTimeoutSeconds):undefined,undefined,
+        {...entry.voice,question:req.question,viewerName:req.name,replyStartBy:req.startBy});
+      if(entry.dead)return;
+      if(bytes?.expiredReply){this.replyJobs.delete(entry);this.viewer(req.id,'回复过期',{reason:'EXPIRED_IN_TTS_QUEUE'});return}
+      if(bytes?.yieldedReply){this.viewer(req.id,'等待播报',{gender});return}
+      if(bytes?.timedOut)throw Error('报价语音生成超时');
+      if(!bytes?.length)throw Error('语音生成失败');
+      this.recordTake(entry);
+      this.viewer(req.id,'音频就绪',{gender});
+      entry.row={clip:entry.key,text,bytes};
+      this.commentQueue.push(entry);
+    }catch(e){if(!entry.dead){
+      this.replyJobs.delete(entry);
+      this.viewer(req.id,'合成失败',{reason:e.message,gender});
+      this.report('评论语音：'+e.message);
+    }}finally{
+      entry.pending=false;
+      queueMicrotask(()=>{if(!entry.dead)this.drain()});
+    }
+  }
+  nicknameKey(entry){
+    const gender=entry.voice.gender,source=this.library.references?.[gender];
+    return JSON.stringify([entry.text,gender,source?.id,source?.refText,this.cacheProfile()]);
+  }
+  async nickname(entry){
+    const key=this.nicknameKey(entry);
+    const slot=this.names.get(entry.viewer);
+    if(slot?.key===key)return slot.bytes;
+    const bytes=await this.synth(entry.text,entry.key,entry.missing?'missing':'comment',undefined,undefined,undefined,entry.voice);
+    if(!entry.dead&&bytes?.length&&slot&&this.names.get(entry.viewer)===slot){
+      slot.key=key;slot.bytes=bytes;
+    }
+    return bytes;
+  }
+  prepareComment(){
+    if(!this.room||!this.auto)return;
+    const width=this.replyWidth()===2?2:1;
+    this.prepareReplies(width);
+    this.preparePrefixes(width);
+  }
+  prepareReplies(width){
+    // Keep waiting answers as text. Submit up to the configured width and
+    // prime the next take as soon as one finishes, not when playback starts.
+    // Prefixes and replies feed the same bounded native pool independently.
+    let jobs=width,space=width+1;
+    const waiting=[],now=this.now();
+    for(const r of this.replyJobs){
+      if(r.dead||r.playing)continue;
+      if(r.pending)jobs--;
+      if(r.pending||r.row){space--;continue}
+      if(expiredReply(r.request,now)){
+        this.replyJobs.delete(r);this.viewer(r.request.id,'回复过期',{reason:'EXPIRED_BEFORE_TTS'});continue;
+      }
+      waiting.push(r);
+    }
+    // Reorder ordinary texts only. Don't move a price follow-up, a job
+    // already running, or a completed waveform behind newer messages.
+    const recent=waiting.filter(r=>r.request.startBy).sort(byArrival);
+    for(const original of waiting){
+      if(jobs<=0||space<=0)break;
+      const r=original.request.startBy?recent.pop():original;
+      jobs--;space--;void this.renderReply(r);
+    }
+  }
+  preparePrefixes(width){
+    let jobs=width,space=width+1;
+    const owners=new Set();
+    for(const r of this.commentQueue){
+      if(r.dead||r.playing||(!r.dynamic&&!r.clarify&&!r.warning))continue;
+      if(r.pending){jobs--;if(r.viewer)owners.add(r.viewer)}
+      if(r.pending||r.bytes||r.row.bytes)space--;
+    }
+    for(const r of this.commentQueue){
+      if(space<=0)break;
+      if(!r.dynamic||r.pending||r.bytes||r.dead||r.started)continue;
+      // A cached name is already playable even if every TTS lane is busy.
+      const slot=r.viewer&&this.names.get(r.viewer);
+      if(slot?.bytes&&slot.key===this.nicknameKey(r)){
+        r.bytes=slot.bytes;space--;
+        this.viewer(r.request.id,'音频就绪',{gender:r.voice.gender});continue;
+      }
+      if(jobs<=0||owners.has(r.viewer))continue;
+      if(r.viewer)owners.add(r.viewer);
+      jobs--;space--;this.preparePrefix(r);
+    }
+  }
+  preparePrefix(entry){
+    entry.pending=true;
+    const whole=entry.clarify||entry.warning;
+    this.viewer(entry.request.id,whole?'开始合成':'生成称呼',{gender:entry.voice.gender});
+    Promise.resolve().then(()=>entry.dead?null:whole?
+      this.synth(entry.row.text,entry.key,'reply',undefined,undefined,undefined,entry.voice):this.nickname(entry))
+      .then(bytes=>{if(entry.dead)return;if(!bytes?.length)throw Error('未返回音频');
+        if(whole){entry.row.bytes=bytes;entry.dynamic=false}
+        else entry.bytes=bytes;
+        this.viewer(entry.request.id,'音频就绪',{gender:entry.voice.gender});})
+      .catch(error=>{if(entry.dead)return;this.commentQueue=this.commentQueue.filter(r=>r!==entry);
+        this.viewer(entry.request.id,'合成失败',{reason:error.message});this.report('评论话术生成失败：'+error.message);})
+      .finally(()=>{entry.pending=false;if(!entry.dead)this.drain()});
+  }
+  async readComment(entry){
+    // Keep a slow IPC/disk read out of the single playback slot. Store the
+    // bytes on this ticket only, never on a row from the shared library.
+    entry.loading=true;
+    try{
+      const bytes=await this.load(entry.row.clip,entry.row);
+      if(entry.dead)return;
+      if(!bytes?.length)throw Error('未返回音频');
+      entry.body=bytes;
+    }catch(error){
+      if(entry.dead)return;
+      this.commentQueue=this.commentQueue.filter(r=>r!==entry);
+      this.viewer(entry.request.id,'播放失败',{reason:error.message});
+      this.report('评论话术读取失败：'+error.message);
+    }finally{
+      entry.loading=false;
+      queueMicrotask(()=>{if(!entry.dead)this.drain()});
+    }
+  }
+  readyComment(){
+    let reading=0;
+    for(const r of this.commentQueue){
+      if(r.dead||r.started||(r.dynamic&&!r.bytes)||this.waitingForAnswer(r.request))continue;
+      if(r.row.bytes||r.body)return r;
+      if(r.loading)reading++;
+      else if(reading<2){reading++;void this.readComment(r)}
+    }
   }
   cue(scene,room,event={}){
     if(!this.auto||!room||room!==this.room||!this.library){
@@ -112,6 +795,36 @@ class LivePlayer extends Base{
       return;
     }
     const now=this.now();
+    if(scene==='identity'){this.guard.identify(event.id,event.userId);return}
+    if(scene==='withdrawQuote'){
+      const old=this.slots.get(event.id);
+      if(!old){this.viewer(event.id,'已并入报价');return;}
+      if(old.audible||old.dead||old.idle)return;
+      if(this.current?.slot===old)super.stop(false);
+      old.dead=true;
+      if(old.pending)this.abort(old.key);
+      this.settle(old,'已并入报价');
+      this.drain();return;
+    }
+    const revising=scene==='reviseQuote';
+    if(revising){
+      const old=this.slots.get(event.id);
+      if(!old||old.dead||old.idle||old.audible||!event.supplement)return;
+      // A slot can be selected while load()/the audio device is still
+      // pending. Invalidate that read without releasing the active card.
+      if(this.current?.slot===old)super.stop(false);
+      // Replace in the same Map position. kill()/settle() would release
+      // the board hold and let the next price appear before this one.
+      old.dead=true;old.cancelExtra?.();old.cancelTimeout?.();old.cancelGrace?.();
+      if(this.prefetching===old.quoteAnswer)this.prefetching=null;
+      if(old.pending)this.abort(old.key);
+      scene='quote';
+    }
+    if(scene==='welcome'){
+      const name=spokenNickname(event.name);
+      if(name)this.welcomeViewer={name,viewer:event.viewer};
+      return;
+    }
     if(scene==='featured'){
       this.featured=event.id;
       const entry=this.slots.get(event.id);
@@ -121,65 +834,246 @@ class LivePlayer extends Base{
       }
       this.drain();return;
     }
-    if(scene==='admitted'){if(event.viewer&&this.miss?.viewer===event.viewer){if(this.current?.miss===this.miss)this.stop(false);this.kill(this.miss);this.miss=null}return}
+    if(scene==='quoteState'){
+      if(event.stage==='重复询价'&&this.repeatAction(event.id,this.guard.noPrice(event.id)))return;
+      this.viewer(event.id,event.stage,{reason:event.reason});return;
+    }
+    if(scene==='admitted'){
+      if(event.viewer&&this.miss?.viewer===event.viewer){if(this.current?.miss===this.miss)this.stop(false);this.kill(this.miss);this.miss=null}
+      if(event.viewer)this.commentQueue=this.commentQueue.filter(r=>{
+        if(!r.missing||r.started||r.owner!==event.viewer)return true;
+        this.kill(r,'已补全车辆信息');return false;
+      });
+      this.prepareComment();return;
+    }
     if(!this.library.scenes[scene]){if(scene==='quote')this.release({id:event.id,room});return}
     if(scene==='missing'){
+      // A classified, identified comment is a direct viewer reply, not a
+      // periodic generic reminder. A playing intro must not swallow it.
+      if(Number.isSafeInteger(event.id)&&event.id>0){
+        const clips=rowsForReason(this.library.scenes.missing.rows,event.code);
+        if((clips.length||event.clarify)&&this.repeatAction(event.id,this.guard.noPrice(event.id,true)))return;
+        if((!clips.length||event.choices?.length===2)&&event.clarify){
+          // Local, amount-free follow-up. Say the name and the one missing
+          // detail in a single take, never speak the model lookup response.
+          const name=spokenNickname(event.name),answer=clarification(event.code,event.choices),key=this.ident();
+          const gender='male';
+          this.viewer(event.id,'补充资料',{gender,reason:event.code});
+          this.commentQueue.push({key,clarify:true,missing:true,owner:event.viewer,dynamic:true,
+            row:{clip:key,text:addressViewer(answer,name,this.callViewer(name))},request:{id:event.id,name,ref:event.ref,question:''},
+            answer,voice:{gender,viewerName:name}});
+          this.drain();return;
+        }
+        if(!clips.length){this.viewer(event.id,'缺少提醒录音',{reason:event.code});return}
+        const row=this.choose('missing-'+event.code,clips),gender=row.voiceGender||'male';
+        const name=spokenNickname(event.name);
+        this.viewer(event.id,'补充资料',{gender,reason:event.code});
+        this.commentQueue.push({key:this.ident(),bank:'missing',row,signature:keywords.signature(row),
+          missing:true,owner:event.viewer,request:{id:event.id,name,ref:event.ref,question:''},dynamic:!!name,
+          text:this.callViewer(name)+'，',voice:{gender}});
+        this.drain();return;
+      }
       if(now-this.lastMissing<60000||this.current||this.slots.has(this.featured))return;
       const clips=rowsForReason(this.library.scenes.missing.rows,event.code);
       if(!clips.length)return;
       this.kill(this.miss);
-      const entry=this.miss={key:this.ident(),viewer:event.viewer,code:event.code,until:now+10000,
-        custom:this.choose('missing-'+event.code,clips),text:salutation(event.name)+'，'};
+      const custom=this.choose('missing-'+event.code,clips);
+      const entry=this.miss={key:this.ident(),id:event.id,ref:event.ref,viewer:event.viewer,code:event.code,until:now+10000,
+        custom,text:(this.callViewer(spokenNickname(event.name))||'老板')+'，',voice:{gender:custom.voiceGender||'male'}};
       void this.prepare(entry,scene);return;
     }
-    if(scene!=='quote'||event.id==null||this.slots.has(event.id))return;
-    const spoken=amount.spoken(event.low,event.high);
+    if(scene!=='quote'||event.id==null||(!revising&&this.slots.has(event.id)))return;
+    if(event.idle&&(this.askingReply||this.replyJobs.size||this.commentQueue.length||this.slots.size)){
+      this.release({id:event.id,room});return;
+    }
+    if(!event.idle)this.clearIdle();
+    const spoken=amount.conversational(event.low,event.high);
     if(!spoken||!String(event.series||'').trim()){this.release({id:event.id,room});return}
-    const overlap=this.slots.size>0;
-    for(const s of this.slots.values())s.noTail=true;
-    this.tail=null;
-    const settings=this.settings(),timeoutSeconds=quoteSeconds(settings.quoteTimeoutSeconds);
-    const options=settings.templates?.length?settings.templates:templates;
-    const at=this.choose('q-tpl',options.map((text,i)=>({text,id:i})));
+    event={...event,series:amount.spokenSeries(event.series)};
+    if(!this.slots.size)this.quoteRun=0;
+    const settings=this.settings(),timeoutSeconds=event.supplement&&this.askReply
+      ?specialQuoteSeconds(settings.quoteTimeoutSeconds):quoteSeconds(settings.quoteTimeoutSeconds);
+    const options=quoteTemplates(settings.templates);
     const started=Number.isFinite(event.issuedAt)?Math.min(now,event.issuedAt):now;
-    const entry={key:this.ident(),room,quoteId:event.id,started,timeoutSeconds,deadline:started+timeoutSeconds*1000,noTail:overlap,text:at.text.replaceAll('{车系}',()=>String(event.series)).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken)};
-    this.slots.set(event.id,entry);void this.prepare(entry,scene);
+    const name=spokenNickname(event.name);
+    const continuation=!!event.reprice?.continuation;
+    const plain=!event.reprice&&!event.assumedModel&&!event.recoveredModel&&!event.supplement;
+    const turns=this.last.quoteTurns??=[];
+    const plan=plain&&options===templates
+      ?conversation.plan(event,spoken,name,turns,this.rng,n=>this.callViewer(n)):null;
+    // Keep operator-written sentences literal. Local clarification/reprice
+    // fallbacks need not all start with a name either. Never edit an AI take.
+    const call=plain?name:continuation||turns.at(-1)?.place==='lead'||this.rng()>=.48?'':this.callViewer(name);
+    let text=plan?plan.text:event.reprice&&!event.supplement?revisedLine(event,name,spoken,call)
+      :event.assumedModel?addressViewer('这台我先按'+event.assumedModel+'给你估，正常收车大概在'+spoken+'左右'+
+        (event.supplement?.purchase?'，这不是个人买入价。':'。'),name,call)
+      :event.recoveredModel?addressViewer('你这台'+event.series+'，收车参考价大概在'+spoken+'左右。',name,call)
+      :event.supplement?.purchase?purchaseFallback(name,event,call)
+      :event.supplement?normalLine(name,event,call)
+      :(call?call+'，':'')+customLine(this.choose('q-tpl',options.map((text,id)=>({text,id}))),event,spoken);
+    if(continuation)text=answerContext(text,name);
+    if(!plain&&!event.supplement){
+      turns.push({id:'special',place:call?'lead':'none'});
+      if(turns.length>7)turns.shift();
+    }
+    const deadline=this.engineTimesQuotes&&!event.idle?undefined:started+timeoutSeconds*1000;
+    const entry={key:this.ident(),room,quoteId:event.id,ref:event.ref,started,timeoutSeconds,deadline,continuation,text,
+      voice:{gender:'male',viewerName:name,...(plan?{nameAt:plan.nameAt,quoteDelivery:plan.delivery}:{})},
+      contextText:plan?.context,idle:event.idle===true,
+      answer:event.supplement?answerContext(text,name):undefined,basis:event.supplement?{series:event.series,low:event.low,high:event.high}:null,
+      supplement:event.supplement&&{...event.supplement,name,question:event.supplement.text}};
+    this.slots.set(event.id,entry);
+    if(this.engineTimesQuotes&&!entry.idle){
+      entry.deferred=true;this.prepareAhead();
+      if(entry.deferred)this.viewer(event.id,'等待播报',{gender:'male'});
+    }else void this.prepare(entry,scene);
   }
-  speak(row,tag){void this.start(row,{...tag,words:row.text})}
-  drain(){
+  clearHandoff(){
+    const wait=this.handoff;
+    this.handoff=null;
+    wait?.cancel?.();
+  }
+  recordTake(entry){
+    // In a single lane the next request may have been submitted before the
+    // previous one finished. Do not charge it the previous take's run time.
+    const now=this.now(),ms=now-Math.max(entry.synthAt,this.lastTakeAt??entry.synthAt);
+    this.lastTakeAt=now;
+    if(ms>0)this.recentTakes.push(ms);
+    if(this.recentTakes.length>3)this.recentTakes.shift();
+  }
+  speak(row,tag){
+    this.clearHandoff();
+    void this.start(row,{...tag,words:row.text},tag.comment?.body);
+  }
+  handingOff(now,slot){
+    // On a slow machine a just-started take can still be many seconds out.
+    // Only use recent timings to skip waiting, never to gate ready audio.
+    const near=r=>{
+      if(!r?.pending||r.dead||r.idle||r.synthAt==null)return false;
+      if(!this.recentTakes.length||this.replyWidth()>1)return true;
+      const elapsed=now-Math.max(r.synthAt,this.lastTakeAt);
+      return elapsed+PRICE_HANDOFF_MS>=Math.min(...this.recentTakes);
+    };
+    const active=near(slot)||[...this.replyJobs].some(near)||
+      this.commentQueue.some(r=>!r.dead&&!r.started&&(r.pending||r.loading));
+    if(!active)return false;
+    if(!this.handoff){
+      const wait=this.handoff={until:now+PRICE_HANDOFF_MS};
+      wait.cancel=this.wakeIn(PRICE_HANDOFF_MS,()=>{if(this.handoff===wait)this.drain()});
+    }
+    return now<this.handoff.until;
+  }
+  playIntro(){
+    const row=this.nextIntro();
+    if(!row)return false;
+    this.speak(row,{scene:'intro'});return true;
+  }
+  drain(finishedScene){
     if(!this.room||!this.auto||!this.library)return;
+    // Playback receipts, cancelled quotes and failed takes can unblock a
+    // follow-up. Neither the sender nor the TTS worker waits for a quiet room.
+    this.replyQueue?.pump();
+    this.prepareComment();
     const now=this.now(),visible=this.slots.get(this.featured),ready=visible?.bytes&&visible;
     if(this.welcomeDue===null)this.armWelcome();
     if(now>=this.welcomeDue&&!this.welcomeWaiting){
       this.welcomeWaiting=true;this.trace({scene:'welcome',stage:'定时已到，等待空闲'});
     }
-    if(ready && ['missing','tail'].includes(this.current?.scene))this.stop(false);
+    const reply=this.readyComment();
+    // Releasing a price and receiving the next featured card are separate IPC
+    // events. Don't let a reply steal the second ready price in between.
+    const next=!visible&&this.featured!=null&&this.slots.values().next().value;
+    const awaitingCard=next?.bytes&&!next.idle;
+    const replyTurn=reply&&(this.quoteRun>=QUOTES_PER_REPLY||(!awaitingCard&&(!ready||ready.idle)));
+    // Interrupt a greeting (including its name) only when the next slot can
+    // actually start. stop(false) also invalidates late reads and callbacks.
+    if(this.current?.scene==='welcome'&&!this.current.preview&&(ready||replyTurn)){
+      this.trace({scene:'welcome',stage:replyTurn?'被观众回复打断':'被报价打断'});
+      this.stop(false);
+    }
+    // Hold the prepared price and its card until the introduction ends.
+    // A viewer reply can still take over the intro on its own turn.
+    if(replyTurn&&this.current?.scene==='intro'&&!this.current.preview)this.stop(false);
+    if(ready&&this.current?.scene==='missing'&&!this.current.preview)this.stop(false);
     if(this.miss&&!this.miss.started&&this.miss.until<=now){this.kill(this.miss);this.miss=null}
     if(this.current)return;
-    if(ready){
+    if(ready&&!replyTurn){
       this.kill(this.miss);this.miss=null;
       const bytes=ready.bytes;ready.bytes=null;
       this.speak({clip:ready.key,bytes,text:ready.text},{scene:'quote',slot:ready});return
     }
+    if(replyTurn){
+      reply.started=true;
+      this.speak(reply.row,{scene:'comment',comment:reply,...(reply.dynamic?{prefixBytes:reply.bytes}:{})});return;
+    }
+    if(awaitingCard)return;
+    // Never hold a ready viewer reply or price behind this window. An IPC
+    // card change, a tick or a second job must not restart the same wait.
+    if(finishedScene==='quote'||this.handoff){
+      if(this.handingOff(now,visible||next))return;
+      this.clearHandoff();
+      if(this.playIntro())return;
+    }
     if(visible?.pending && now-visible.started<QUOTE_GRACE_MS)return;
-    if(this.tail){const t=this.tail;this.tail=null;this.speak(t.row,{scene:'tail',slot:t.slot});return}
-    if(this.miss?.follow){const r=this.miss;r.follow=false;this.speak(r.custom,{scene:'missing',miss:r});return}
-    if(this.welcomeDue!==null && now>=this.welcomeDue){
+    if(this.welcomeTask){
+      const r=this.welcomeTask;
+      if(r.follow||(!r.pending&&!r.bytes&&!r.started)){
+        this.welcomeTask=null;this.speak(r.custom,{scene:'welcome'});return;
+      }
+      if(r.bytes){
+        r.started=true;const bytes=r.bytes;r.bytes=null;
+        this.speak({clip:r.key,bytes,text:r.text},{scene:'welcome',nameOnly:true,welcome:r});return;
+      }
+    }
+    if(!this.welcomeTask&&this.welcomeDue!==null && now>=this.welcomeDue){
       this.armWelcome();const row=this.choose('welcome-stock',this.library.scenes.welcome.rows);
-      if(row){this.trace({scene:'welcome',stage:'选中欢迎语'});this.speak(row,{scene:'welcome'});return}
+      if(row){
+        this.trace({scene:'welcome',stage:'选中欢迎语'});
+        const viewer=this.welcomeViewer;this.welcomeViewer=null;
+        if(viewer){
+          const entry=this.welcomeTask={key:this.ident(),custom:row,text:viewer.name+'，',
+            voice:row.voiceGender?{gender:row.voiceGender}:undefined};
+          void this.prepare(entry,'welcome');return;
+        }
+        this.speak(row,{scene:'welcome'});return;
+      }
       this.trace({scene:'welcome',stage:'没有欢迎语录音'});
     }
     if(now-this.idle<3000)return;
     if(this.miss?.bytes){const r=this.miss;r.started=true;this.lastMissing=now;const b=r.bytes;r.bytes=null;
-      this.speak({clip:r.key,text:r.text,bytes:b},{scene:'missing',miss:r,nameOnly:true});return}
+      // Join the salutation and the selected recording in one playback slot.
+      this.speak(r.custom,{scene:'missing',miss:r,prefixBytes:b});return}
     if(this.miss?.pending)return;
-    {
-      const row=this.choose('intro-stock',this.library.scenes.intro.rows);
-      if(row)this.speak(row,{scene:'intro'});
-    }
+    this.playIntro();
   }
-  tick(){for(const s of this.slots.values())if(s.pending&&this.now()>=s.deadline)this.expire(s);this.drain()}
+  tick(){
+    this.guard.prune();
+    this.replyQueue?.discard(req=>expiredReply(req,this.now()),'REPLY_EXPIRED');
+    this.expireNames();
+    for(const s of this.slots.values())if(s.pending&&Number.isFinite(s.deadline)&&this.now()>=s.deadline)this.expire(s);
+    this.drain();
+    if(this.room&&this.auto)this.prefetchQuoteAnswer();
+  }
 }
-const out={LivePlayer,salutation,reasonLabels,rowsForReason,templates,quoteTimeout,validQuoteSeconds,quoteSeconds};
+// One boundary for live and replay. Never forward internal or account IDs.
+function replyInput({name,question,facts,discount,comparison,purchase,expiresAt,ifIdle,startBy},prior={}){
+  return {name,prompt:question,facts:facts||prior.facts||'',context:prior.context||'',
+    ...(Number.isSafeInteger(startBy)?{replyStartBy:startBy}:{}),
+    ...(ifIdle?{ifIdle:true}:{}),
+    ...(prior.continuation?{continuation:true}:{}),
+    ...(!facts&&prior.priceCheck?{priceCheck:prior.priceCheck}:{}),
+    ...(!facts&&prior.trim?{trim:prior.trim}:{}),
+    ...(purchase?{purchase:true,expiresAt}:discount?{discount:true,expiresAt}:comparison?{comparison:true,expiresAt}:{})};
+}
+// A saved room or an opening tab must not start playback. After capture has
+// started, a drop in the upstream feed is not a request to discard the queue.
+function livePlaybackRoom(status,activeRoom){
+  if(!status?.room||status.captureRequested===false)return '';
+  const capture=status.process?.capture;
+  const listening=status.state==='connected'&&capture?.room===status.room&&capture.phase==='listening';
+  const retain=status.captureRequested===true&&status.room===activeRoom;
+  return listening||retain?status.room:'';
+}
+const out={LivePlayer,liveSpeechRequest,livePlaybackRoom,replyInput,spokenNickname,spokenResponse,salutation,reasonLabels,rowsForReason,templates,quoteTemplates,quoteTimeout,validQuoteSeconds,quoteSeconds,QUOTES_PER_REPLY};
 if(typeof module!=='undefined'&&module.exports)module.exports=out;else root.LiveVoices=out;
 })(globalThis);

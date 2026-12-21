@@ -50,4 +50,4 @@ class CaptureBrowserOwner {
     if(child && child.exitCode===null && child.signalCode===null && !child.killed) child.kill();
   }
 }
-module.exports={spawnPrivateBrowser,CaptureBrowserOwner};
+module.exports={spawnPrivateBrowser,CaptureBrowserOwner,findChrome:()=>CHROME_CANDIDATES.find(p=>fs.existsSync(p))};
