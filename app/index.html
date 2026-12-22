@@ -344,6 +344,23 @@
           </div>
         </div>
         <small id="voiceFlowHint" role="status" hidden></small>
+        <div id="voiceOutputRow" hidden>
+          <div class="voice-output-line">
+            <label for="voiceOutput">直播输出</label>
+            <select id="voiceOutput" aria-describedby="voiceOutputHint" disabled>
+              <option value="">系统默认</option>
+            </select>
+            <button type="button" id="voiceOutputRefresh" title="重新检测音频设备">刷新</button>
+          </div>
+          <div class="voice-output-actions">
+            <label id="voiceMonitorControl" class="voice-master" hidden>
+              <span>本地监听</span><input id="voiceMonitor" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span>
+            </label>
+            <button type="button" id="voiceDriverInstall" hidden>安装虚拟声卡</button>
+            <button type="button" id="voiceDriverWebsite" hidden>打开官网</button>
+            <small id="voiceOutputHint" role="status" hidden></small>
+          </div>
+        </div>
         <div id="voiceComputeRow" hidden>
           <span>NVIDIA 显卡（自动加速）</span>
           <small id="voiceComputeHint" role="status"></small>
@@ -558,6 +575,8 @@
   <script src="./quote-model-view.js"></script>
   <script src="./failure-view.js"></script>
   <script src="./voice-playback.js"></script>
+  <script src="./voice-output.js"></script>
+  <script src="./voice-output-view.js"></script>
   <script src="./voice-keywords.js"></script>
   <script src="./doubao-request-queue.js"></script>
   <script src="./viewer-progress.js"></script>

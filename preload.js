@@ -65,6 +65,12 @@ if (process.platform === 'win32' && process.isMainFrame) {
 }
 
 contextBridge.exposeInMainWorld('desktop', {
+  audioDriver:['darwin','win32'].includes(process.platform)?{
+    platform:process.platform,
+    status:()=>ipcRenderer.invoke('audio-driver:status'),
+    install:()=>ipcRenderer.invoke('audio-driver:install'),
+    website:()=>ipcRenderer.invoke('audio-driver:website')
+  }:null,
   doubao:{status:()=>ipcRenderer.invoke('doubao:status'),open:input=>ipcRenderer.invoke('doubao:open',input),
     live:enabled=>ipcRenderer.invoke('doubao:live',enabled),
     knowledge:()=>ipcRenderer.invoke('doubao:knowledge'),editKnowledge:input=>ipcRenderer.invoke('doubao:editKnowledge',input),

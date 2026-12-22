@@ -97,18 +97,23 @@ function htmlWait(flow){
   const gap=flow&&flow.enabled!==false&&prior?1000*(prior.end+breath(prior,flow)-prior.ctx.currentTime):0;
   return Math.max(gap,htmlUntil-performance.now());
 }
+function playElement(audio,scene,stopped,failed){
+  const start=()=>{if(!stopped())return audio.play()};
+  const pending=VoicePlayer.outputRoute?.element(audio,!!scene);
+  (pending?pending.then(start):start())?.catch(e=>{if(!stopped())failed(e.message)});
+}
 function htmlWav(bytes,done,onPlaying,scene,flow){
   const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);
   let stopped=false,untrack;
   audio.onplaying=()=>{audio.onplaying=null;untrack=track(scene,{audio,bytes});onPlaying?.()};
   audio.onended=()=>{untrack?.();markEnd(flow,scene,mediaClock,mediaClock.currentTime);done()};audio.onerror=()=>{untrack?.();done('请确认 WAV 文件可播放')};
-  const play=()=>audio.play().catch(e=>{untrack?.();if(!stopped)done(e.message)});
+  const play=()=>playElement(audio,scene,()=>stopped,error=>{untrack?.();done(error)});
   const wait=htmlWait(flow),start=wait>0?setTimeout(play,wait):null;
   if(!start)play();
   return ()=>{
     if(stopped)return;
     stopped=true;untrack?.();clearTimeout(start);audio.onplaying=audio.onended=audio.onerror=null;
-    const release=()=>{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
+    const release=()=>{audio.pause();VoicePlayer.outputRoute?.release(audio);audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)};
     if(audio.ended||audio.paused||!audio.currentTime){release();return}
     markCut(flow);
     const level=audio.volume,until=htmlUntil=performance.now()+45;
@@ -180,12 +185,17 @@ function breath(a,b){
   if(a.scene==='comment'||b.scene==='comment')return .45;
   return .48;
 }
-// A single audio device and clock across clips. The old player paused and
-// destroyed the device at arbitrary sample values when a reply cut in.
-let output,nextStart=0,decoded;
-function device(){
+// All live clips share the same clock and decoding cache. Keep auditions
+// on their own context so a broadcast sink can never inherit a preview.
+let output,previewOutput,decoded;
+const handoffs=new WeakMap();
+function device(preview=false){
+  if(preview&&VoicePlayer.outputRoute){
+    if(!previewOutput||previewOutput.state==='closed')previewOutput=new root.AudioContext({latencyHint:'playback'});
+    return previewOutput;
+  }
   if(!output||output.state==='closed'){
-    output=new root.AudioContext({latencyHint:'playback'});nextStart=0;decoded=new WeakMap();
+    output=new root.AudioContext({latencyHint:'playback'});decoded=new WeakMap();
   }
   return output;
 }
@@ -221,7 +231,8 @@ VoicePlayer.primeWav=async function(bytes,prefix){
 };
 VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
   let ctx;
-  try{ctx=device()}catch{return htmlWav(bytes,done,onPlaying,scene,flow)}
+  try{ctx=device(!scene)}catch{return htmlWav(bytes,done,onPlaying,scene,flow)}
+  const nextStart=()=>handoffs.get(ctx)||0;
   const smooth=flow&&flow.enabled!==false;
   let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify,untrack;
   let clip;
@@ -236,7 +247,7 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
     markCut(flow);
     const offset=handoff?handoffOffset(src.buffer,now-startedAt+clip.offset,!!smooth):0;
     const cut=now+Math.max(.008,offset),until=Math.min(end,cut+.045);
-    nextStart=Math.max(nextStart,until+(handoff&&smooth ? .075 : 0));
+    handoffs.set(ctx,Math.max(nextStart(),until+(handoff&&smooth ? .075 : 0)));
     if(until>=end)return; // The scheduled natural release is already close.
     const g=gain.gain;
     if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(cut);
@@ -250,13 +261,15 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
     src.stop(until+.004); // release the node only after its gain reaches zero
   }
   (async()=>{
-    [clip]=await Promise.all([smooth?prepared(ctx,bytes):decode(ctx,bytes,false),ctx.state==='running'?null:ctx.resume()]);
+    let destination;
+    [clip,,destination]=await Promise.all([smooth?prepared(ctx,bytes):decode(ctx,bytes,false),
+      ctx.state==='running'?null:ctx.resume(),VoicePlayer.outputRoute?.context(ctx,!!scene)]);
     if(stopped)return;
     const {buffer,duration,offset,level,lead,tail}=clip;
     if(!buffer.duration||ctx.state!=='running')throw Error('播放设备未就绪');
     src=ctx.createBufferSource();gain=ctx.createGain();src.buffer=buffer;
-    src.connect(gain);gain.connect(ctx.destination);
-    startedAt=Math.max(nextStart,ctx.currentTime+Math.max(.012,(htmlUntil-performance.now())/1000));
+    src.connect(gain);gain.connect(destination||ctx.destination);
+    startedAt=Math.max(nextStart(),ctx.currentTime+Math.max(.012,(htmlUntil-performance.now())/1000));
     const prior=flow?.clock.last;
     // Count remaining padding and elapsed load time as part of the pause.
     if(smooth&&prior){
@@ -283,7 +296,7 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
   })().catch(()=>{
     dispose();src=null;
     if(!stopped){
-      htmlUntil=Math.max(htmlUntil,performance.now()+1000*(nextStart-ctx.currentTime));
+      htmlUntil=Math.max(htmlUntil,performance.now()+1000*(nextStart()-ctx.currentTime));
       fallback=htmlWav(bytes,done,onPlaying,scene,flow);
     }
   });
@@ -351,10 +364,10 @@ VoicePlayer.playWavPair=function(prefix,body,done,onPlaying,scene,flow){
   const parts=[];let stopped=false,index=0,untrack,start;
   function dispose(){
     if(stopped)return;stopped=true;clearTimeout(start);untrack?.();
-    for(const {audio,url} of parts){audio.onplaying=audio.onended=audio.onerror=null;audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)}
+    for(const {audio,url} of parts){audio.onplaying=audio.onended=audio.onerror=null;audio.pause();VoicePlayer.outputRoute?.release(audio);audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url)}
   }
   function finish(error){if(!stopped){if(!error)markEnd(flow,scene,mediaClock,mediaClock.currentTime);dispose();done(error)}}
-  function play(i){if(!stopped){index=i;parts[i].audio.play().catch(e=>finish(e.message))}}
+  function play(i){if(!stopped){index=i;playElement(parts[i].audio,scene,()=>stopped,finish)}}
   try{
     for(const bytes of [prefix,body]){
       const audio=new Audio(),url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),i=parts.length;

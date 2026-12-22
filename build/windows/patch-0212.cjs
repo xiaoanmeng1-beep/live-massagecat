@@ -19,15 +19,16 @@ function* files(directory,prefix=''){
     else yield [relative,item];
   }
 }
-// The 0.2.12 archive predates the floating mechanic. Include new board modules
+// The 0.2.12 archive predates the floating mechanic and audio routing. Include new modules
 // explicitly, from the same committed tree, not from an untracked local app.
-const extra=git(['ls-tree','-r','--name-only','-z',ref,'--','app/garage-cat','app/featured-photo.mjs'])
+const routing=['audio-driver.js','app/voice-output.js','app/voice-output-view.js'];
+const extra=git(['ls-tree','-r','--name-only','-z',ref,'--','app/garage-cat','app/featured-photo.mjs',...routing])
   .toString().split('\0').filter(Boolean);
 for(const required of ['app/featured-photo.mjs','app/garage-cat/view.js','app/garage-cat/view.css',
   'app/garage-cat/worker.mjs','app/garage-cat/three.mjs','app/garage-cat/THREE-LICENSE.txt'])
   assert.ok(extra.includes(required),'Missing board module: '+required);
 for(const name of extra){
-  assert.match(name,/^app\/(?:featured-photo\.mjs|garage-cat\/(?:[a-z-]+\.(?:mjs|css|js)|THREE-LICENSE\.txt))$/);
+  if(!routing.includes(name))assert.match(name,/^app\/(?:featured-photo\.mjs|garage-cat\/(?:[a-z-]+\.(?:mjs|css|js)|THREE-LICENSE\.txt))$/);
   const parts=name.split('/'),leaf=parts.pop();
   let dir=tree;
   for(const part of parts)dir=dir.files[part]??={files:{}};
@@ -47,6 +48,9 @@ for(const name of project){
   cursor=end+size+2;
 }
 assert.equal(cursor,batch.length);
+if(source.get('main.js').includes("require('./audio-driver')")){
+  for(const file of routing)assert.ok(source.has(file),'Missing audio routing module: '+file);
+}
 const {name,version,main}=JSON.parse(source.get('package.json'));
 assert.match(version,/^\d+\.\d+\.\d+$/);
 source.set('package.json',Buffer.from(JSON.stringify({name,productName:'2CatPrice',version,main})));

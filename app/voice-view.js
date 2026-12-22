@@ -118,7 +118,7 @@
     widgets.delete(slot);observer.unobserve(slot);
     if(player.current?.audition===w)player.stop(false);
     w.audio.onplay=w.audio.onpause=w.audio.onended=w.audio.onerror=null;
-    w.audio.pause();w.audio.removeAttribute('src');w.audio.load();
+    w.audio.pause();window.VoicePlayer.outputRoute?.release(w.audio);w.audio.removeAttribute('src');w.audio.load();
     if(w.url)URL.revokeObjectURL(w.url);slot.replaceChildren();
   }
   function showAudio(slot,item,isReference=false){
@@ -138,7 +138,9 @@
     audio.onerror=()=>{release();note('这条 WAV 播放失败。')};
     w.load=()=>{
       if(w.url)return Promise.resolve(true);
-      if(!w.loading)w.loading=(isReference?api.voiceReferenceAudio(item.clip):api.voiceAudio(item.clip)).then(bytes=>{
+      if(!w.loading)w.loading=(isReference?api.voiceReferenceAudio(item.clip):api.voiceAudio(item.clip)).then(async bytes=>{
+        if(widgets.get(slot)!==w)return false;
+        await window.VoicePlayer.outputRoute?.element(audio,false);
         if(widgets.get(slot)!==w)return false;
         audio.src=w.url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));return true;
       }).catch(err=>{if(widgets.get(slot)===w)note('录音读取失败：'+err.message);return false}).finally(()=>{w.loading=null});

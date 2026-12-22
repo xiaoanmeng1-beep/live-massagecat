@@ -2523,6 +2523,7 @@ app.whenReady().then(async () => {
   try{douyinDM=require('./douyin-dm-feature').createDMFeature({ipc:ipcMain,store:dataStore,directory:applicationDataDir,crypto:safeStorage,log:emitLog,getWindow:()=>mainWindow});}
   catch{emitLog('私信组件初始化未完成，估价功能不受影响');}
   require('./windows-update').registerWindowsUpdater({app,ipcMain,net:require('electron').net,getWindow:()=>mainWindow,store:dataStore,dir:applicationDataDir});
+  require('./audio-driver').registerAudioDriver({ipcMain,getWindow:()=>mainWindow,net:require('electron').net,shell:require('electron').shell});
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
     try{
