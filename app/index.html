@@ -44,7 +44,12 @@
       <div class="board-host">
         <div class="host-guide" id="hostGuide" data-skin="bubble">
           <span class="host-guide-pointer" aria-hidden="true">
-            <i class="guide-fin guide-fin-bottom"></i><i class="guide-fin guide-fin-middle"></i><i class="guide-fin guide-fin-top"></i>
+            <span class="guide-arrow">
+              <i class="guide-fin guide-fin-bottom"></i><i class="guide-fin guide-fin-middle"></i><i class="guide-fin guide-fin-top"></i>
+            </span>
+            <span class="guide-arrow">
+              <i class="guide-fin guide-fin-bottom"></i><i class="guide-fin guide-fin-middle"></i><i class="guide-fin guide-fin-top"></i>
+            </span>
           </span>
           <span class="host-caption"><span class="host-guide-lead">点头像</span><span class="host-guide-detail">关注·私信</span></span>
         </div>
@@ -329,6 +334,16 @@
         </div>
         <small id="voiceChannelHint" role="status" hidden></small>
         <small id="voiceTimeoutHint" role="status" hidden></small>
+        <div class="voice-master-row">
+          <label class="voice-master" title="关闭后恢复原来的播放节奏"><span>连贯播放</span><input id="voiceContinuous" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span></label>
+          <div id="voiceGapControls">
+            <label for="voiceGap">停顿</label>
+            <input id="voiceGap" type="range" min="0.2" max="3" step="0.1" value="0.5" title="两段语音之间的目标停顿，不改变句内停顿">
+            <output id="voiceGapValue" for="voiceGap">自动</output>
+            <button type="button" id="voiceGapReset" aria-label="恢复自动停顿" title="恢复自动停顿" disabled>复位</button>
+          </div>
+        </div>
+        <small id="voiceFlowHint" role="status" hidden></small>
         <div id="voiceComputeRow" hidden>
           <span>NVIDIA 显卡（自动加速）</span>
           <small id="voiceComputeHint" role="status"></small>

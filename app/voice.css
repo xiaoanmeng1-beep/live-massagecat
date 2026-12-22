@@ -24,7 +24,7 @@
 #voicePanel #voiceDraft,#voicePanel .voice-rows li{border-radius:8px;background:#ffffff70;padding:8px 10px;margin:0}
 #voicePanel #voiceDraft[hidden]{display:none}
 #voicePanel .voice-master{position:relative;display:inline-flex;justify-self:start;align-items:center;gap:10px;font-size:14px;font-weight:600;cursor:pointer}
-#voiceAuto{position:absolute;width:1px;height:1px;opacity:0}
+#voicePanel .voice-master input{position:absolute;width:1px;height:1px;opacity:0}
 #voicePanel .voice-master-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px}
 #voicePanel .voice-timeout{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;color:var(--text)}
 #voicePanel #voiceQuoteTimeout{width:4.5em;min-width:0;padding:4px 6px;box-sizing:border-box;border:1px solid var(--glass-edge);border-radius:7px;background:var(--glass-field);color:inherit;font:inherit}
@@ -35,10 +35,15 @@
 #voiceComputeHint{flex-basis:100%;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 #voicePanel .switch-track{display:inline-flex;align-items:center;width:36px;height:21px;border-radius:20px;background:#687982;padding:3px;box-sizing:border-box}
 #voicePanel .switch-track::before{content:"";width:15px;height:15px;background:white;border-radius:100%;box-shadow:0 1px 3px #27465155}
-#voiceAuto:checked+.switch-track{background:#14665c}
-#voiceAuto:checked+.switch-track::before{transform:translateX(15px)}
-#voiceAuto:disabled+.switch-track{opacity:.5}
-#voiceAuto:focus-visible+.switch-track{outline:2px solid #235969;outline-offset:3px}
+#voicePanel .voice-master input:checked+.switch-track{background:#14665c}
+#voicePanel .voice-master input:checked+.switch-track::before{transform:translateX(15px)}
+#voicePanel .voice-master input:disabled+.switch-track{opacity:.5}
+#voicePanel .voice-master input:focus-visible+.switch-track{outline:2px solid #235969;outline-offset:3px}
+#voiceGapControls:not([hidden]){flex:1 0 204px;max-width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) 3.6em auto;gap:7px;align-items:center;font-size:12px}
+#voiceGap{min-width:0;width:100%;margin:0;cursor:pointer;accent-color:#14665c}
+#voiceGapValue{text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+#voicePanel #voiceGapReset{padding:3px 7px}
+#voiceFlowHint{font-size:12px;color:#a32921}
 #voicePanel .voice-audio{display:block;width:100%;min-width:0;height:36px;margin:5px 0}
 #voiceJob:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
 #voiceJobBar{width:70px;accent-color:#235969}

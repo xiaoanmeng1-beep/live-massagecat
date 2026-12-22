@@ -113,6 +113,7 @@ contextBridge.exposeInMainWorld('desktop', {
   exportVoice: clip => ipcRenderer.invoke('voice:export',clip),
   voiceAudio: id => ipcRenderer.invoke('voice:audio',id),
   onVoiceCue: cb => ipcRenderer.on('voice:cue',(_event,data)=>cb(data)),
+  onQuoteClock: cb => ipcRenderer.on('voice:quote-clock',(_event,data)=>cb(data)),
   getQuotePool: () => ipcRenderer.invoke('quote:pool'),
   onQuotePool: cb => ipcRenderer.on('quote:pool',(_event,state)=>cb(state)),
   getGuaziAccounts: () => ipcRenderer.invoke('guazi:accounts'),

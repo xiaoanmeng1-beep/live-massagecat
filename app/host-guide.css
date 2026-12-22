@@ -11,29 +11,29 @@
 }
 .host-guide[hidden],.host-guide-detail[hidden] {display:none}
 .host-guide-pointer {
-  /* Keep pointing at the same platform position when the caption gets wider. */
-  position:absolute;left:clamp(15.95px,4.35cqi,30.16px);top:0;height:var(--guide-lane);aspect-ratio:2/3;
-  transform:translateX(-50%);overflow:hidden;
+  /* The two arrow silhouettes span 86–87% of the caption, in the original lane. */
+  position:absolute;inset:0 3% auto;height:var(--guide-lane);overflow:hidden;
+  display:grid;grid-template-columns:repeat(2,1fr);
 }
-/* The three shapes share the preview's clock: light from the caption upwards,
-   then close the two lower fins into a single shaft. No layout animation. */
+.guide-arrow {position:relative}
+/* Both arrows light up together, then their lower fins join into shafts. */
 .guide-fin {
   position:absolute;inset:0;clip-path:var(--joined);
   background:linear-gradient(120deg,#086b7f 18%,#26a9b1 52%,#09657f 86%);
 }
 .guide-fin-bottom {
-  --spread:polygon(9% 82%,50% 65%,91% 82%,91% 92%,50% 76%,9% 92%);
-  --joined:polygon(34% 42%,50% 42%,66% 42%,66% 56%,50% 56%,34% 56%);
+  --spread:polygon(9% 82%,50% 59%,91% 82%,91% 94%,50% 71%,9% 94%);
+  --joined:polygon(35% 67%,50% 67%,65% 67%,65% 88%,50% 88%,35% 88%);
   --light:guide-light-bottom;
 }
 .guide-fin-middle {
-  --spread:polygon(9% 56%,50% 39%,91% 56%,91% 66%,50% 50%,9% 66%);
-  --joined:polygon(34% 29%,50% 29%,66% 29%,66% 43%,50% 43%,34% 43%);
+  --spread:polygon(9% 57%,50% 34%,91% 57%,91% 69%,50% 46%,9% 69%);
+  --joined:polygon(35% 47%,50% 47%,65% 47%,65% 68%,50% 68%,35% 68%);
   --light:guide-light-middle;
 }
 .guide-fin-top {
-  --spread:polygon(9% 30%,50% 13%,91% 30%,91% 40%,50% 24%,9% 40%);
-  --joined:polygon(7% 29%,50% 6%,93% 29%,93% 30%,50% 30%,7% 30%);
+  --spread:polygon(9% 32%,50% 9%,91% 32%,91% 44%,50% 21%,9% 44%);
+  --joined:polygon(7% 47%,50% 8%,93% 47%,93% 48%,50% 48%,7% 48%);
   --light:guide-light-top;
 }
 @keyframes guide-join {0%,35%,98%,100%{clip-path:var(--spread)}55%,78%{clip-path:var(--joined)}}

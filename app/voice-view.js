@@ -5,9 +5,12 @@
   const el=id=>document.getElementById('voice'+id);
   let library,busy=false,action='',statusEpoch=0;
   const rules=window.LiveVoices,storeKey='live-voice-rules-v2';let prefs={};
-  try{prefs=JSON.parse(localStorage.getItem(storeKey))||{}}catch{}
+  try{
+    const value=JSON.parse(localStorage.getItem(storeKey));
+    if(value&&typeof value==='object'&&!Array.isArray(value))prefs=value;
+  }catch{}
   const currentTemplates=()=>rules.quoteTemplates(prefs.templates||library?.quoteTemplates);
-  function save(){try{localStorage.setItem(storeKey,JSON.stringify(prefs));return true}catch{return false}}
+  function save(value=prefs){try{localStorage.setItem(storeKey,JSON.stringify(value));return true}catch{return false}}
   const channels=el('Channels'),channelHint=el('ChannelHint');
   let channelState=null,channelEvents=0,channelSaving=false;
   function drawChannels(status,error=''){
@@ -60,7 +63,8 @@
     }
   },event=>api.traceViewerReply?.(event)?.catch(()=>{})):null;
   const player=new rules.LivePlayer({
-    engineTimesQuotes:true,
+    engineTimesQuotes:true,quoteClock:!!api.onQuoteClock,
+    continuousPlayback:prefs.continuousPlayback,playbackGapMs:prefs.playbackGapMs,
     yieldWaitingReply:ids=>api.yieldWaitingReply(ids).catch(()=>{}),
     replyWidth:()=>channelState?.sharedModel&&channelState.max===2&&channelState.count===2?2:1,
     readReplyContext:req=>api.liveReplyContext(req),
@@ -71,13 +75,38 @@
     synth:(...args)=>api.makeLiveVoice(rules.liveSpeechRequest(library,profile(),...args)),
     abort:id=>api.dropLiveVoice(id).catch(()=>{}),settings:()=>({...prefs,templates:currentTemplates()}),
     load:(id,item)=>item.bytes||(item.reference?api.voiceReferenceAudio(id):api.voiceAudio(id)),report:msg=>{el('Playing').textContent=msg},
+    prime:(bytes,prefix)=>window.VoicePlayer.primeWav(bytes,prefix),
     play(bytes,done,tag){
       const started=()=>player.playing(tag);
       const scene=tag.preview ? undefined : tag.scene;
-      if(tag.prefixBytes)return window.VoicePlayer.playWavPair(tag.prefixBytes,bytes,done,started,scene);
-      return window.VoicePlayer.playWav(bytes,done,started,scene);
+      if(tag.prefixBytes)return window.VoicePlayer.playWavPair(tag.prefixBytes,bytes,done,started,scene,tag.flow);
+      return window.VoicePlayer.playWav(bytes,done,started,scene,tag.flow);
     }
   });
+  const continuous=el('Continuous'),gap=el('Gap'),resetGap=el('GapReset'),flowHint=el('FlowHint');
+  function drawPlayback(){
+    const ms=player.playbackGapMs;
+    continuous.checked=player.continuousPlayback;
+    el('GapControls').hidden=!continuous.checked;
+    gap.disabled=!continuous.checked;
+    gap.value=ms==null?gap.defaultValue:String(ms/1000);
+    const value=ms==null?'自动':(ms/1000).toFixed(1)+' 秒';
+    el('GapValue').textContent=value;
+    gap.setAttribute('aria-valuetext',value);
+    resetGap.disabled=ms==null||!continuous.checked;
+  }
+  function savePlayback(change){
+    const next={...prefs,...change};
+    const saved=save(next);
+    if(saved){prefs=next;player.setPlayback(prefs)}
+    drawPlayback();
+    flowHint.hidden=saved;
+    flowHint.textContent=saved?'':'播放设置保存失败，仍用原设置。';
+  }
+  continuous.onchange=()=>savePlayback({continuousPlayback:continuous.checked});
+  gap.oninput=()=>savePlayback({playbackGapMs:Math.round(gap.valueAsNumber*1000)});
+  resetGap.onclick=()=>savePlayback({playbackGapMs:null});
+  drawPlayback();
   window.addEventListener('doubao-live-handler',e=>player.setReplyHandler(e.detail||null));
   // Each visible recording owns its controls and cursor. Opening the settings does
   // not read every WAV into memory; closed banks never fetch their recordings.
@@ -382,6 +411,7 @@
   api.onLiveStatus(s=>{statusEpoch++;sync(s)});
   api.getLiveStatus().then(s=>{if(!statusEpoch)sync(s)}).catch(()=>{});
   api.onVoiceCue(({scene,room,...event})=>player.cue(scene,room,event));
+  api.onQuoteClock?.(data=>player.quotePhase(data));
   api.onLiveComment?.(event=>player.comment(event));
   if(progress)api.onQuoteBoard?.(({current})=>{
     if(current?.id>0&&progress.jobs.get(current.id)?.stage==='等待估价')progress.change({id:current.id,stage:'估价中'});

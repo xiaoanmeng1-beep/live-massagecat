@@ -18,13 +18,14 @@ const defaults=()=>({version:1,draft:null,scenes:Object.fromEntries(scenes.map(s
 const validID=id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 // One execution budget per live quote. It follows the active attempt across
 // requeues and quality retries, but never runs while waiting for a lane.
-function quoteBudget(ms,cancel){
+function quoteBudget(ms,cancel,onDispatch){
   let active,timer,fired=false,remaining=ms;
   return {
     start(req){
       active=req;
       req.deadline=Date.now()+remaining;
       timer=setTimeout(()=>{fired=true;cancel()},remaining);timer.unref?.();
+      onDispatch?.();
     },
     pause(){
       if(!active)return;
@@ -491,7 +492,14 @@ class VoiceLibrary{
     if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&['missing','comment'].includes(p.scene))opts.refText='';
     this.transient.add(p.id);
     const fresh=p.scene==='reply'&&p.viewerReply===true&&Number.isSafeInteger(p.replyStartBy);
-    const budget=timedAtDispatch?quoteBudget(limit,()=>this.cancelLive(p.id)):fresh?replyBudget(p.replyStartBy):null;
+    // Queue residence is not synthesis time. Report the actual lane dispatch
+    // and final check to the player, never to the model or the audition UI.
+    const clock=timedAtDispatch&&p.quoteId>0&&this.onQuoteClock?phase=>{
+      if(phase!=='running'&&phase!=='checking'&&phase!=='retrying')return;
+      const info={key:p.id,id:p.quoteId,phase,at:Date.now()};
+      queueMicrotask(()=>{try{this.onQuoteClock?.(info)}catch{/* a closed renderer must not affect the take */}});
+    }:null;
+    const budget=timedAtDispatch?quoteBudget(limit,()=>this.cancelLive(p.id),clock?()=>clock('running'):null):fresh?replyBudget(p.replyStartBy):null;
     const timer=fresh?setTimeout(()=>{if(budget.expired())this.cancelLive(p.id)},Math.max(1,p.replyStartBy-Date.now()+1)):
       Number.isFinite(deadline)?setTimeout(()=>this.cancelLive(p.id),Math.max(0,deadline-Date.now())):null;
     timer?.unref();
@@ -507,7 +515,7 @@ class VoiceLibrary{
       const realQuote=p.scene==='quote'&&!(p.quoteId<0);
       const viewer=p.viewerReply===true&&['reply','comment','missing'].includes(p.scene);
       const priority=realQuote||viewer?0:3;
-      const bytes=await this.runSpeech(req,priority,{budget,conversational:p.scene==='reply',question:p.question,
+      const bytes=await this.runSpeech(req,priority,{budget,...(clock?{progress:clock}:{}),conversational:p.scene==='reply',question:p.question,
         quoteF,verbatim,body:p.scene==='quote'||p.scene==='reply'});
       if(budget?.expired())return fresh?{expiredReply:true}:{timedOut:true};
       return Date.now()<deadline?bytes:null;
@@ -609,6 +617,7 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
       ...(typeof p.reason==='string'?{原因:p.reason.slice(0,180)}:{})});
   });
   library.onProgress=p=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:progress',p)};
+  library.onQuoteClock=p=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:quote-clock',p)};
   handle('warm',p=>library.warm(p));handle('make-live',p=>library.ephemeral(p));handle('drop-live',id=>library.cancelLive(id));handle('end-live',()=>library.endLive());
   handle('yield-waiting-reply',ids=>library.yieldWaitingReply(ids));
   handle('progress-get',()=>library.progress());handle('cancel',id=>library.cancel(id));

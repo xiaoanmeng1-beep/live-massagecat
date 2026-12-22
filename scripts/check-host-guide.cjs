@@ -24,7 +24,11 @@ module.exports=async function checkHostGuide(w,reload){
     const states=[.06,.15,.24,.34,.65].map(sample);for(const a of animations)a.play();
     return states;
   })()`);
-  assert.deepEqual(cycle.map(phase=>phase.map(f=>f.light)),[[.32,.32,.32],[1,.32,.32],[1,1,.32],[1,1,1],[1,1,1]]);
+  const lights=[[.32,.32,.32],[1,.32,.32],[1,1,.32],[1,1,1],[1,1,1]];
+  for(const [i,phase] of cycle.entries()){
+    assert.deepEqual(phase.slice(0,3).map(f=>f.light),lights[i]);
+    assert.deepEqual(phase.slice(3),phase.slice(0,3),'both arrows move and light up together');
+  }
   assert.ok(cycle[4].every((f,i)=>f.shape!==cycle[3][i].shape));
   const hops=await run(`(()=>{
     const caption=hostGuide.querySelector('.host-caption'),a=caption.getAnimations()[0],rect=e=>e.getBoundingClientRect();
@@ -62,8 +66,12 @@ module.exports=async function checkHostGuide(w,reload){
       await run("document.querySelector('input[value="+skin+"]').click();true");await tick();
       const result=await run(`(()=>{const rect=e=>e.getBoundingClientRect(),host=rect(hostGuide.parentNode),t=rect(hostGuide.querySelector('.host-caption')),main=rect(valuationBanner),a=rect(hostGuide.querySelector('.host-guide-pointer'));
         const slot=getComputedStyle(hostGuide.parentNode,'::before'),zoom=parseFloat(getComputedStyle(boardContent).zoom)||1;
+        const arrows=Array.from(hostGuide.querySelectorAll('.guide-arrow'),rect);
+        const pair=arrows.length===2 && arrows.every(r=>r.width>t.width*.44 && r.height>0)
+          && arrows[0].right<=arrows[1].left+.1 && a.left>t.left && a.right<t.right
+          && Math.abs(a.left+a.right-t.left-t.right)<1;
         const clear=hostGuide.parentNode.children.length===1 && slot.visibility==='hidden' && parseFloat(slot.width)>=30-.1 && a.top>=host.top+parseFloat(slot.height)*zoom-1;
-        return {anchor:[host.x,host.y,host.width,main.x],slot:[slot.width,slot.height,zoom,slot.visibility],lane:[a.top,a.bottom,t.top],fits:clear&&t.left>=host.left-.5&&t.right<=host.right+.5&&t.right<main.left&&a.bottom<=t.top+1,overflow:hostGuide.scrollWidth-hostGuide.clientWidth}})()`);
+        return {anchor:[host.x,host.y,host.width,main.x],slot:[slot.width,slot.height,zoom,slot.visibility],lane:[a.top,a.bottom,t.top],fits:pair&&clear&&t.left>=host.left-.5&&t.right<=host.right+.5&&t.right<main.left&&a.bottom<=t.top+1,overflow:hostGuide.scrollWidth-hostGuide.clientWidth}})()`);
       assert.ok(result.fits&&result.overflow<=1,JSON.stringify({width,skin,result}));
       if(anchor)assert.deepEqual(result.anchor,anchor);anchor=result.anchor;
     }

@@ -183,6 +183,11 @@ const WELCOME_INTERVAL_MS=60000,QUOTE_GRACE_MS=3000;
 // A long intro cannot be cut by a price. Allow one short handoff at the
 // end of a price, but never wait for a lookup, an AI answer or a new job.
 const PRICE_HANDOFF_MS=1500;
+const STOCK_HANDOFF_MS=550;
+const PRICE_CHECK_MS=800;
+// Leave the first part of an ordinary breath open for IPC receipts. The
+// audio clock only adds the remainder; this is not an extra clip delay.
+const STOCK_RECEIPT_MS=80;
 // Shared cadence for worker admission and playback. Only played prices count
 // on air: a retry, cancelled clip or cached idle car is not another viewer.
 const QUOTES_PER_REPLY=2;
@@ -222,6 +227,11 @@ class LivePlayer extends Base{
     this.afterCount=0;this.afterDue=false;this.quoteTail=null;
     this.replyJobs=new Set();
     this.recentTakes=[];
+    this.quoteClock=opts.quoteClock===true;
+    this.laneTimes=[];
+    this.prime=opts.prime;
+    this.audioClock={};
+    this.introReads=new Map();this.clipLengths=new Map();
     this.guard=new ReplyGuard(this.now);
     // Only the native queue knows when a real job actually owns a synthesis slot.
     this.engineTimesQuotes=opts.engineTimesQuotes===true;
@@ -231,6 +241,28 @@ class LivePlayer extends Base{
     this.cacheProfile=opts.cacheProfile||(()=>null);
     this.onViewer=opts.onViewer||(()=>{});
     this.readReplyContext=opts.readReplyContext;
+    this.setPlayback(opts);
+  }
+  setPlayback({continuousPlayback,playbackGapMs}){
+    const enabled=continuousPlayback!==false;
+    const gap=Number.isInteger(playbackGapMs)&&playbackGapMs>=200&&playbackGapMs<=3000&&playbackGapMs%100===0
+      ?playbackGapMs:null;
+    if(this.continuousPlayback===enabled&&this.playbackGapMs===gap)return;
+    const was=this.continuousPlayback;
+    this.continuousPlayback=enabled;
+    this.playbackGapMs=gap;
+    // Change only the next transition. Never stop a voice, release its card,
+    // consume a reserved line, or restart synthesis to apply a timing change.
+    if(!enabled)this.clearReads();
+    else if(was===false&&this.current?.scene&&!this.current.preview)this.warmIntro();
+    if(this.handoff||this.stockWait){
+      const scene=this.handoff?.afterPrice?'quote':'intro';
+      this.clearHandoff();
+      this.drain(scene);
+    }
+  }
+  clearReads(){
+    this.introReads.clear();this.clipLengths.clear();this.welcomeRead=null;
   }
   viewer(id,stage,data={}){
     if(!Number.isSafeInteger(id)||id<=0)return;
@@ -239,6 +271,9 @@ class LivePlayer extends Base{
     this.onViewer({id,stage,...data});
   }
   playing(tag){
+    if(tag.flow)tag.flow.unheard=null;
+    if(tag.introPick){tag.introPick.take();tag.introPick=null}
+    if(tag.scene&&!tag.preview)this.warmIntro();
     if(tag.scene==='quote'){
       if(tag.slot.dead)return;
       tag.slot.audible=true;this.mark(tag.slot,'开始播放');
@@ -300,6 +335,9 @@ class LivePlayer extends Base{
     answer.then(release,release);
   }
   playbackFinished(tag,err){
+    // A bad file shouldn't pin the rotation. Cancelling an unheard
+    // reservation, in contrast, must leave that sentence in the rotation.
+    tag.introPick?.take();
     if(tag.scene==='comment'){
       const entry=tag.comment;
       if(!err)this.quoteRun=0;
@@ -334,7 +372,8 @@ class LivePlayer extends Base{
       this.miss=null;
     }
   }
-  choose(key,rows){
+  choose(key,rows){return this.draw(key,rows)?.take()??null}
+  draw(key,rows,budget=Infinity){
     if(!rows.length)return null;
     const ids=rows.map(r=>r.id),signature=JSON.stringify(ids);
     const state=this.rotation[key]??={};
@@ -343,7 +382,30 @@ class LivePlayer extends Base{
       for(let i=ids.length-1;i>0;i--){const j=Math.floor(this.rng()*(i+1));[state.bag[i],state.bag[j]]=[state.bag[j],state.bag[i]]}
       const n=ids.length-1;if(n&&state.bag[n]===state.last)[state.bag[0],state.bag[n]]=[state.bag[n],state.bag[0]];
     }
-    state.last=state.bag.pop();return rows.find(r=>r.id===state.last);
+    let index=state.bag.length-1;
+    // Only choose between unused scripts. Never reorder lines within a group,
+    // repeat the last script across rounds or favour a two-voice script.
+    if(Number.isFinite(budget)&&index>0){
+      const byId=new Map(rows.map(r=>[r.id,r]));
+      let best=Infinity;
+      for(let i=index;i>=0;i--){
+        const item=byId.get(state.bag[i]);
+        if(item.id===state.last)continue;
+        const r=item.rows?.[0]||item;
+        const ms=this.clipLengths.get(r.clip)||r.durationMs||
+          Math.max(2000,Array.from((r.text||'').replace(/[^\p{L}\p{N}]/gu,'')).length*200);
+        // Include the breath. A slightly short recording can force a whole
+        // second intro just before a price is ready; favour a close finish.
+        const diff=ms+(this.playbackGapMs??400)-budget,score=diff<0?-diff*2:diff;
+        if(score<best){best=score;index=i}
+      }
+    }
+    const id=state.bag[index],row=rows.find(r=>r.id===id);
+    let taken=false;
+    return {row,take(){
+      if(!taken){taken=true;state.bag.splice(index,1);state.last=id}
+      return row;
+    }};
   }
   callViewer(name){
     if(!name)return '';
@@ -355,7 +417,9 @@ class LivePlayer extends Base{
     this.last.bossGap=add||name.endsWith('老板')?3:Math.max(0,gap-1);
     return add?salutation(name):name;
   }
-  nextIntro(){
+  nextIntro(){return this.introPick()?.take()??null}
+  introPick(budget){
+    if(this.library.scenes.intro?.enabled===false)return null;
     const all=this.library.scenes.intro?.rows;
     if(!all?.length)return null;
     if(!this.opening){
@@ -363,17 +427,18 @@ class LivePlayer extends Base{
         .sort((a,b)=>a.groupOrder-b.groupOrder).map(r=>r.id);
     }
     while(this.opening.length){
-      const id=this.opening.shift(),row=all.find(r=>r.id===id);
-      if(row)return row;
+      const list=this.opening,row=all.find(r=>r.id===list[0]);
+      if(row)return {row,take(){if(list[0]===row.id)list.shift();return row}};
+      list.shift();
     }
     const rotation=all.filter(r=>r.groupId!=='intro-female-v1');
     const rows=rotation.length?rotation:all;
     // Old and individually imported recordings retain their existing shuffle.
     if(!rows.some(r=>typeof r.groupId==='string'&&r.groupId)){
-      this.introSequence=null;return this.choose('intro-stock',rows);
+      this.introSequence=null;return this.draw('intro-stock',rows,budget);
     }
     const signature=JSON.stringify(rows.map(r=>[r.id,r.clip,r.groupId,r.groupOrder,r.groupMode]));
-    if(this.introSequence?.signature!==signature)this.introSequence={signature,pending:[]};
+    if(this.introSequence?.signature!==signature)this.introSequence={signature,pending:[],variants:new Map()};
     const state=this.introSequence;
     if(!state.pending.length){
       const groups=new Map();
@@ -382,15 +447,23 @@ class LivePlayer extends Base{
         if(!groups.has(key))groups.set(key,{id:key,rows:[]});
         groups.get(key).rows.push(row);
       }
-      const group=this.choose('intro-groups',Array.from(groups.values()));
+      const draw=this.draw('intro-groups',Array.from(groups.values()),budget),group=draw.row;
       // Two full recordings of the same script are alternatives, not consecutive lines.
       // Draw the script first so a two-voice script has the same weight as a single take.
       if(group.rows[0].groupMode==='variants'){
-        return group.rows.length===1?group.rows[0]:group.rows[Math.floor(this.rng()*group.rows.length)];
+        if(!state.variants.has(group.id))state.variants.set(group.id,group.rows.length===1?0:Math.floor(this.rng()*group.rows.length));
+        const row=group.rows[state.variants.get(group.id)];
+        return {row,take(){draw.take();state.variants.delete(group.id);return row}};
       }
-      state.pending=group.rows.slice().sort((a,b)=>(a.groupOrder||0)-(b.groupOrder||0)).map(r=>r.id);
+      const [row,...rest]=group.rows.slice().sort((a,b)=>(a.groupOrder||0)-(b.groupOrder||0));
+      let taken=false;
+      return {row,take(){
+        if(!taken){taken=true;draw.take();state.pending=rest.map(r=>r.id)}
+        return row;
+      }};
     }
-    const id=state.pending.shift();return rows.find(r=>r.id===id);
+    const row=rows.find(r=>r.id===state.pending[0]);
+    return {row,take(){if(state.pending[0]===row.id)state.pending.shift();return row}};
   }
   kill(r,why='停止或离开房间',reasonCode){
     if(!r||r.dead)return;
@@ -403,7 +476,9 @@ class LivePlayer extends Base{
   stop(clear=true){
     this.clearHandoff();
     if(clear){
+      this.audioClock={};this.clearReads();
       this.recentTakes.length=0;this.lastTakeAt=null;
+      this.laneTimes.length=0;
       this.fanTimes?.clear();this.afterCount=0;this.afterDue=false;this.quoteTail=null;
       this.quoteRun=0;this.names.clear();this.cancelConsults();
       for(const entry of this.commentQueue)this.kill(entry);
@@ -426,6 +501,11 @@ class LivePlayer extends Base{
   update(state){
     state=broadcastLibrary(state);
     this.library=state;
+    const valid=new Set(state.scenes.intro?.rows?.map(r=>r.clip));
+    for(const map of [this.introReads,this.clipLengths])for(const key of map.keys())if(!valid.has(key))map.delete(key);
+    if(this.welcomeRead&&!state.scenes.welcome.rows.some(r=>r.clip===this.welcomeRead.clip))this.welcomeRead=null;
+    const cur=this.current;
+    if(cur?.introPick&&cur.flow.unheard?.()&&(!valid.has(cur.clip)||state.scenes.intro?.enabled===false))this.stop(false);
     this.commentQueue=this.commentQueue.filter(entry=>{
       if(entry.generated||entry.clarify||entry.warning)return true;
       const bank=state.scenes[entry.bank],row=bank?.rows.find(r=>r.id===entry.row.id);
@@ -519,6 +599,7 @@ class LivePlayer extends Base{
       if(!b?.length)throw Error('未返回音频');
       if(scene==='quote'&&!entry.idle)this.recordTake(entry);
       entry.bytes=b;this.mark(entry,'音频就绪');
+      if(scene!=='missing')this.warmAudio(b);
     }catch(e){if(!entry.dead){this.settle(entry,'合成失败',e.message);this.report('已跳过本条播报：'+e.message)}}
     finally{entry.cancelTimeout?.();entry.pending=false;if(!entry.dead)this.drain()}
   }
@@ -535,7 +616,11 @@ class LivePlayer extends Base{
     // Cancelling the timer alone leaves the old synthetic quote occupying
     // the only TTS worker and its board hold. Never interrupt another viewer.
     for(const s of this.slots.values())if(s.idle){
-      if(this.current?.slot===s)this.stop(false);
+      if(this.current?.slot===s){
+        this.stop(false);
+        const token=this.token;
+        queueMicrotask(()=>{if(this.continuousPlayback&&token===this.token&&!this.current)this.drain('interrupted')});
+      }
       this.kill(s,'真人留言优先');
     }
   }
@@ -790,6 +875,7 @@ class LivePlayer extends Base{
       this.recordTake(entry);
       this.viewer(req.id,'音频就绪',{gender});
       entry.row={clip:entry.key,text,bytes};
+      this.warmAudio(bytes);
       this.commentQueue.push(entry);
     }catch(e){if(!entry.dead){
       this.replyJobs.delete(entry);
@@ -875,6 +961,7 @@ class LivePlayer extends Base{
       .then(bytes=>{if(entry.dead)return;if(!bytes?.length)throw Error('未返回音频');
         if(whole){entry.row.bytes=bytes;entry.dynamic=false}
         else entry.bytes=bytes;
+        if(whole)this.warmAudio(bytes);
         this.viewer(entry.request.id,'音频就绪',{gender:entry.voice.gender});})
       .catch(error=>{if(entry.dead)return;this.commentQueue=this.commentQueue.filter(r=>r!==entry);
         this.viewer(entry.request.id,'合成失败',{reason:error.message});this.report('评论话术生成失败：'+error.message);})
@@ -889,6 +976,7 @@ class LivePlayer extends Base{
       if(entry.dead)return;
       if(!bytes?.length)throw Error('未返回音频');
       entry.body=bytes;
+      this.warmAudio(bytes,entry.dynamic?entry.bytes:undefined);
     }catch(error){
       if(entry.dead)return;
       this.commentQueue=this.commentQueue.filter(r=>r!==entry);
@@ -1052,6 +1140,24 @@ class LivePlayer extends Base{
     const wait=this.handoff;
     this.handoff=null;
     wait?.cancel?.();
+    const stock=this.stockWait;
+    this.stockWait=null;stock?.cancel?.();
+  }
+  quotePhase({id,key,phase,at}){
+    const s=this.slots.get(id);
+    if(!s?.pending||s.dead||s.key!==key||!Number.isFinite(at)||at<s.synthAt)return;
+    if(phase==='running'){
+      s.laneAt=at;s.checking=false;
+    }else if(phase==='retrying'){
+      s.laneAt=null;s.checking=false;
+    }else if(phase==='checking'){
+      s.checking=true;
+      // A quality check is normally brief. If the next intro exists only as
+      // a scheduled source, leave this breath open; never cut audible words.
+      if(this.continuousPlayback&&this.featured===id&&this.current?.introPick&&this.current.flow.unheard?.()){
+        this.stop(false);this.drain('intro');
+      }
+    }
   }
   recordTake(entry){
     // In a single lane the next request may have been submitted before the
@@ -1060,6 +1166,50 @@ class LivePlayer extends Base{
     this.lastTakeAt=now;
     if(ms>0)this.recentTakes.push(ms);
     if(this.recentTakes.length>3)this.recentTakes.shift();
+    if(entry.laneAt!=null&&now>entry.laneAt){
+      this.laneTimes.push(now-entry.laneAt);
+      if(this.laneTimes.length>5)this.laneTimes.shift();
+    }
+  }
+  async warmAudio(bytes,prefix){
+    // Best effort: the normal playback path owns all error reporting.
+    if(!this.continuousPlayback)return;
+    try{return await this.prime?.(bytes,prefix)}catch{return undefined}
+  }
+  warmWelcome(){
+    if(!this.continuousPlayback||!this.prime||this.welcomeDue===null||this.current?.scene==='welcome'&&!this.current.nameOnly)return;
+    if(!this.welcomeTask&&this.welcomeDue-this.now()>12000)return;
+    const row=this.welcomeTask?.custom||this.draw('welcome-stock',this.library.scenes.welcome.rows)?.row;
+    if(!row?.clip||this.welcomeRead?.clip===row.clip)return;
+    const audio=Promise.resolve().then(()=>this.load(row.clip,row));
+    const read=this.welcomeRead={clip:row.clip,audio};
+    audio.then(bytes=>this.warmAudio(bytes),()=>{if(this.welcomeRead===read)this.welcomeRead=null});
+  }
+  playWelcome(row){
+    const read=this.welcomeRead;
+    this.welcomeRead=null;
+    this.speak(row,{scene:'welcome'},read?.clip===row.clip?read.audio:undefined);
+  }
+  warmIntro(){
+    if(!this.continuousPlayback||!this.prime||!this.auto||!this.room)return;
+    const keep=new Set();
+    const read=pick=>{
+      const row=pick?.row;
+      if(!row?.clip)return;
+      const id=row.clip;
+      keep.add(id);
+      if(this.introReads.has(id))return;
+      const audio=Promise.resolve().then(()=>this.load(id,row));
+      this.introReads.set(id,audio);
+      audio.then(bytes=>this.warmAudio(bytes)).then(ms=>{
+        if(ms>0&&this.introReads.get(id)===audio)this.clipLengths.set(id,ms);
+      },()=>{if(this.introReads.get(id)===audio)this.introReads.delete(id)});
+    };
+    // One normal candidate and at most one shorter alternative. Reading
+    // is not a draw: an arriving price cannot eat an ordered line.
+    read(this.introPick());
+    if(this.slots.size||this.replyJobs.size)read(this.introPick(5000));
+    for(const id of this.introReads.keys())if(!keep.has(id))this.introReads.delete(id);
   }
   prepareQuoteTail(){
     const group=this.library.scenes.quote;
@@ -1073,36 +1223,81 @@ class LivePlayer extends Base{
     const audio=Promise.resolve().then(()=>this.load(row.clip,row));
     // An aborted price or a room change may leave no consumer. start()
     // still sees the original rejection and follows its normal error path.
-    audio.catch(()=>{});
+    audio.then(bytes=>this.warmAudio(bytes),()=>{});
     return this.quoteTail={key,row,audio};
   }
   speak(row,tag,preloaded){
     this.clearHandoff();
-    void this.start(row,{...tag,words:row.text},preloaded??tag.comment?.body);
+    const flow={clock:this.audioClock,enabled:this.continuousPlayback,gapMs:this.playbackGapMs,
+      scene:tag.scene,nameOnly:tag.nameOnly,afterQuote:tag.afterQuote,
+      group:row.groupMode==='variants'?undefined:row.groupId,
+      gender:tag.slot?.voice?.gender||tag.comment?.voice?.gender||tag.welcome?.voice?.gender||row.voiceGender||'male',
+      unheard:this.continuousPlayback&&this.prime?()=>true:null};
+    void this.start(row,{...tag,flow,words:row.text},preloaded??tag.comment?.body);
     if(tag.scene==='quote'&&this.afterCount===QUOTES_PER_TAIL-1)this.prepareQuoteTail();
   }
-  handingOff(now,slot){
-    // On a slow machine a just-started take can still be many seconds out.
-    // Only use recent timings to skip waiting, never to gate ready audio.
-    const near=r=>{
-      if(!r?.pending||r.dead||r.idle||r.synthAt==null)return false;
-      if(!this.recentTakes.length||this.replyWidth()>1)return true;
-      const elapsed=now-Math.max(r.synthAt,this.lastTakeAt);
-      return elapsed+PRICE_HANDOFF_MS>=Math.min(...this.recentTakes);
+  dueIn(now,slot){
+    // Only estimate work already in synthesis. A lookup or a queued text is
+    // not a reason for silence. This estimate never delays a ready ticket.
+    const clock=this.continuousPlayback&&this.quoteClock;
+    const estimate=r=>{
+      if(!r?.pending||r.dead||r.idle||r.synthAt==null)return Infinity;
+      if(r.quoteId!=null&&clock){
+        if(r.checking)return 0;
+        if(r.laneAt==null)return Infinity;
+        if(this.laneTimes.length){
+          const times=this.laneTimes.slice().sort((a,b)=>a-b);
+          return Math.max(0,times[Math.floor(times.length/2)]-(now-r.laneAt));
+        }
+      }
+      if(!this.recentTakes.length||this.replyWidth()>1)return 0;
+      return Math.max(0,Math.min(...this.recentTakes)-(now-Math.max(r.synthAt,this.lastTakeAt??r.synthAt)));
     };
-    const active=near(slot)||[...this.replyJobs].some(near)||
-      this.commentQueue.some(r=>!r.dead&&!r.started&&(r.pending||r.loading));
-    if(!active)return false;
+    const price=estimate(slot);
+    // A reply may take over a stock intro; a price has to wait for its end.
+    // Don't spend all the short scripts while a price is still waiting in line.
+    if(this.continuousPlayback&&Number.isFinite(price))return price;
+    let ms=price;
+    for(const r of this.replyJobs){
+      const t=estimate(r);
+      // Once an estimate has passed it says nothing about the next breath.
+      if(t>0||!clock)ms=Math.min(ms,t);
+    }
+    if(this.commentQueue.some(r=>!r.dead&&!r.started&&(r.pending||r.loading)))return 0;
+    return ms;
+  }
+  handingOff(now,ms,afterPrice,slot){
+    // Avoid opening a long uninterruptible intro for the final fraction of
+    // an active check. No such reservation for work still waiting in line.
+    let limit=STOCK_HANDOFF_MS;
+    if(slot?.laneAt!=null)limit=PRICE_CHECK_MS;
+    if(!this.continuousPlayback||afterPrice&&(!this.quoteClock||ms>limit))limit=PRICE_HANDOFF_MS;
+    if(ms>limit)return false;
     if(!this.handoff){
-      const wait=this.handoff={until:now+PRICE_HANDOFF_MS};
-      wait.cancel=this.wakeIn(PRICE_HANDOFF_MS,()=>{if(this.handoff===wait)this.drain()});
+      // Don't add a whole timer on top of a recording's natural release.
+      // Reserve the same small lead-in that the decoder keeps on the next clip.
+      if(this.continuousPlayback&&this.playbackGapMs!=null)limit=Math.min(limit,this.playbackGapMs);
+      const prior=this.continuousPlayback&&this.audioClock.last;
+      const spent=prior?Math.max(0,(prior.ctx.currentTime-prior.end)*1000)+70:0;
+      const remaining=Math.ceil(limit-spent);
+      if(remaining<=0)return false;
+      const wait=this.handoff={until:now+remaining,afterPrice};
+      wait.cancel=this.wakeIn(remaining,()=>{
+        if(this.handoff===wait){wait.until=0;this.drain()}
+      });
     }
     return now<this.handoff.until;
   }
-  playIntro(){
-    const row=this.nextIntro();
-    if(!row)return false;
-    this.speak(row,{scene:'intro'});return true;
+  playIntro(ms){
+    if(!this.continuousPlayback){
+      const row=this.nextIntro();
+      if(!row)return false;
+      this.speak(row,{scene:'intro'});return true;
+    }
+    const pick=this.introPick(ms>=12000?Infinity:ms);
+    if(!pick)return false;
+    const audio=this.introReads.get(pick.row.clip);
+    this.speak(pick.row,{scene:'intro',introPick:pick},audio);return true;
   }
   drain(finishedScene){
     if(!this.room||!this.auto||!this.library)return;
@@ -1138,10 +1333,14 @@ class LivePlayer extends Base{
     }
     // Hold the prepared price and its card until the introduction ends.
     // A viewer reply can still take over the intro on its own turn.
-    if(replyTurn&&!this.current?.afterQuote&&this.current?.scene==='intro'&&!this.current.preview)this.stop(false);
+    if((replyTurn||(this.continuousPlayback&&ready&&this.current?.flow?.unheard?.()))&&!this.current?.afterQuote&&
+      this.current?.scene==='intro'&&!this.current.preview)this.stop(false);
     if(ready&&this.current?.scene==='missing'&&!this.current.preview)this.stop(false);
     if(this.miss&&!this.miss.started&&this.miss.until<=now){this.kill(this.miss);this.miss=null}
-    if(this.current)return;
+    if(this.current){
+      if(!this.current.preview)this.warmWelcome();
+      return;
+    }
     if(ready&&!replyTurn){
       this.kill(this.miss);this.miss=null;
       const bytes=ready.bytes;ready.bytes=null;
@@ -1154,16 +1353,27 @@ class LivePlayer extends Base{
     if(awaitingCard)return;
     // Never hold a ready viewer reply or price behind this window. An IPC
     // card change, a tick or a second job must not restart the same wait.
-    if(finishedScene==='quote'||this.handoff){
-      if(this.handingOff(now,visible||next))return;
+    const natural=this.continuousPlayback&&!!(finishedScene||this.handoff||this.stockWait);
+    const afterPrice=finishedScene==='quote'||!!this.handoff?.afterPrice;
+    const slot=visible||next;
+    const due=this.dueIn(now,slot);
+    const working=slot?.laneAt!=null;
+    // Preserve short cuts for an actual approaching price. A text waiting for
+    // the worker has no reliable finish time and a reply may interrupt anyway.
+    // Allow a small margin for variable delivery speed and final checks.
+    const fit=working?due*1.10:this.quoteClock&&(slot||!due)?Infinity:due;
+    if((natural||afterPrice)&&!this.stockWait){
+      // After a spoken welcome name, its body is the same utterance. Only an
+      // actually ready price/reply above can take over between its two parts.
+      if((!this.continuousPlayback||!this.welcomeTask?.follow)&&this.handingOff(now,due,afterPrice,slot))return;
       this.clearHandoff();
-      if(this.playIntro())return;
+      if(afterPrice&&this.playIntro(fit))return;
     }
-    if(visible?.pending && now-visible.started<QUOTE_GRACE_MS)return;
+    if(!natural&&visible?.pending&&now-visible.started<QUOTE_GRACE_MS)return;
     if(this.welcomeTask){
       const r=this.welcomeTask;
       if(r.follow||(!r.pending&&!r.bytes&&!r.started)){
-        this.welcomeTask=null;this.speak(r.custom,{scene:'welcome'});return;
+        this.welcomeTask=null;this.playWelcome(r.custom);return;
       }
       if(r.bytes){
         r.started=true;const bytes=r.bytes;r.bytes=null;
@@ -1178,18 +1388,37 @@ class LivePlayer extends Base{
         if(viewer){
           const entry=this.welcomeTask={key:this.ident(),custom:row,text:viewer.name+'，',
             voice:row.voiceGender?{gender:row.voiceGender}:undefined};
-          void this.prepare(entry,'welcome');return;
+          void this.prepare(entry,'welcome');
+          this.warmWelcome();
+          if(natural)this.playIntro(fit);
+          return;
         }
-        this.speak(row,{scene:'welcome'});return;
+        this.playWelcome(row);return;
       }
       this.trace({scene:'welcome',stage:'没有欢迎语录音'});
     }
-    if(now-this.idle<3000)return;
+    // The transport schedules a breath on its audio clock. The old idle
+    // guard only applies at startup, after manual stops or playback errors.
+    if(!natural&&now-this.idle<3000)return;
     if(this.miss?.bytes){const r=this.miss;r.started=true;this.lastMissing=now;const b=r.bytes;r.bytes=null;
       // Join the salutation and the selected recording in one playback slot.
       this.speak(r.custom,{scene:'missing',miss:r,prefixBytes:b});return}
     if(this.miss?.pending)return;
-    this.playIntro();
+    // With the shortest manual pause the retained WAV edges already use
+    // most of the available breath. Let the audio clock schedule it directly.
+    const receipt=this.playbackGapMs===200?0:STOCK_RECEIPT_MS;
+    if(natural&&finishedScene&&!afterPrice&&!this.stockWait&&now-this.idle<receipt){
+      const wait=this.stockWait={until:now+receipt};
+      wait.cancel=this.wakeIn(receipt,()=>{
+        if(this.stockWait===wait){wait.until=0;this.drain()}
+      });
+      return;
+    }
+    if(this.stockWait){
+      if(now<this.stockWait.until)return;
+      this.clearHandoff();
+    }
+    this.playIntro(fit);
   }
   tick(){
     this.guard.prune();

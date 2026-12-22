@@ -10,12 +10,18 @@ app.setPath('userData',tmp);
 app.whenReady().then(async()=>{
   const lib=new VoiceLibrary(tmp);lib.engine=path.join(root,'data/qwen3-tts');
   const manual=process.argv.includes('--base')||process.argv.includes('--generate');
+  const requested=[];
   const fixture=wav(tmp,'独立测试录音'),source=process.env.TEST_REFERENCE_WAV||fixture;
   if(process.argv.includes('--base')&&!process.env.TEST_REFERENCE_WAV)throw Error('--base 请用 TEST_REFERENCE_WAV 指定本次测试的参考录音');
-  if(!manual){lib.installed=()=>true;lib.warm=async()=>{};lib.ephemeral=async()=>fs.readFileSync(fixture)}
+  if(!manual){
+    lib.setReference(wav(tmp,'男声来源',4,135));
+    lib.installed=()=>true;lib.warm=async()=>{};lib.ephemeral=async()=>fs.readFileSync(fixture);
+  }
   lib.import(wav(tmp,'多车提醒'),'missing','MULTIPLE_CARS');
   lib.import(wav(tmp,'年份提醒'),'missing','DATE');
   if(!manual)lib.import(wav(tmp,'暖场介绍',6),'intro');
+  const render=lib.ephemeral.bind(lib);
+  lib.ephemeral=(req,...rest)=>{requested.push(req);return render(req,...rest)};
   const w=new BrowserWindow({show:false,width:1100,height:900,webPreferences:{preload:path.join(root,'preload.js'),backgroundThrottling:false}});
   w.webContents.setAudioMuted(true);
   const exported=path.join(tmp,'试听稿.wav');let cancelExport=true;const traces=[];
@@ -33,18 +39,52 @@ app.whenReady().then(async()=>{
     if(!key.startsWith('voice:'))ipcMain.handle(key,()=>key==='live:board'?board.snapshot():[]);
   }
   const wc=w.webContents,run=s=>wc.executeJavaScript(s,true);
+  if(!manual)lib.commit({...lib.state,quoteTemplates:['{车系}，改稿参考价{价格}。'],quoteTemplatesRevision:'fixture-approved-v2'});
   await w.loadFile(path.join(root,'app/index.html'));
+  if(!manual){
+    await run(`localStorage.setItem('live-voice-rules-v2',JSON.stringify({templates:['{车系}，旧稿{价格}。'],quoteTemplatesRevision:'old'}));true`);
+    await w.loadFile(path.join(root,'app/index.html'));
+  }
   async function wait(expr,ms=10000){
     for(const end=Date.now()+ms;Date.now()<end;){if(await run(expr))return;await new Promise(r=>setTimeout(r,40))}
     throw Error('timeout: '+expr+' / '+await run('voiceNote.textContent'));
   }
   const rows=k=>"document.querySelector('[data-bank="+k+"] ol')";
   await wait('!voiceAuto.disabled && !voiceChannels.disabled');
+  if(!manual){
+    assert.deepEqual(await run(`JSON.parse(localStorage.getItem('live-voice-rules-v2')).templates`),lib.state.quoteTemplates);
+    assert.equal(await run(`document.querySelector('[data-bank=quote] textarea').value`),lib.state.quoteTemplates[0]);
+    await run(`localStorage.setItem('live-voice-rules-v2',JSON.stringify({templates:['{车系}，后续自己改的{价格}。'],quoteTemplatesRevision:'fixture-approved-v2'}));true`);
+    await w.loadFile(path.join(root,'app/index.html'));await wait('!voiceAuto.disabled && !voiceChannels.disabled');
+    assert.match(await run(`document.querySelector('[data-bank=quote] textarea').value`),/后续自己改/);
+    // Playback preferences are local. Changing them must not touch auto voice,
+    // the quote template or the TTS channel settings.
+    assert.ok(await run("voiceContinuous.checked && !voiceGapControls.hidden && voiceGapValue.textContent==='自动' && voiceGapReset.disabled"));
+    await run("voiceGap.value='0.8';voiceGap.dispatchEvent(new Event('input'));voiceContinuous.click();true");
+    assert.ok(await run("!voiceContinuous.checked && voiceGapControls.hidden && !voiceAuto.checked"));
+    await w.loadFile(path.join(root,'app/index.html'));await wait('!voiceAuto.disabled && !voiceChannels.disabled');
+    assert.ok(await run("!voiceContinuous.checked && voiceGapControls.hidden && voiceGap.disabled"));
+    await run("voiceContinuous.click();true");
+    assert.ok(await run("!voiceGapControls.hidden && voiceGap.value==='0.8' && voiceGapValue.textContent==='0.8 秒' && !voiceGapReset.disabled"));
+    await run(`{
+      const set=Storage.prototype.setItem;
+      try{Storage.prototype.setItem=()=>{throw Error('storage full')};voiceGapReset.click()}
+      finally{Storage.prototype.setItem=set}
+    }true`);
+    assert.ok(await run("!voiceFlowHint.hidden && voiceGap.value==='0.8'"));
+    await run("voiceGapReset.click();true");
+    assert.ok(await run("voiceGapReset.disabled && voiceFlowHint.hidden && voiceGapValue.textContent==='自动' && !voiceAuto.checked"));
+    assert.match(await run(`document.querySelector('[data-bank=quote] textarea').value`),/后续自己改/);
+  }
+  // Audition widgets load on visibility: enter the same category as a user would.
+  await run("document.querySelector('[data-settings-tab=voice]')?.click();true");
   assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceChannels) && voiceChannels.value==='1'"));
   await run("voiceChannels.value='2';voiceChannels.dispatchEvent(new Event('change'));true");
   await wait("!voiceChannels.disabled && voiceChannels.value==='2' && !voiceChannelHint.hidden");
   assert.equal(lib.pool.channelStatus().max,2);
-  assert.equal(await run('voiceBanks.children.length'),4);
+  assert.deepEqual(await run('Array.from(voiceBanks.children, el=>el.dataset.bank)'),
+    ['welcome','intro','quote','reply','missing']);
+  if(!manual)assert.ok(await run("document.querySelector('[data-bank=quote] textarea').closest('label').textContent.includes('自定义报价')"));
   assert.ok(await run("voiceAuto.matches('input[type=checkbox][role=switch]') && !document.querySelector('#voiceStop,#voicePolicy')"));
   await run("voicePanel.open=voiceStudio.open=true;window.confirm=()=>{throw Error('native confirmation forbidden')};window.__progress=[];desktop.onVoiceProgress(p=>__progress.push(p));true");
   await run("voiceText.value='欢迎来估车，车型和年份发在评论区。';voiceText.dispatchEvent(new Event('input'));true");
@@ -101,11 +141,18 @@ app.whenReady().then(async()=>{
   assert.equal(lib.state.scenes.missing.rows.filter(r=>r.reason==='NO_TRIM').length,2);
   await run("rightFeedback.querySelector('[data-response=\"1\"]').click();true");await wait("b.querySelectorAll('li audio').length===1");
   assert.equal(lib.state.scenes.missing.rows.filter(r=>r.reason==='DATE').length,1);
-  assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceQuoteTimeout) && voiceQuoteTimeout.value==='15'"));
+  assert.ok(await run("voiceAuto.closest('.voice-master-row').contains(voiceQuoteTimeout) && voiceQuoteTimeout.value==='60'"));
   await run("voiceQuoteTimeout.value='0';voiceQuoteTimeout.dispatchEvent(new Event('change'));true");
-  assert.ok(await run("voiceQuoteTimeout.value==='15' && !voiceTimeoutHint.hidden"));
+  assert.ok(await run("voiceQuoteTimeout.value==='60' && !voiceTimeoutHint.hidden"));
   await run("voiceQuoteTimeout.value='22';voiceQuoteTimeout.dispatchEvent(new Event('change'));true");
   const ed="document.querySelector('[data-bank=quote] textarea')";
+  if(!manual){
+    const title=ed+".closest('label').querySelector('span').textContent";
+    await run(ed+".value=LiveVoices.templates.join('\\n');"+ed+".dispatchEvent(new Event('change'));true");
+    assert.match(await run(title),/^自动接话示例/);
+    await run(ed+".value=LiveVoices.templates[0];"+ed+".dispatchEvent(new Event('change'));true");
+    assert.match(await run(title),/^自定义报价/);
+  }
   await run(ed+".value='{车系}，{价格}。';"+ed+".dispatchEvent(new Event('change'));true");
   await wc.reload();await wait("!voiceAuto.disabled && document.querySelector('[data-bank=missing] ol audio')!==null");
   assert.equal(await run(ed+".value"),'{车系}，{价格}。');
@@ -116,11 +163,15 @@ app.whenReady().then(async()=>{
   assert.deepEqual(lib.pool.channelStatus(),{max:1,count:1,reason:''});
   // Leave the visible category on MULTIPLE_CARS; a DATE cue must still play the DATE recording.
   await run("voiceAuto.click();true");assert.ok(await run('voiceAuto.checked'));
+  // Automatic voice playback must also continue while another settings category is visible.
+  await run("document.querySelector('[data-settings-tab=live]')?.click();true");
   wc.send('live:status',{state:'connected',room:'test',process:{capture:{room:'test',phase:'listening'}}});
   const cue=(scene,data)=>wc.send('voice:cue',{scene,room:'test',...data});
   cue('missing',{viewer:'one',name:'春天里的小汽车',code:'DATE'});
-  await wait("voicePlaying.textContent.includes('春天里的小老板')",30000);
-  await wait("voicePlaying.textContent.includes('年份提醒')",12000);
+  // A prefixed name and a recorded reminder share one playback slot. The
+  // panel shows the recording's title; verify the actual name synthesis too.
+  await wait("voicePlaying.textContent.includes('年份提醒')",30000);
+  assert.match(requested.find(p=>p.scene==='missing')?.text||'',/^春天里的小(?:老板)?，$/);
   cue('admitted',{viewer:'one'});await wait("voicePlaying.textContent===''");
   let releaseSlow;const gate=new Promise(r=>{releaseSlow=r});
   if(!manual)lib.ephemeral=async p=>{assert.equal(p.quoteTimeoutSeconds,22);if(p.text.includes('朗逸'))await gate;return fs.readFileSync(fixture)};
@@ -135,10 +186,12 @@ app.whenReady().then(async()=>{
     assert.ok(await run(hero('朗逸')));assert.deepEqual(board.staged.map(c=>c.id),[124]);
     assert.ok(traces.some(x=>x.detail?.id===124&&x.message==='直播报价语音：音频就绪'));
     releaseSlow();
-    await wait("voicePlaying.textContent.includes('朗逸')&&voicePlaying.textContent.includes('五点六一到七点二九万')");
+    await wait("voicePlaying.textContent.includes('朗逸，五点六到七点三万。')");
+    assert.ok(await run("voicePlaying.textContent.includes('车主123，')"),'当前报价读对应观众昵称');
     assert.ok(await run(hero('朗逸')));
     assert.ok(traces.some(x=>x.message==='直播间介绍：播完'));
     await wait(hero('速腾')+" && voicePlaying.textContent.includes('速腾')");
+    assert.ok(await run("voicePlaying.textContent.includes('车主124，') && !voicePlaying.textContent.includes('车主123，')"),'下一笔报价不串昵称');
     assert.ok(await run("boardHistory.firstElementChild.querySelector('.car-name').textContent.includes('朗逸')"));
     for(let n=0;n<100&&!traces.some(x=>x.detail?.id===124&&x.message==='直播报价语音：播完');n++)await new Promise(r=>setTimeout(r,80));
     for(const id of [123,124])assert.deepEqual(traces.filter(x=>x.detail?.id===id).map(x=>x.message),['开始合成','音频就绪','开始播放','播完'].map(s=>'直播报价语音：'+s));

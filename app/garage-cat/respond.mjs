@@ -112,8 +112,8 @@ export function sampleSpeech(tracks) {
     }
     if (ctx.state!=='running') continue;
     const elapsed=(ctx.getOutputTimestamp?.().contextTime??ctx.currentTime)-startedAt;
-    if (elapsed<0 || elapsed>=track.buffer.duration) continue;
-    return {track,level:openness(decodedSignal(track),elapsed)};
+    if (elapsed<0 || elapsed>=(track.duration??track.buffer.duration)) continue;
+    return {track,level:openness(decodedSignal(track),elapsed+(track.offset||0))};
   }
   return {track:null,level:0};
 }

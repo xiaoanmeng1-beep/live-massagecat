@@ -132,11 +132,11 @@ test('单条模式：播第一条报价时就合成下一条，备好不抢播�
   await r.end();r.show(2);await turn();
   assert.deepEqual(r.played.map(x=>x.tag.slot.quoteId),[1,2]);r.p.live('');
 });
-test('定时欢迎和三秒补介绍；每轮不重复；同一个欢迎池',async()=>{
+test('定时欢迎后在一次换气中接介绍；每轮不重复；同一个欢迎池',async()=>{
   const r=rig();for(let i=0;i<2;i++)r.cue('welcome');await turn();assert.equal(r.played.length,0);
   r.cue('welcome');await turn();assert.equal(r.played.length,0);r.advance(60000);await turn();assert.equal(r.played.at(-1).tag.scene,'welcome');await r.end();
-  r.advance(2999);await turn();assert.equal(r.played.length,1);
-  for(let i=0;i<3;i++){r.advance(i?3000:1);await turn();assert.equal(r.played.at(-1).tag.scene,'intro');await r.end()}
+  r.advance(50);await turn();assert.equal(r.played.length,1);
+  for(let i=0;i<3;i++){r.advance(100);await turn();assert.equal(r.played.at(-1).tag.scene,'intro');await r.end()}
   assert.equal(new Set(r.played.slice(1).map(e=>e.bytes)).size,3);
 });
 test('报价音频就绪不截介绍，保留主卡；自然结束后立刻报价，迟到回调不误停新报价',async()=>{
@@ -197,8 +197,8 @@ test('组内介绍播完才报价，报完不等计时器直接接本组下一�
   await r.end();assert.equal(r.played.at(-1).tag.scene,'quote');
   await r.end();assert.equal(r.played.length,3);
   assert.equal(r.played.at(-1).bytes,first.replace(/-1$/,'-2'));
-  await r.end();r.advance(2999);await turn();assert.equal(r.played.length,3,'后续介绍仍遵循普通空档');
-  r.advance(1);await turn();assert.equal(r.played.at(-1).bytes,first.replace(/-1$/,'-3'));
+  await r.end();r.advance(50);await turn();assert.equal(r.played.length,3,'预留同一口气内的消息交接时间');
+  r.advance(50);await turn();assert.equal(r.played.at(-1).bytes,first.replace(/-1$/,'-3'));
 });
 test('修改或删除分组话术后不继续播放旧待选录音，断开后不接旧组半句话',()=>{
   const r=rig();groupedIntro(r,2);const first=r.p.nextIntro();
