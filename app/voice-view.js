@@ -170,6 +170,15 @@
     }
   }
   api.onVoiceProgress(p=>{progressEvents++;updateJob(p)});
+  api.onMaleVoiceUpdated?.(changes=>{
+    let changed=false;
+    for(const {scene,previous,row} of changes){
+      const bank=library?.scenes?.[scene];
+      const i=bank?.rows.findIndex(r=>r.id===row.id&&r.clip===previous&&r.text===row.text);
+      if(i>=0){bank.rows[i]=row;changed=true}
+    }
+    if(changed)render();
+  });
   api.getVoiceProgress().then(p=>{if(!progressEvents&&p)updateJob(p)}).catch(()=>{});
   el('Cancel').onclick=window.ButtonLoading.wrap(async()=>{if(!job)return;el('Cancel').disabled=true;try{await api.cancelVoice(job.id)}catch(e){note(e.message);drawJob()}});
   const base=()=>el('Model').value==='base';
@@ -281,7 +290,8 @@
       for(const row of library.scenes[scene].rows){
         const title=[names[scene],rules.reasonLabels[row.reason],row.groupTitle,
           row.voiceGender==='female'?'女声':row.voiceGender==='male'?'男声':''].filter(Boolean).join(' · ');
-        add(title,row.text,row.commentRule?.keywords||[],()=>{
+        const links=(row.topicLink?.topics||[]).map(k=>window.LiveTopics.labels[k]);
+        add(title,row.text,[...(row.commentRule?.keywords||[]),...links],()=>{
           b.detail.open=true;
           if(b.audio)b.audio.open=true;
           if(b.reason&&b.reason.value!==row.reason){
@@ -359,14 +369,20 @@
         const replace=document.createElement('button'),remove=document.createElement('button'),keyword=document.createElement('button');
         replace.type=remove.type=keyword.type='button';replace.textContent='用试听稿替换';remove.textContent='删除';keyword.dataset.keywordButton='';
         actions.append(replace,keyword,remove);li.append(p,slot,actions);
-        const editor=window.VoiceKeywordEditor.mount({parent:li,button:keyword,save:rule=>saveCommentRule(scene,r.id,rule)});
-        n={li,p,slot,replace,remove,keyword,editor};b.nodes.set(r.id,n);
+        const editor=window.VoiceKeywordEditor.mount({parent:li,button:keyword,save:rule=>saveRule(scene,r.id,'commentRule',rule)});
+        let topics;
+        if(scene==='intro'){
+          const button=document.createElement('button');actions.insertBefore(button,remove);
+          topics=window.VoiceKeywordEditor.mountTopics({parent:li,button,save:link=>saveRule(scene,r.id,'topicLink',link)});
+        }
+        n={li,p,slot,replace,remove,keyword,editor,topics};b.nodes.set(r.id,n);
       }
       if(list.children[i]!==n.li)list.insertBefore(n.li,list.children[i]||null);
       const tag=r.groupMode==='variants'?(r.voiceGender==='female'?'女声':'男声'):r.groupOrder;
       n.p.textContent=(i+1)+'. '+(r.groupTitle?'【'+r.groupTitle+' · '+tag+'】':'')+r.text;showAudio(n.slot,r);
       n.replace.disabled=busy||!library.draft;n.remove.disabled=busy;
       n.keyword.disabled=busy;n.editor.update(r);
+      n.topics?.update(r,busy);
       n.replace.onclick=()=>confirmEdit(n.replace,'用当前试听稿替换第 '+(i+1)+' 条？',
         ()=>edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。'));
       n.remove.onclick=()=>confirmEdit(n.remove,'删除第 '+(i+1)+' 条录音？',()=>edit(scene,{op:'remove',row:r.id},'已删除。'));
@@ -378,9 +394,9 @@
     finally{busy=false;action='';render()}
   }
   const edit=(scene,payload,msg)=>work('edit',()=>api.editVoice({scene,...payload}),msg);
-  async function saveCommentRule(scene,row,commentRule){
+  async function saveRule(scene,row,op,value){
     if(busy)return false;busy=true;note('');render();
-    try{library=await api.editVoice({scene,op:'commentRule',row,commentRule});return true}
+    try{library=await api.editVoice({scene,op,row,[op]:value});return true}
     finally{busy=false;render()}
   }
   el('Generate').onclick=window.ButtonLoading.wrap(()=>{const p=base()

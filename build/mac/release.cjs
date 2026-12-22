@@ -16,6 +16,7 @@ async function main(){
   // Start fresh in this generated directory; nothing in the running installation is touched.
   fs.rmSync(source,{recursive:true,force:true});fs.mkdirSync(source,{recursive:true});
   for(const f of files){const dest=path.join(source,f);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,git('show',ref+':'+f));}
+  const voices=require('../release-voice.cjs');voices.stage(source);
   const counts=require('./public-seed.cjs').publicSeed(sourceFile,path.join(source,'app/catalog-seed.sqlite'));
   const dependencies=Object.fromEntries(['@paper-design/shaders','pinyin-pro'].map(n=>[n,pkg.dependencies[n]]));
   for(const name of Object.keys(dependencies)){
@@ -39,6 +40,7 @@ async function main(){
   const resources=path.join(app,'Contents/Resources/app');
   assert.equal(JSON.parse(fs.readFileSync(path.join(resources,'package.json'))).version,pkg.version);
   for(const f of files)assert.ok(fs.readFileSync(path.join(resources,f)).equals(git('show',ref+':'+f)),f);
+  voices.read(fs.readFileSync(path.join(source,voices.manifest)),path.join(resources,voices.asset));
   for(const f of ['resident.py','reference_cache.py'])assert.ok(fs.existsSync(path.join(resources,'app/tts',f)));
   for(const f of ['data','app/installed-defaults.js','feishu-alerts.json','app/voice-health-view.js'])assert.ok(!fs.existsSync(path.join(resources,f)));
   const {DataStore}=require(path.join(resources,'data-store.js'));

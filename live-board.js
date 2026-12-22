@@ -420,11 +420,15 @@ function boardVoiceLink(getBoard,send) {
       // A later correction may have replaced the input of an existing card.
       // Never read a stale value, expose the raw comment, or narrate defaults.
       const details=card.spokenDetails;
+      const model=card.spokenModel?.id!=null&&card.spokenModel.id===card.input?.modelId?card.spokenModel:null;
       return eligible(card.id,card.room)&&send(revision?'reviseQuote':'quote',card.room,{
         id:card.id,name:card.name,series:card.seriesName,low:card.low,high:card.high,issuedAt,
         ...(['sell','collect','value','ask'].includes(card.quoteFocus)?{quoteFocus:card.quoteFocus}:{}),
         ...(card.spokenBrand?{spokenBrand:card.spokenBrand}:{}),
         ...(details?.year && String(card.input?.registration).startsWith(details.year+'-')?{year:details.year}:{}),
+        ...(model?.modelYear?{modelYear:model.modelYear}:{}),
+        ...(model?.label?{spokenSeries:model.label}:{}),
+        ...(model?.spec?{spec:model.spec}:{}),
         ...(details?.mileage && details.mileage===card.input?.mileage?
           {mileage:details.mileage,...(details.approximate?{approximate:true}:{})}:{}),
         ...(card.assumedModel?{assumedModel:card.assumedModel}:{}),

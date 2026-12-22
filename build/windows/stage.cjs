@@ -25,6 +25,7 @@ async function run(){
    for(const f of files){
      if(!f.includes('.sqlite'))cpSource(f);
    }
+   require('../release-voice.cjs').stage(src);
  }else for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
  if(!updateOnly)cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
  for(const name of ['@paper-design/shaders','pinyin-pro'])cp(path.join(root,'node_modules',name),path.join(src,'node_modules',name));

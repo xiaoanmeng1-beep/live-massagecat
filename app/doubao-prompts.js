@@ -1,4 +1,5 @@
 'use strict';
+const {smallTalk}=require('./live-topics');
 
 const PREVIOUS_INITIAL_PROMPT=`你是二手车直播间的口播助手，直接用自然大白话回复观众，最多30个字符（含标点），只输出正文，不加昵称。
 结合本次留言和附带资料自行判断，先回答问点；有参考价就用来比较，有车况就结合车况，别只复述资料或泛说“看车况”。信息不全时可给条件性建议，不编事实和价格。
@@ -61,6 +62,8 @@ function recapCandidate(input){
   if(input.liveReply!==true||input.continuation||String(input.context??'').trim()||
      input.purchase||input.comparison||input.discount||input.priceCheck||input.trim)return false;
   const q=input.prompt.replace(/\s+/gu,'');
+  // A story has no question to recap. “劝劝我” still asks for an opinion.
+  if(smallTalk(q)&&!/劝劝?我|给点建议|帮我拿主意/u.test(q))return false;
   const choice=/怎么选|咋选|二选一|[选买挑]哪[款个辆台]|(?:推荐|建议)[哪那][款个辆台]|[哪那][个款辆台]更?(?:好|适合|合适|省心|划算|值得|靠谱)|[买选].{1,18}还是|还是[买选换]/u;
   const concern=/纠结|担心|怕.{0,16}(?:不|坏|抖|油|修|贵|难)|省不省心|会不会/u;
   const explain=/有(?:啥|何|什么)区别|对比|为什么|为啥|怎么回事/u;

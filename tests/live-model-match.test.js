@@ -325,6 +325,7 @@ test('同年同动力选常见车系，只用平台价，报价男声明确说�
   assert.match(cards[0].car,/2022款 途观L 330TSI/);
   assert.equal(jobs.length,1);assert.equal(jobs[0].gender,'male');
   assert.match(jobs[0].text,/小林看车1老板.*按2022款途观L 330.*估.*二点四到三点一万/);
+  assert.doesNotMatch(jobs[0].text,/二零二二年|2022年|公里/);
   played[0].done();p.stop();ctx.spoken(e.id);
   const same=event('L',2);receive(same);assert.equal(same.intent.route,'repeat');
   const next=receive(event('不是L，是X',3));

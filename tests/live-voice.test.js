@@ -92,6 +92,17 @@ test('报价在现有模板前读本条昵称：五个有效字符、跳过表�
     assert.equal(r.jobs[0].scene,'quote');assert.equal(r.jobs.length,1,'昵称和报价同句合成');
   }
 });
+test('自定义模板把车放在金额后也先报人和车，不重复车名，不改原模板',()=>{
+  for(const template of ['大概{价格}，这是你那台{车系}的收车价。','这台{车系}，大概收{价格}。','参考价{价格}。']){
+    const r=rig(),list=Object.freeze([template]);r.p.settings=()=>({templates:list});
+    r.cue('quote',{id:1,name:'🌼阿慧',series:'思域',year:2019,mileage:8,low:3,high:4});
+    assert.equal(r.jobs.length,1);
+    const {text}=r.jobs[0];
+    assert.match(text,/^阿慧，.*一九年的思域跑了八万公里.*三到四万/);
+    assert.equal(text.split('思域').length,2);assert.equal(text.split('阿慧').length,2);
+    assert.doesNotMatch(text,/车车|台这台|，，|[{}]/);assert.equal(list[0],template);r.p.stop();
+  }
+});
 test('旧金额模板、识别回填、常见款和同款重估首报均点名，已答后的同话题追问不再点名',async()=>{
   for(const [extra,expected] of [
     [{},true],[{recoveredModel:true},true],[{assumedModel:'途观L'},true],

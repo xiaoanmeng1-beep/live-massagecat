@@ -2,11 +2,15 @@
 const {randomUUID,createHash}=require('node:crypto');
 const fs=require('node:fs'),path=require('node:path');
 const rules=require('./voice-keywords');
+const malePack=require('./tts/voice-pack');
 const rowVersion=row=>JSON.stringify([row.id,row.clip,row.text,row.commentRule,row.groupTitle,row.voiceGender]);
 const dir=path.join(__dirname,'voice-defaults','quick-replies-v2');
 const digest=b=>createHash('sha256').update(b).digest('hex');
-function bundledAudio(line,folder=dir){
-  const wav=fs.readFileSync(path.join(folder,line.file));
+function bundledAudio(line,folder=dir,fromMalePack=false){
+  const file=path.join(folder,line.file);
+  const wav=fromMalePack&&!fs.existsSync(file)
+    ?malePack.load().read(malePack.keyOf(line.text)).wav
+    :fs.readFileSync(file);
   if(!line.text||line.text.length>300||wav.length<=44||wav.toString('ascii',8,12)!=='WAVE'||
      digest(wav)!==line.sha256)throw Error('录音校验失败：'+line.file);
   return wav;
@@ -58,7 +62,7 @@ function repairBundled(lib,groups){
       row.text=line.text;
       row.clip=randomUUID();
       row.seed=line.seed;
-      assets.set(row.clip,bundledAudio(line));
+      assets.set(row.clip,bundledAudio(line,dir,!group));
     }
   }
   for(const group of groups)for(const line of group.lines)repair('reply',line,group);

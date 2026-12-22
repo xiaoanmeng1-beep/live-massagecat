@@ -72,6 +72,13 @@
 #voicePanel .voice-keyword-editor .voice-keyword-toggle{display:flex;align-items:center;gap:6px}
 #voicePanel .voice-keyword-custom{display:grid;gap:6px}
 #voicePanel .voice-keyword-custom[hidden]{display:none}
+#voicePanel .voice-topic-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:5px 8px}
+#voicePanel .voice-topic-editor label{display:flex;align-items:center;gap:4px;cursor:pointer}
+#voicePanel .voice-topic-editor input{flex:none;margin:0;accent-color:#14758b}
+#voicePanel .voice-topic-editor small{color:#ae3030}
+#voicePanel [data-topic-button][aria-expanded="true"]{background:#145e72;color:white}
+#voicePanel .voice-actions:has([data-topic-button]){gap:4px}
+#voicePanel .voice-actions:has([data-topic-button]) button{padding-inline:6px}
 #voicePanel [data-rule-error]:empty{display:none}
 #voicePanel [data-rule-error]{color:#a32921;overflow-wrap:anywhere}
 #viewerProgress{margin:0 0 9px;padding:9px 11px;background:#f2f9fc;color:#203c50;border:1px solid #c8deea;border-radius:10px;font-size:12px;line-height:1.5}

@@ -1,7 +1,7 @@
 'use strict';
 // node build/windows/patch-0212.cjs <app.asar from the published v0.2.12 update>
 // Reuse only the original archive layout and pinned vendor files. All application
-// sources come from Git, never from a live installation or the working tree.
+// sources come from Git. Only the digest-pinned male B asset is supplied separately.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {execFileSync}=require('node:child_process'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..'),dist=path.join(root,'dist');
@@ -21,21 +21,25 @@ function* files(directory,prefix=''){
 }
 // The 0.2.12 archive predates the floating mechanic and audio routing. Include new modules
 // explicitly, from the same committed tree, not from an untracked local app.
-const routing=['audio-driver.js','app/voice-output.js','app/voice-output-view.js'];
+const voices=require('../release-voice.cjs');
+const routing=['audio-driver.js','app/voice-output.js','app/voice-output-view.js','app/live-topics.js',
+  'app/tts/voice-pack.js','app/tts/male-upgrade.js',voices.manifest];
 const extra=git(['ls-tree','-r','--name-only','-z',ref,'--','app/garage-cat','app/featured-photo.mjs',...routing])
   .toString().split('\0').filter(Boolean);
 for(const required of ['app/featured-photo.mjs','app/garage-cat/view.js','app/garage-cat/view.css',
   'app/garage-cat/worker.mjs','app/garage-cat/three.mjs','app/garage-cat/THREE-LICENSE.txt'])
   assert.ok(extra.includes(required),'Missing board module: '+required);
+for(const file of routing)assert.ok(extra.includes(file),'Missing update module: '+file);
+extra.push(voices.asset);
 for(const name of extra){
-  if(!routing.includes(name))assert.match(name,/^app\/(?:featured-photo\.mjs|garage-cat\/(?:[a-z-]+\.(?:mjs|css|js)|THREE-LICENSE\.txt))$/);
+  if(name!==voices.asset&&!routing.includes(name))assert.match(name,/^app\/(?:featured-photo\.mjs|garage-cat\/(?:[a-z-]+\.(?:mjs|css|js)|THREE-LICENSE\.txt))$/);
   const parts=name.split('/'),leaf=parts.pop();
   let dir=tree;
   for(const part of parts)dir=dir.files[part]??={files:{}};
   assert.ok(!Object.hasOwn(dir.files,leaf),'Duplicate archive file: '+name);
   dir.files[leaf]={};
 }
-const project=[...files(tree)].map(([name])=>name).filter(name=>!name.startsWith('node_modules/'));
+const project=[...files(tree)].map(([name])=>name).filter(name=>name!==voices.asset&&!name.startsWith('node_modules/'));
 const batch=git(['cat-file','--batch'],project.map(name=>ref+':'+name+'\n').join(''));
 let cursor=0;
 const source=new Map();
@@ -48,6 +52,7 @@ for(const name of project){
   cursor=end+size+2;
 }
 assert.equal(cursor,batch.length);
+source.set(voices.asset,voices.read(source.get(voices.manifest)));
 if(source.get('main.js').includes("require('./audio-driver')")){
   for(const file of routing)assert.ok(source.has(file),'Missing audio routing module: '+file);
 }

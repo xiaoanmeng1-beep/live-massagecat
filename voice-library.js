@@ -6,9 +6,12 @@ const {reasonLabels,quoteSeconds}=require('./app/live-voice');
 const speechText=require('./app/speech-text');
 const {direction,replyDirection,quoteDirection,phrases}=require('./app/tts/delivery');
 const {Worker}=require('node:worker_threads');
+const {preset:maleB,load:loadMalePack,keyOf:voiceKey}=require('./app/tts/voice-pack');
+const {install:upgradeMale,LocalRedub,prunePending}=require('./app/tts/male-upgrade');
 const femalePreset=require('./app/voice-defaults/female-A.json');
 const {levelQuietSpeech}=require('./app/tts/intonation');
 const keywordRules=require('./app/voice-keywords');
+const topicRules=require('./app/live-topics');
 const replyLibrary=require('./app/reply-library');
 const scenes=['welcome','intro','quote','missing','reply'];
 const retiredSeed=id=>/^(?:stock-)?(?:welcome|intro|quote|missing)-\d+$/.test(id);
@@ -61,12 +64,16 @@ const originalMaleText='aa66ffac5a320feff16ee9dab6e9eac8271c70cadd35d742a72409aa
 // Only migrate the untouched old preset, never a user's replacement or edited transcript.
 function loadFemaleSource(store){
   const saved=store.source();
+  // The Windows program-only update carries no female audio. Never make
+  // access to the existing library depend on a missing first-install file.
+  const file=path.join(__dirname,'app/voice-defaults/female-A.wav');
+  if(!fs.existsSync(file))return saved;
   if(saved){
     if(saved.name!=='羊羊 · D 段' ||
        digest(saved.refText||'')!=='a7a16af8163b34ed820c5178487bcf214db73fe44f976109d1009c2074487fa0' ||
        digest(store.sourceAudio(saved.id))!=='098fa9cc6ac834b56799fdefd03b72f019886623a0007448d40ec0071ff47c5d')return saved;
   }
-  const wav=fs.readFileSync(path.join(__dirname,'app/voice-defaults/female-A.wav'));
+  const wav=fs.readFileSync(file);
   if(digest(wav)!==femalePreset.sha256)throw Error('女声 A 参考录音校验失败');
   store.replaceSource(randomUUID(),femalePreset.name,femalePreset.seconds,wav,femalePreset.refText);
   return store.source();
@@ -119,6 +126,14 @@ class VoiceLibrary{
       }
     }
   }
+  installMaleB({isLive,log,notify}){
+    const result=upgradeMale(this);
+    if(result.remaining&&!this.redub){
+      this.redub=new LocalRedub(this,{isLive,log,notify});
+      this.redub.schedule();
+    }
+    return result;
+  }
   installKeywordPack(){
     // The marker is committed with the recordings. User edits and deletions
     // are authoritative after the first import, even if no rows remain.
@@ -170,12 +185,14 @@ class VoiceLibrary{
     const dir=path.join(__dirname,'app/voice-defaults/missing-male-v1');
     const lines=JSON.parse(fs.readFileSync(path.join(dir,'lines.json'),'utf8'));
     const next=structuredClone(this.state),rows=next.scenes.missing.rows,assets=new Map();
+    let pack;
     // Only seed missing reasons. A saved edit or a subsequent deletion wins.
     for(const {reason,text,sha256} of lines){
       if(!Object.hasOwn(reasonLabels,reason)||!clean(text,300))throw Error('提醒录音配置有误');
       if(rows.some(r=>r.reason===reason))continue;
       if(rows.length>=sceneLimit('missing'))break;
-      const bytes=fs.readFileSync(path.join(dir,reason+'.wav'));
+      const file=path.join(dir,reason+'.wav');
+      const bytes=fs.existsSync(file)?fs.readFileSync(file):(pack??=loadMalePack()).read(voiceKey(text)).wav;
       if(require('node:crypto').createHash('sha256').update(bytes).digest('hex')!==sha256)
         throw Error('提醒录音校验失败：'+reason);
       const clip=randomUUID();
@@ -197,6 +214,7 @@ class VoiceLibrary{
     return fs.readFileSync(file);
   }
   commit(next,assets){
+    prunePending(this,next);
     this.store.save(next,id=>{const bytes=assets?.get(id)||(this.state.draft?.clip===id&&this.draftBytes);
       if(!bytes)throw Error('缺少对应的场景录音：'+id);return bytes});
     this.state=next;
@@ -242,16 +260,18 @@ class VoiceLibrary{
     }
     if(!byteRate || dataSize/byteRate<3 || dataSize/byteRate>30)throw Error('请选择 3 到 30 秒的 WAV 参考录音');
     const store=slot==='female'?this.femaleStore:this.store;
+    if(slot==='male')this.redub?.interrupt();
     store.replaceSource(randomUUID(),path.basename(file),dataSize/byteRate,b);this.female=this.femaleStore.source();
     this.voiceProfiles.clear();
     this.reference=this.store.source();return this.snapshot();
   }
   setReferenceText(id,text){
     if(typeof text!=='string'||text.length>400)throw Error('参考原话最多 400 字');
-    if(!(id===this.female.id?this.femaleStore:this.store).sourceText(id,text))throw Error('参考录音已更换');
+    if(id===this.reference?.id&&text!==this.reference.refText)this.redub?.interrupt();
+    if(!(id===this.female?.id?this.femaleStore:this.store).sourceText(id,text))throw Error('参考录音已更换');
     this.reference=this.store.source();this.female=this.femaleStore.source();
   }
-  referenceAudio(id){return (id===this.female.id?this.femaleStore:this.store).sourceAudio(id)}
+  referenceAudio(id){return (id===this.female?.id?this.femaleStore:this.store).sourceAudio(id)}
   progress(){return this.job?{...this.job}:null}
   publish(stage,tokens){
     if(!this.job||(this.job.stage==='cancelling'&&stage!=='cancelled'))return;
@@ -286,12 +306,15 @@ class VoiceLibrary{
     if(this.state.draft?.clip===id&&this.draftBytes)return this.draftBytes;
     return this.store.audio(id);
   }
-  edit({scene,op,row,draft,mode,enabled,reason,commentRule}={}){
+  edit({scene,op,row,draft,mode,enabled,reason,commentRule,topicLink}={}){
     if(!scenes.includes(scene))throw Error('请选择场景');
     const next=structuredClone(this.state),s=next.scenes[scene],i=s.rows.findIndex(r=>r.id===row);
     if(op==='saveMode'&&['sequence','random'].includes(mode))s.mode=mode;
     else if(op==='enable'&&typeof enabled==='boolean')s.enabled=enabled;
     else if(op==='remove'&&i>=0)s.rows.splice(i,1);
+    else if(op==='topicLink'&&scene==='intro'&&i>=0){
+      s.rows[i].topicLink=topicRules.configure(topicLink);
+    }
     else if(op==='commentRule'&&i>=0){
       const rule=keywordRules.configure(commentRule);
       if(JSON.stringify(rule.keywords)!==JSON.stringify(s.rows[i].commentRule?.keywords))delete s.rows[i].stockRule;
@@ -306,6 +329,7 @@ class VoiceLibrary{
         // A replacement with different words must no longer compete with the other voice.
         const grouped=(scene==='intro'||scene==='reply')&&old.groupId&&(!variants||next.draft.text===old.text);
         s.rows[i]={...next.draft,id:row,...(old.commentRule?{commentRule:old.commentRule}:{}),
+          ...(scene==='intro'&&old.topicLink?{topicLink:old.topicLink}:{}),
           ...(grouped?{groupId:old.groupId,groupTitle:old.groupTitle,groupOrder:old.groupOrder,
             ...(variants?{groupMode:'variants'}:{}),...(old.stockRule?{stockRule:true}:{})}:{}),
           reason:scene==='missing'?requireReason(old.reason):undefined,
@@ -321,7 +345,8 @@ class VoiceLibrary{
     const src=p.reference?this.sourceFor(p.reference):this.reference;
     if(p.reference&&!src)throw Error('参考录音已更换');
     if(!src)throw Error('请先在声音来源选择参考 WAV');
-    return {engine,refDb:src===this.female?this.femaleStore.file:this.store.file,refId:src.id,refText:clean(p.refText??src.refText,400)||'',
+    return {engine,refDb:src===this.female?this.femaleStore.file:this.store.file,refId:src.id,
+      refText:clean(p.refText??src.refText,400)||(this.isMaleB(src)?src.refText:''),
       ...(process.platform==='win32'?{computeMode:this.compute.mode}:{})};
   }
   // VoxCPM2 supports inline delivery cues. Native Qwen reads them aloud.
@@ -337,10 +362,19 @@ class VoiceLibrary{
     // A was auditioned with its transcript. Inline cues would discard that reference.
     return req.refId===this.female?.id&&!req.refText&&this.supportsDirection(req);
   }
+  isMaleB(src){
+    if(!src||src!==this.reference||digest(src.refText||'')!==maleB.text)return false;
+    if(this.guideSource?.id!==src.id)this.guideSource={id:src.id,sha:digest(this.referenceAudio(src.id))};
+    return this.guideSource.sha===maleB.source;
+  }
   maleGuideFor(req,body=true){
     const src=this.reference;
     if(!src||req.engine!=='base'||req.refId!==src.id||req.refDb!==this.store.file||
-       (req.refText&&req.refText!==src.refText)||(src.refText&&digest(src.refText)!==originalMaleText))return null;
+       (req.refText&&req.refText!==src.refText))return null;
+    // B was auditioned with the entire original recording AND its exact
+    // transcript. Do not crop it, inject directions, or reuse the old curve.
+    if(this.isMaleB(src))return {refText:src.refText};
+    if(src.refText&&digest(src.refText)!==originalMaleText)return null;
     // A source replacement always gets a new ID. Only cache the fingerprint.
     if(this.guideSource?.id!==src.id)this.guideSource={id:src.id,sha:digest(this.referenceAudio(src.id))};
     if(this.guideSource.sha!==maleGuide.refWindow[0])return null;
@@ -489,7 +523,7 @@ class VoiceLibrary{
     const verbatim=p.verbatim===true&&(p.scene==='quote'||p.scene==='reply');
     const kind=verbatim?'doubao':p.scene==='quote'?'quote':p.scene==='comment'?'nickname':p.scene==='reply'?'reply':'salutation';
     const {text,seed}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt);if(!text)throw Error('请填写可朗读的文字');
-    if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&['missing','comment'].includes(p.scene))opts.refText='';
+    if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&!this.isMaleB(this.reference)&&['missing','comment'].includes(p.scene))opts.refText='';
     this.transient.add(p.id);
     const fresh=p.scene==='reply'&&p.viewerReply===true&&Number.isSafeInteger(p.replyStartBy);
     // Queue residence is not synthesis time. Report the actual lane dispatch
@@ -533,7 +567,7 @@ class VoiceLibrary{
     return this.pool.yieldWaitingReply(ids.filter(id=>this.transient.has(id)));
   }
   endLive(){for(const id of this.transient)this.cancelLive(id)}
-  close(){this.endLive();for(const id of this.splitJobs.keys())this.cancelSpeech(id);this.pool.close();this.windowsProsody?.close();this.health?.close();this.draftBytes=null;this.state.draft=null;this.store.close();this.femaleStore.close()}
+  close(){this.redub?.close();this.endLive();for(const id of this.splitJobs.keys())this.cancelSpeech(id);this.pool.close();this.windowsProsody?.close();this.health?.close();this.draftBytes=null;this.state.draft=null;this.store.close();this.femaleStore.close()}
   async generate({text,style,engine='design',reference,refText,cleanAudio=true}={}){
     if(!['design','base'].includes(engine))throw Error('未知的生成模型');
     if(this.busy)throw Error('正在生成上一条语音');if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
@@ -544,12 +578,13 @@ class VoiceLibrary{
       if(!src)throw Error('请重新选择参考 WAV');
       if(refText!=null&&(typeof refText!=='string'||refText.trim().length>400))throw Error('参考原话最多 400 字');
       refText=(refText??src.refText)?.trim()||'';
-      if(src===this.reference&&refText===(src.refText||'').trim()&&this.supportsDirection({engine}))refText='';
+      if(src===this.reference&&refText===(src.refText||'').trim()&&this.supportsDirection({engine})&&!this.isMaleB(src))refText='';
       style='参考音色：'+src.name;
     }else{
       style=clean(style,400);if(!style)throw Error('请填写 400 字以内的语气提示词');
     }
     const clip=randomUUID();
+    this.redub?.interrupt();
     this.busy=true;
     this.job={id:clip,stage:'queued',started:Date.now(),tokens:0};this.publish('queued');
     try{
@@ -600,6 +635,11 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
   const quoteStages=new Set(['开始合成','音频就绪','开始播放','播完','合成失败','播放失败','取消']);
   const stockStages={welcome:new Set(['定时已到，等待空闲','选中欢迎语','开始播放','没有欢迎语录音','播完','播放失败','被报价打断','被观众回复打断']),intro:new Set(['开始播放','播完','播放失败'])};
   handle('stock-trace',p=>{
+    if(p?.scene==='intro'&&p.stage==='顺势接话'&&Object.hasOwn(topicRules.labels,p.topic)){
+      log('直播间介绍：顺势接话',{场景:topicRules.labels[p.topic],
+        ...(Number.isSafeInteger(p.id)&&p.id>0?{id:p.id}:{})});
+      return;
+    }
     if(p&&Object.hasOwn(stockStages,p.scene)&&stockStages[p.scene].has(p.stage))
       log((p.scene==='welcome'?'直播欢迎语：':'直播间介绍：')+p.stage);
   });

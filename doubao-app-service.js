@@ -31,6 +31,7 @@ class DoubaoAppService{
       const stockHash=require('node:crypto').createHash('sha256')
         .update(this.settings.initialPrompt.replace(/\r\n/g,'\n')).digest('hex');
       const preMerge=[
+        '554f993851ac01449463c9f60499f58c7a9fe85aee8e0de0c923fb1d004737b6', // before small talk and contextual follow-ons
         BOSS_PROMPT_HASH, // first-turn name + mandatory title
         'b060633c99ed8b1046bcc51c1865ea2423c4c504bd3927d87e7605568eebcbdd',
         '7128b8855a3148a25ec687df36088780efacbda30466ebfb073a77995a081d32',

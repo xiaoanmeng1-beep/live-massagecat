@@ -201,7 +201,7 @@ return (event,parsed={})=>{
  const intent=classify({id:event.id,text,series:parsed.job?.seriesName||'',parserMatched:parsed.ok===true,
   vehicleComparison,familyIncomplete:parsed.familyIncomplete,parserCode:parsed.code||(parsed.ok?'MATCHED':''),parserReason:parsed.reason||''});
  const q=norm(text);
- if(/上门/u.test(q)&&(/外地|外省|省外|异地|跨省|全国|周边|本地|省内/u.test(q)||regions.some(s=>q.includes(s))))
+ if(/上门|可以收(?:车)?吗|能收(?:车)?吗|能不能收|收不收|收车吗/u.test(q)&&(/外地|外省|省外|异地|跨省|全国|周边|本地|省内/u.test(q)||regions.some(s=>q.includes(s))))
    return {...intent,areaVisit:true};
  return intent;
 };

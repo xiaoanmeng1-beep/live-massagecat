@@ -32,5 +32,47 @@
     button.onclick=open;button.setAttribute('aria-expanded','false');
     return {update(next){row=next;const n=row.commentRule?.keywords?.length||0;button.textContent=n?'关键词 · '+n:'关键词'}};
   }
-  window.VoiceKeywordEditor={mount};
+  function mountTopics({parent,button,save}){
+    let row,box;
+    const make=(tag,props)=>Object.assign(document.createElement(tag),props);
+    const toggle=(name,label,checked)=>{
+      const el=make('label'),input=make('input',{type:'checkbox',value:name,checked});
+      el.append(input,document.createTextNode(label));return el;
+    };
+    function open(){
+      if(box){box.remove();box=null;button.setAttribute('aria-expanded','false');return}
+      const link=row.topicLink;
+      box=make('div',{className:'voice-keyword-editor voice-topic-editor'});
+      const list=make('div',{className:'voice-topic-list'});
+      for(const [key,text] of Object.entries(window.LiveTopics.labels)){
+        list.append(toggle(key,text,!!link?.topics?.includes(key)));
+      }
+      const rotate=toggle('rotate','同时参与日常暖场轮播',link?.rotate!==false);
+      const actions=make('div',{className:'voice-actions'});
+      const apply=make('button',{type:'button',textContent:'保存'}),cancel=make('button',{type:'button',textContent:'取消'});
+      const error=make('small');error.setAttribute('role','status');
+      apply.dataset.saveTopics='';cancel.onclick=open;
+      apply.onclick=window.ButtonLoading.wrap(async()=>{
+        try{
+          const topics=[...list.querySelectorAll('input:checked')].map(i=>i.value);
+          const config=window.LiveTopics.configure({topics,rotate:rotate.firstChild.checked});
+          apply.disabled=cancel.disabled=true;
+          if(await save(config)){if(box)open()}else error.textContent='保存失败，请重试';
+        }catch(e){error.textContent=e.message}
+        finally{apply.disabled=cancel.disabled=false}
+      });
+      actions.append(apply,cancel,error);
+      box.append(make('strong',{textContent:'关联场景'}),list,rotate,actions);
+      parent.append(box);button.setAttribute('aria-expanded','true');
+    }
+    button.type='button';button.dataset.topicButton='';button.onclick=open;button.setAttribute('aria-expanded','false');
+    return {update(next,busy){
+      row=next;button.disabled=busy;
+      const items=row.topicLink?.topics||[];
+      button.textContent=items.length?'接话·'+items.length:'关联';
+      button.title=items.length?items.map(k=>window.LiveTopics.labels[k]).join('、')+
+        (row.topicLink.rotate?'（也轮播）':'（只接话）'):'关联场景';
+    }};
+  }
+  window.VoiceKeywordEditor={mount,mountTopics};
 })();

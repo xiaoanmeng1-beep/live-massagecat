@@ -193,6 +193,7 @@ function publishLiveStatus(status) {
   if(!status.connected)idleQuotes?.stop();
   if(douyinBridgeSession?.active)monitor?.capture.status(status,douyinBridge?.socket?.readyState===1);
   else monitor?.capture.select('');
+  voiceLibrary?.redub?.status();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('live:status', status);
 }
 
@@ -2546,6 +2547,13 @@ app.whenReady().then(async () => {
       const count=voiceLibrary.installReminderPack();
       if(count)emitLog('已导入点名提醒',{录音:count});
     }catch(e){emitLog('提醒录音导入失败，原话术库保留',{原因:e.message});}
+    try{
+      const update=voiceLibrary.installMaleB({isLive:()=>!!douyinBridgeSession?.active,log:emitLog,notify:changes=>{
+        if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())
+          mainWindow.webContents.send('voice:male-updated',changes);
+      }});
+      if(update.installed)emitLog('男声 B 已更新',{已替换:update.changed,本机待重录:update.remaining});
+    }catch(e){emitLog('男声 B 更新未完成，保留原录音',{原因:e.message});}
     registerVoiceIpc(ipcMain,voiceLibrary,()=>mainWindow,panelDialog,emitLog,p=>{
       monitor?.alert(quoteVoiceAlert(p));
       if(p.stage==='开始播放')board?.voiceStarted(p.quoteId);

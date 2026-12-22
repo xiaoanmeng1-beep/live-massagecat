@@ -3,11 +3,13 @@
 // empty saved list is deliberate. Never silently re-seed edits or deletions.
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const defaults=require('./reply-knowledge-defaults.json');
+const {smallTalk}=require('./live-topics');
+const stockEntry=row=>defaults.find(d=>d.name===row.name&&d.content===row.content&&
+  d.keywords.length===row.keywords.length&&d.keywords.every((k,i)=>k===row.keywords[i]));
 // Send only the reference facts of unchanged stock records, even for a single hit.
 // Imported defaults can have generated ids. Never replace an edited entry.
 function combinedFacts(rows){
-  const stock=rows.map(row=>defaults.find(d=>d.fact&&d.name===row.name&&d.content===row.content
-    &&d.keywords.length===row.keywords.length&&d.keywords.every((k,i)=>k===row.keywords[i])));
+  const stock=rows.map(stockEntry);
   // Store location and the visit share one contact step, in either match order.
   if(stock.some(s=>s?.id==='K2')&&stock.some(s=>s?.id==='K7'))
     return '广东省内可约上门，省外需核实车辆所在市区。门店具体位置和上门时间一起私信确认。';
@@ -80,8 +82,13 @@ class ReplyKnowledge{
   }
   match(prompt){
     const s=normalize(prompt);
+    const visit=/.{2,}(?:能不能收车|可以收(?:车)?吗|能收(?:车)?吗|收不收车|来收车|收车吗)/u.test(
+      s.replace(/^(?:请问|主播|老板|你们?|咱们|这里|这边)+/u,''));
     return this.state.rows.map((row,i)=>{
       const tokens=row.keywords.map(normalize).filter(k=>s.includes(k));
+      // “佛山能收吗，周末去行不行” omits 上门 but still needs coverage.
+      // Don't resurrect a deleted or edited business rule.
+      if(visit&&!tokens.length&&stockEntry(row)?.id==='K2')tokens.push('上门');
       // A specific phrase wins over a general synonym; newest wins ties.
       return {row,i,score:Math.max(0,...tokens.map(k=>k.length+(s===k?100:0)))};
     }).filter(m=>m.score).sort((a,b)=>b.score-a.score||a.i-b.i).slice(0,2).map(m=>m.row);
@@ -89,8 +96,13 @@ class ReplyKnowledge{
   enrich(input){
     const priced=typeof input.facts==='string'&&input.facts.includes('已估价，正常车况收车参考价');
     const purchase=input.purchase===true&&!!input.facts;
-    const rows=this.match(input.prompt).filter(row=>!defaults.some(d=>
-      ((priced&&d.id==='P1')||(purchase&&d.id==='K3'))&&row.name===d.name&&row.content===d.content));
+    const chat=input.liveReply&&!input.facts&&!input.discount&&!input.purchase&&smallTalk(input.prompt);
+    const rows=this.match(input.prompt).filter(row=>{
+      // “他说开迈巴赫省油” is a story, not a request for consumption figures.
+      // Never suppress an operator's custom rule or a service / identity fact.
+      if(chat&&stockEntry(row)?.id==='V3')return false;
+      return !defaults.some(d=>((priced&&d.id==='P1')||(purchase&&d.id==='K3'))&&row.name===d.name&&row.content===d.content);
+    });
     if(!rows.length)return input;
     const base=typeof input.facts==='string'?input.facts.trim():input.facts==null?'':JSON.stringify(input.facts);
     const details=combinedFacts(rows);

@@ -4,6 +4,7 @@ const Base=typeof module!=='undefined'&&module.exports?require('./voice-playback
 const amount=typeof module!=='undefined'&&module.exports?require('./quote-amount'):root.QuoteAmount;
 const conversation=typeof module!=='undefined'&&module.exports?require('./quote-conversation'):root.QuoteConversation;
 const keywords=typeof module!=='undefined'&&module.exports?require('./voice-keywords'):root.VoiceKeywords;
+const topics=typeof module!=='undefined'&&module.exports?require('./live-topics'):root.LiveTopics;
 const ReplyQueue=typeof module!=='undefined'&&module.exports?require('./doubao-request-queue').DoubaoRequestQueue:root.DoubaoRequestQueue;
 const ReplyGuard=typeof module!=='undefined'&&module.exports?require('./live-reply-guard'):root.LiveReplyGuard;
 const Progress=typeof module!=='undefined'&&module.exports?require('./viewer-progress'):root.ViewerProgress;
@@ -80,14 +81,73 @@ function addressLiveReply(input,reply){
 // Formatting lives only at the TTS boundary. Retrying or resuming a yielded
 // task starts from the immutable raw reply, not a previous formatted take.
 function speechLine(entry,req){
-  if(req&&entry.quoteId!=null&&entry.voice.verbatim){
+  if(req&&entry.voice?.verbatim&&(entry.quoteId!=null||entry.continuation&&(req.discount||req.purchase))){
     // Only the spoken copy changes. The answer, panel and history keep
     // Doubao's receipt. First quotes and follow-ups have opposite rules.
-    if(entry.continuation)return answerContext(entry.text,req.name);
-    return addressLiveReply({name:req.name,prompt:req.question,quote:true},entry.text);
+    return quoteSpeech(entry.text,req.name,entry.recap,entry.continuation);
   }
   if(!entry.liveOpening||entry.continuation||!req)return entry.text;
   return addressLiveReply({name:req.name,prompt:req.question},entry.text);
+}
+// For a special quote the provider may already have restated some or all
+// of the car. Only complete the spoken lead-in. The UI, conversation and
+// recorded reply still contain the original answer, including its numbers.
+function quoteSpeech(text,name,recap,continuation){
+  let body=text.trim(),prefix='';
+  if(name){
+    const escaped=name.replace(/[.*+?^$()|[\]\\]/g,'\\$&');
+    // Use a lookahead so two adjacent salutations share the punctuation.
+    const call=new RegExp('(^|[。？！，,!?]\\s*)('+escaped+'(?:老板)?)(?=[，,！!：:\\s]|[。！？!?]?$|(?:你|您)?[这那][辆台款])','gu');
+    body=body.replace(call,(match,sep,label)=>{
+      if(label===name&&(recap?.model===name||recap?.series===name))return match;
+      if(!prefix)prefix=label+'，';
+      return /^[。？!！?]/u.test(sep)?sep:'';
+    });
+    body=body.replace(/^[，,！!：:\s]+/u,'').replace(/([。？!！?])[，,：:\s]+/gu,'$1');
+    if(!prefix&&!continuation){
+      const titled=/^(?:这位)?老板[，,！!：:\s]+/u;
+      prefix=(titled.test(body)&&!/(老板|先生|女士|老师|师傅|哥|姐|总)$/u.test(name)?salutation(name):name)+'，';
+    }
+    body=body.replace(/^(?:这位)?老板[，,！!：:\s]+/u,'');
+  }
+  if(continuation)return body;
+  if(!recap)return prefix+body;
+  const {age,car,model,series,km,vehicle}=recap;
+  const hasYear=/(?:\d|[一二三四五六七八九零〇十]){2,4}(?:年|款)/u.test(body);
+  const hasKm=/公里|里程|千米|\d\s*km/iu.test(body);
+  const dist=km&&!hasKm?'跑了'+km:'';
+  const lower=body.toLowerCase();
+  const shortCode=model.match(/[a-z]+\d+[a-z]*$/iu)?.[0];
+  const mention=[car,model,series,shortCode].find(v=>v&&lower.includes(v.toLowerCase()));
+  if(!mention){
+    const label=hasYear?vehicle.slice(age.length):vehicle;
+    const generic=body.match(/^(?:你|您)?(?:这|那)(?:[辆台款])(?:车(?!价|况|型))?/u);
+    if(generic&&!recap.assumedModel){
+      const rest=body.slice(generic[0].length);
+      return prefix+generic[0].replace(/车$/u,'')+label+dist+(/^[，,。！？]/u.test(rest)?'':'，')+rest;
+    }
+    const lead=recap.assumedModel?'先按'+recap.assumedModel+'估':(dist?'你这台':'你问的')+label;
+    const linked=!dist&&!recap.assumedModel&&/^(?:换过|修过|爆过|气囊|收车|正常收|能卖|能收|还值)/u.test(body);
+    return prefix+lead+dist+(linked?'':'，')+body;
+  }
+  const at=lower.indexOf(mention.toLowerCase()),end=at+mention.length;
+  const before=body.slice(0,at);
+  // Some replies give the amount first and only identify the car in the
+  // explanation. Keep the price and reasoning intact; move the identifying
+  // words ahead of it in the spoken copy. "八万公里" is not a price.
+  if(/[零一二两三四五六七八九十百\d]\s*(?:元|块|[万千](?!\s*[多来]?\s*(?:公里|千米|km)))/iu.test(before)){
+    const lead=recap.assumedModel?'我先按'+recap.assumedModel+'估':'你这台'+vehicle;
+    const rest=/[这那][台辆款]$/u.test(before)?before+'车'+body.slice(end):body;
+    return prefix+lead+dist+'，'+rest;
+  }
+  // Do not split a badge ("宝马5系 530Li"), an existing mileage or a
+  // damage clause. A missing mileage can be a short introductory phrase.
+  const head=before+(hasYear?'':age)+body.slice(at,end);
+  const rest=body.slice(end);
+  if(!dist)return prefix+head+rest;
+  if(!rest||/^[，,。！？]|^(?:正常收|收车价|现在能卖)/u.test(rest))
+    return prefix+head+dist+(/^[，,。！？]/u.test(rest)||!rest?'':'，')+rest;
+  return prefix+dist+'，'+head+rest;
 }
 function salutation(raw){
   const name=spokenNickname(raw);
@@ -127,6 +187,13 @@ function liveSpeechRequest(library,profile,text,id,scene,deadline,quoteTimeoutSe
 }
 function revisedLine(event,name,spoken,call){
   const price=amount.chatPrice(spoken);
+  if(!event.reprice.continuation){
+    const {age,km}=conversation.facts(event);
+    if(age||km){
+      const label=event.reprice.label.includes(event.series)?event.reprice.label:event.series+event.reprice.label;
+      return addressViewer(age+label+(km?'跑了'+km:'')+'，按这个配置收大概在'+price+'左右。',name,call);
+    }
+  }
   const line=event.reprice.seriesChange?'那我改按'+event.reprice.label+'估，收车大概在'+price+'左右。':
     event.series+'是'+event.reprice.label+'啊，那收车大概在'+price+'左右。';
   return event.reprice.continuation?line:addressViewer(line,name,call);
@@ -172,12 +239,20 @@ const previousChatTemplates=[
 const {templates}=conversation;
 function quoteTemplates(list){
   if(!list?.length||list===templates)return templates;
-  return [previousTemplates,previousChatTemplates,templates].some(stock=>stock.length===list.length&&stock.every((s,i)=>s===list[i]))?templates:list;
+  return [previousTemplates,previousChatTemplates,conversation.legacyTemplates,templates].some(stock=>stock.length===list.length&&stock.every((s,i)=>s===list[i]))?templates:list;
 }
 function customLine(at,event,spoken){
-  const text=at.text.replaceAll('{车系}',()=>event.series).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken);
+  const {vehicle,km}=conversation.facts(event);
+  const recap=event.idle?event.series:vehicle+(km?'跑了'+km:'');
+  const carIndex=at.text.indexOf('{车系}'),amountIndex=at.text.indexOf('{价格}');
+  const priceFirst=!event.idle&&amountIndex>=0&&amountIndex<carIndex;
+  const text=at.text.replaceAll('{车系}',(_,pos,s)=>{
+    if(priceFirst)return /[台辆款]$/u.test(s.slice(0,pos))?'车':'这台车';
+    if(pos!==carIndex)return event.series;
+    return recap+(!event.idle&&km&&!/^[，。,？！!?\s]/u.test(s.slice(pos+4))?'，':'');
+  }).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken);
   // Older imports may predate the editor's mandatory vehicle placeholder.
-  return at.text.includes('{车系}')?text:event.series+'，'+text;
+  return carIndex>=0&&!priceFirst?text:recap+'，'+text;
 }
 const WELCOME_INTERVAL_MS=60000,QUOTE_GRACE_MS=3000;
 // A long intro cannot be cut by a price. Allow one short handoff at the
@@ -232,6 +307,7 @@ class LivePlayer extends Base{
     this.prime=opts.prime;
     this.audioClock={};
     this.introReads=new Map();this.clipLengths=new Map();
+    this.topicHistory=[];this.nextTopic=null;
     this.guard=new ReplyGuard(this.now);
     // Only the native queue knows when a real job actually owns a synthesis slot.
     this.engineTimesQuotes=opts.engineTimesQuotes===true;
@@ -273,6 +349,7 @@ class LivePlayer extends Base{
   playing(tag){
     if(tag.flow)tag.flow.unheard=null;
     if(tag.introPick){tag.introPick.take();tag.introPick=null}
+    if(tag.scene==='intro'&&!tag.preview)this.heardIntro(tag);
     if(tag.scene&&!tag.preview)this.warmIntro();
     if(tag.scene==='quote'){
       if(tag.slot.dead)return;
@@ -338,8 +415,15 @@ class LivePlayer extends Base{
     // A bad file shouldn't pin the rotation. Cancelling an unheard
     // reservation, in contrast, must leave that sentence in the rotation.
     tag.introPick?.take();
+    if(!err&&tag.scene==='intro'&&!tag.preview){
+      this.heardIntro(tag);
+      // Extend only this viewer's spoken context, never the model's raw reply.
+      const receipt=tag.topicTail?.receipt;
+      if(receipt?.ref)this.answered({...receipt,answer:receipt.answer+' '+tag.words});
+    }
     if(tag.scene==='comment'){
       const entry=tag.comment;
+      this.nextTopic=!err&&!entry.dead?tag.topicPlan:null;
       if(!err)this.quoteRun=0;
       this.replyJobs.delete(entry);
       this.commentQueue=this.commentQueue.filter(r=>r!==entry);
@@ -420,8 +504,20 @@ class LivePlayer extends Base{
   nextIntro(){return this.introPick()?.take()??null}
   introPick(budget){
     if(this.library.scenes.intro?.enabled===false)return null;
-    const all=this.library.scenes.intro?.rows;
+    const all=this.library.scenes.intro?.rows.filter(r=>r.topicLink?.rotate!==false);
     if(!all?.length)return null;
+    let pick=this.drawIntro(all,budget);
+    // A linked recording may also be in the daily rotation (even in a
+    // different voice). Consume that reservation, not a second identical read.
+    if(this.lastTailText&&pick?.row.text===this.lastTailText){
+      if(!all.some(r=>r.text!==this.lastTailText))return pick;
+      for(let i=0;i<all.length&&pick?.row.text===this.lastTailText;i++){
+        pick.take();pick=this.drawIntro(all,budget);
+      }
+    }
+    return pick;
+  }
+  drawIntro(all,budget){
     if(!this.opening){
       this.opening=all.filter(r=>r.groupId==='intro-female-v1')
         .sort((a,b)=>a.groupOrder-b.groupOrder).map(r=>r.id);
@@ -476,6 +572,7 @@ class LivePlayer extends Base{
   stop(clear=true){
     this.clearHandoff();
     if(clear){
+      this.topicHistory=[];this.lastTailText=null;this.nextTopic=null;
       this.audioClock={};this.clearReads();
       this.recentTakes.length=0;this.lastTakeAt=null;
       this.laneTimes.length=0;
@@ -501,11 +598,12 @@ class LivePlayer extends Base{
   update(state){
     state=broadcastLibrary(state);
     this.library=state;
-    const valid=new Set(state.scenes.intro?.rows?.map(r=>r.clip));
+    const valid=new Set(state.scenes.intro?.rows?.filter(r=>r.topicLink?.rotate!==false).map(r=>r.clip));
     for(const map of [this.introReads,this.clipLengths])for(const key of map.keys())if(!valid.has(key))map.delete(key);
     if(this.welcomeRead&&!state.scenes.welcome.rows.some(r=>r.clip===this.welcomeRead.clip))this.welcomeRead=null;
     const cur=this.current;
     if(cur?.introPick&&cur.flow.unheard?.()&&(!valid.has(cur.clip)||state.scenes.intro?.enabled===false))this.stop(false);
+    if(cur?.topicTail&&!this.validTopic(cur.topicTail))this.stop(false);
     this.commentQueue=this.commentQueue.filter(entry=>{
       if(entry.generated||entry.clarify||entry.warning)return true;
       const bank=state.scenes[entry.bank],row=bank?.rows.find(r=>r.id===entry.row.id);
@@ -1109,15 +1207,18 @@ class LivePlayer extends Base{
     const turns=this.last.quoteTurns??=[];
     const plan=plain&&options===templates
       ?conversation.plan(event,spoken,name,turns,this.rng,n=>this.callViewer(n)):null;
-    // Stock sentences already include a call-out at the chosen position.
-    // Use one whole take, never a separate nickname job for a quote.
+    // A real first quote has a single leading call-out. Never request a
+    // second take for the name or the read-back, even for a custom voice.
     const call=plan||continuation?'':plain?name:this.callViewer(name);
+    const recap=!continuation&&!event.idle&&!plan?conversation.facts(event):null;
+    const detailed=recap?{...event,series:recap.vehicle+(recap.km?'跑了'+recap.km:'')}:event;
     let text=plan?plan.text:event.reprice&&!event.supplement?revisedLine(event,name,spoken,call)
-      :event.assumedModel?addressViewer('这台我先按'+event.assumedModel+'给你估，正常收车大概在'+spoken+'左右'+
+      :event.assumedModel?addressViewer('这台我先按'+event.assumedModel+'给你估，'+
+        (recap?.km?'跑了'+recap.km+'的话，':'')+'正常收车大概在'+spoken+'左右'+
         (event.supplement?.purchase?'，这不是个人买入价。':'。'),name,call)
-      :event.recoveredModel?addressViewer(event.series+'，'+amount.chatPrice(spoken)+'左右。',name,call)
-      :event.supplement?.purchase?purchaseFallback(name,event,call)
-      :event.supplement?normalLine(name,event,call)
+      :event.recoveredModel?addressViewer(detailed.series+'，收车大概在'+amount.chatPrice(spoken)+'左右。',name,call)
+      :event.supplement?.purchase?purchaseFallback(name,detailed,call)
+      :event.supplement?normalLine(name,detailed,call)
       :(call?call+'，':'')+customLine(this.choose('q-tpl',options.map((text,id)=>({text,id}))),event,spoken);
     if(continuation)text=answerContext(text,name);
     if(!plain&&!event.supplement){
@@ -1129,6 +1230,7 @@ class LivePlayer extends Base{
       voice:{gender:'male',viewerName:name,...(plan?{nameAt:plan.nameAt,quoteDelivery:plan.delivery}:{})},
       contextText:plan?.context,idle:event.idle===true,
       answer:event.supplement?answerContext(text,name):undefined,basis:event.supplement?{series:event.series,low:event.low,high:event.high}:null,
+      recap:event.supplement&&recap?{...recap,assumedModel:event.assumedModel}:null,
       supplement:event.supplement&&{...event.supplement,name,question:event.supplement.text}};
     this.slots.set(event.id,entry);
     if(this.engineTimesQuotes&&!entry.idle){
@@ -1226,8 +1328,35 @@ class LivePlayer extends Base{
     audio.then(bytes=>this.warmAudio(bytes),()=>{});
     return this.quoteTail={key,row,audio};
   }
+  heardIntro(tag){
+    if(tag.seenIntro||!tag.words)return;
+    tag.seenIntro=true;
+    this.lastTailText=tag.topicTail?tag.words:null;
+    this.topicHistory=[tag.words,...this.topicHistory.filter(t=>t!==tag.words)].slice(0,12);
+  }
+  prepareTopic(entry){
+    const options=topics.eligible(entry,this.library.scenes.intro);
+    if(!options)return;
+    const {topic,rows}=options;
+    // Prefer a different script, not the other voice of the same script.
+    const unused=rows.filter(r=>!this.topicHistory.includes(r.text));
+    const row=unused.length?unused[Math.floor(this.rng()*unused.length)]:
+      rows.reduce((a,b)=>this.topicHistory.indexOf(a.text)>this.topicHistory.indexOf(b.text)?a:b);
+    if(this.topicHistory[0]===row.text)return;
+    const receipt={...entry.request,answer:entry.answer||entry.row.text};
+    const plan={row,topic,receipt};
+    plan.audio=this.introReads.get(row.clip)??Promise.resolve().then(()=>this.load(row.clip,row));
+    plan.audio.then(bytes=>this.warmAudio(bytes),()=>{plan.failed=true});
+    return plan;
+  }
+  validTopic(plan){
+    const bank=this.library?.scenes.intro;
+    return !plan.failed&&bank?.enabled!==false&&bank?.rows.some(r=>r.id===plan.row.id&&r.clip===plan.row.clip&&
+      r.topicLink?.topics?.includes(plan.topic));
+  }
   speak(row,tag,preloaded){
     this.clearHandoff();
+    if(tag.scene==='comment')tag.topicPlan=this.prepareTopic(tag.comment);
     const flow={clock:this.audioClock,enabled:this.continuousPlayback,gapMs:this.playbackGapMs,
       scene:tag.scene,nameOnly:tag.nameOnly,afterQuote:tag.afterQuote,
       group:row.groupMode==='variants'?undefined:row.groupId,
@@ -1301,6 +1430,10 @@ class LivePlayer extends Base{
   }
   drain(finishedScene){
     if(!this.room||!this.auto||!this.library)return;
+    // One opportunity, at the end of the *matching* answer only. Never
+    // enqueue a follow-on behind another viewer or resurrect one on a timer.
+    const topic=finishedScene==='comment'?this.nextTopic:null;
+    this.nextTopic=null;
     // Playback receipts, cancelled quotes and failed takes can unblock a
     // follow-up. Neither the sender nor the TTS worker waits for a quiet room.
     this.replyQueue?.pump();
@@ -1351,6 +1484,10 @@ class LivePlayer extends Base{
       this.speak(reply.row,{scene:'comment',comment:reply,...(reply.dynamic?{prefixBytes:reply.bytes}:{})});return;
     }
     if(awaitingCard)return;
+    if(topic&&this.validTopic(topic)&&!this.miss?.bytes){
+      this.trace({scene:'intro',stage:'顺势接话',topic:topic.topic,id:topic.receipt.id});
+      this.speak(topic.row,{scene:'intro',topicTail:topic},topic.audio);return;
+    }
     // Never hold a ready viewer reply or price behind this window. An IPC
     // card change, a tick or a second job must not restart the same wait.
     const natural=this.continuousPlayback&&!!(finishedScene||this.handoff||this.stockWait);

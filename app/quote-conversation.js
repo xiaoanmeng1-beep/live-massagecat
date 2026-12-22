@@ -48,7 +48,7 @@ const shortOffers=[
 ];
 // These are examples for the editable list. Saving a custom list keeps the
 // literal template contract; it does not train or rewrite the user's phrases.
-const templates=[
+const legacyTemplates=[
   ...offers.slice(0,8).map(([,offer],i)=>['{车系}，','这款{车系}，','这辆{车系}，','{车系}是吧？',
     '你问的那辆{车系}，','像这种{车系}，','{车系}，','你这辆{车系}，'][i]+offer),
   figures[0][1]+'，这是你那台{车系}的收车价。',
@@ -88,7 +88,73 @@ function readableName(name,display){
   if(!name||['直播观众','没有昵称','匿名观众','匿名用户'].includes(name))return '';
   return name.length===1&&/[*＊]/u.test(display)?'':name;
 }
+// The board only forwards facts attributed to this viewer. In particular,
+// do not read registration, trim or mileage from the provider's defaults.
+function facts(event){
+  const model=amount.spokenSeries(event.spokenSeries||event.series).replace(/^(.+?)[(（]进口[）)]$/u,'进口$1');
+  const brand=event.spokenBrand&&!model.includes(event.spokenBrand)?event.spokenBrand:'';
+  const registration=spokenYear(event.year);
+  const modelYear=spokenYear(event.modelYear).replace(/年的$/u,'款');
+  const age=registration&&modelYear&&event.year!==event.modelYear?
+    modelYear+'、'+registration.replace(/年的$/u,'年上牌的'):registration||modelYear;
+  const spec=event.spec&&!model.toLowerCase().includes(event.spec.toLowerCase())?event.spec:'';
+  const badge=spec.replace(/^(\d)\.(\d)([TL])$/u,(_,a,b,c)=>'零一二三四五六七八九'[a]+'点'+'零一二三四五六七八九'[b]+c);
+  const car=brand+model;
+  const vehicle=age+(/挡$/u.test(badge)?badge+car:car+badge);
+  return {vehicle,car,age,badge,model,series:amount.spokenSeries(event.series),km:amount.mileageText(event.mileage,event.approximate)};
+}
+const bids=[
+  ['collect','我们收的话大概能给{价格}。','if'],
+  ['value','我看现在能收个{价格}。','now'],
+  ['about','差不多能收{价格}。','take'],
+  ['around','收车价大概在{价格}左右。','label'],
+  ['here','咱们这边估计能收{价格}。','here'],
+  ['rough','我估计能收{价格}左右。','take'],
+  ['market','按现在的行情能收个{价格}。','now'],
+  ['soft','这车收回来差不多{价格}。','back'],
+  ['figure','收车的话我看差不多{价格}。','if']
+];
+// The editor displays examples, not the generator's history. Preserve
+// existing edited lists; only migrate an exact copy of the old examples.
+const templates=[
+  ...bids.map(([,offer],i)=>['你这台','你说的那辆','','这台','你那辆','你这辆','这辆','','你问的那台'][i]+
+    '{车系}'+(i===2?'是吧？':'，')+offer),
+  '你那辆{车系}现在能卖多少钱？差不多能收{价格}。'
+];
 function plan(event,spoken,name,recent,rng,callViewer){
+  if(event.idle)return ambientPlan(event,spoken,name,recent,rng,callViewer);
+  const {vehicle,km,age}=facts(event);
+  const [noun,subject]=choose([['you','你这台'],['that','你那辆'],['plain',''],['say','你说的这台'],
+    ['short','这辆'],['your','你这辆']], 'noun',recent,rng);
+  const [verb,driven]=choose([['run','跑了'],['drive','开了'],['now','现在跑了']], 'verb',recent,rng);
+  const focus={collect:'能收多少',sell:'能卖多少钱',value:'还值多少',ask:'什么价'}[event.quoteFocus];
+  const ask=!recent.slice(-2).some(t=>t.question);
+  const moves=[{id:'describe',weight:4},{id:'confirm',weight:ask?2:0},
+    {id:'echo',weight:ask&&focus?3:0},{id:'distance',weight:km?2:0},
+    {id:'look',weight:!km?2:0}];
+  for(const move of moves)if(recent.at(-1)?.id===move.id)move.weight*=.2;
+  const {id}=pick(moves,rng);
+  const subjectCar=subject+vehicle;
+  const question=id==='echo'||id==='confirm';
+  let first=subjectCar+(km?driven+km:'');
+  if(id==='echo')first+=focus+'？';
+  else if(id==='confirm')first+=(rng()<.5?'是吧？':'对吧？');
+  else if(id==='distance')first=subjectCar+(rng()<.5?'跑到':'开到')+km+'了，';
+  else if(id==='look')first='我看了下你这台'+vehicle+'，';
+  else first+='，';
+  const [money,offer,basis]=varied(bids.filter(([key,,type])=>
+    !(first.includes('现在')&&type==='now')&&!(id==='look'&&/^(?:value|figure)$/u.test(key))&&
+    !(id==='echo'&&event.quoteFocus==='collect'&&type==='if')),recent,rng);
+  const answer=offer.replace('{价格}',()=>amount.chatPrice(spoken));
+  const call=readableName(name,event.name)?callViewer(name):'';
+  const context=first+answer;
+  recent.push({id,noun,verb:km?verb:null,money,basis,place:call?'lead':'none',question,year:!!age,km:!!km});
+  if(recent.length>7)recent.shift();
+  return {text:(call?call+'，':'')+context,context,nameAt:call?0:-1,delivery:question?'confirm':'chat'};
+}
+
+// The existing idle-cache narration has no actual comment to read back.
+function ambientPlan(event,spoken,name,recent,rng,callViewer){
   const last=recent.at(-1),prior=recent.slice(-3);
   const km=amount.mileageText(event.mileage,event.approximate);
   const year=spokenYear(event.year),price=amount.chatPrice(spoken);
@@ -231,6 +297,6 @@ function plan(event,spoken,name,recent,rng,callViewer){
   if(recent.length>7)recent.shift();
   return {text,context:first+answer,nameAt,delivery};
 }
-const api={plan,templates,focusOf,spokenYear,readableName};
+const api={plan,templates,legacyTemplates,focusOf,spokenYear,readableName,facts};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteConversation=api;
 })(globalThis);

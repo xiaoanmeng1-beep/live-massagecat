@@ -358,6 +358,46 @@ function matchTrimVariant(model, v, allowLong=false) {
     : compact(model.name).includes(v);
 }
 
+// Speech is downstream of matching. A badge must have been typed by the
+// viewer AND verified on the selected row. Never turn a default 5系 trim
+// into the viewer saying "530Li", or a bare "E300" into "E300L".
+function readbackModel({comment,series,model,identity,engine,dates,trims,matchedYear}){
+  const said=String(comment.text||'').normalize('NFKC').toLowerCase().replace(/\s/g,'');
+  const title=String(model.name).normalize('NFKC').toLowerCase().replace(/\s/g,'');
+  const result={id:model.id};
+  if(trims.length===1&&dates.some(d=>/款$/u.test(d[2])&&d[1].length>=2&&calendarYear(d[1])===matchedYear))
+    result.modelYear=matchedYear;
+  const mentioned=word=>said.includes(word)&&!['不是','非','不要','没有','不带'].some(no=>said.includes(no+word));
+  for(const variant of identity){
+    const [type,a,b]=variant.split(':');
+    if(!matchTrimVariant(model,variant,true))continue;
+    const base=series.name.replace(/\[[^\]]*\]/gu,'').trim();
+    if(type==='badge'&&mentioned(a+b)){
+      const label=base.replace(/([a-z]+)(?:级)?(?=(?:\(进口\))?$)/iu,(s,stem)=>
+        stem.toLowerCase()===a?stem+b.toUpperCase():s);
+      if(label!==base)result.label=label;
+    }else if((type==='model-root'||type==='model-code')&&/^\d{3}(?:li|i|l|d|e|h)?$/u.test(a)&&mentioned(a)){
+      const label=base.replace(/\d系(?=(?:\(进口\))?$)/u,a.replace('li','Li'));
+      if(label!==base)result.label=label;
+    }else if(type==='number-badge'&&/^\d{3}$/u.test(a)&&mentioned(a)&&!base.includes(a)){
+      // Keep the model number and power grade distinct (GL8 653, not GL8653).
+      result.label=base+(/\d$/u.test(base)?' ':'')+a;
+    }
+    if(result.label)break;
+  }
+  if(!result.label){
+    // One short, explicit feature. "自动空调" does not describe a gearbox.
+    const features=['手动','自动','四驱','两驱','双擎','豪华版','舒适版','运动版','尊贵版','旗舰版'];
+    const feature=features.find(s=>mentioned(s)&&!series.name.includes(s)&&
+      (title.includes(s)||(s==='自动'&&['cvt','ecvt','at','amt','dct'].includes(gearboxType(model.name))))&&
+      !(/^(手动|自动)$/u.test(s)&&/(?:手动|自动)(?:天窗|座椅|空调|大灯|雨刷|驻车|启停|泊车|刹车)/u.test(said)));
+    if(engine&&/^\d\.\d[tl]$/u.test(engine)&&mentioned(engine)&&title.includes(engine)&&!series.name.toLowerCase().includes(engine))
+      result.spec=engine.toUpperCase();
+    else if(feature)result.spec=/^(手动|自动)$/u.test(feature)?feature+'挡':feature;
+  }
+  return result.modelYear||result.spec||result.label?result:null;
+}
+
 function adjacentPowerGrades(rows, editionWords, text) {
   if(!editionWords.length || !rows.some(row=>new RegExp('(?<![a-z0-9])[1-9]\\d\\s*(?:'+powerBadgeSuffix+')(?![a-z])')
     .test(normalize(row.name))))return [];
@@ -2772,13 +2812,15 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const spokenDetails={};
       const spokenBrand=series.brandName&&String(comment.text||'').includes(series.brandName)
         &&!series.name.startsWith(series.brandName)?series.brandName:'';
-      if(dates.length===1 && dates[0][2]==='年' && dates[0][1].length>=2 &&
-          !discardedYear && calendarYear(dates[0][1])===registration)spokenDetails.year=registration;
+      if(registrations.length===1&&registrations[0].length>=2&&
+          !discardedYear&&calendarYear(registrations[0])===registration)spokenDetails.year=registration;
       if(mileage.stated){
         spokenDetails.mileage=mileage.value;
         if(mileage.approximate)spokenDetails.approximate=true;
       }
+      const spokenModel=readbackModel({comment,series,model:m,identity,engine,dates,trims,matchedYear});
       return {ok:true,...(written?{titleMatch:literal.get(m.id)}:{}),order:m.catalog_order,coverage:found.coverage,evidence:fits.get(m.id),yearGap:yearRank(m),modelYear:matchedYear,yearHit:rankedYear?Number(matchedYear===rankedYear):null,engineHit:engine?Number(!looseEngine):null,job:{id:comment.id,eventId:comment.eventId||'',name:comment.name||'直播观众',userId:comment.userId||'',room:comment.room||'',avatar:comment.avatarUrl||'',car:m.name,seriesName:series.name,city:city.name,province,input,reason,
+        ...(spokenModel?{spokenModel}:{}),
         ...(spokenBrand?{spokenBrand}:{}),...(Object.keys(spokenDetails).length?{spokenDetails}:{})}};
     }
   }

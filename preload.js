@@ -104,6 +104,7 @@ contextBridge.exposeInMainWorld('desktop', {
   yieldWaitingReply: ids=>ipcRenderer.invoke('voice:yield-waiting-reply',ids),
   endLiveVoices: ()=>ipcRenderer.invoke('voice:end-live'),
   getVoices: () => ipcRenderer.invoke('voice:get'),
+  onMaleVoiceUpdated: cb=>ipcRenderer.on('voice:male-updated',(_event,changes)=>cb(changes)),
   generateVoice: p => ipcRenderer.invoke('voice:generate',p),
   cancelVoice: id => ipcRenderer.invoke('voice:cancel',id),
   getVoiceProgress: () => ipcRenderer.invoke('voice:progress-get'),

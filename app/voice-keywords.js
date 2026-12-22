@@ -59,6 +59,12 @@
   const questionEnding=/.+(?:吗|嘛|么|(?:行|能|要|收|卖|对|合适|可以|影响|加钱|支持|处理|方便)不)[啊呀呢吧哈]*$/u;
   function extraQuestion(comment,word){
     const rest=comment.replaceAll(word,'，');
+    // A bare intent is covered by a recording; a preference, story or
+    // counter-offer needs the rest of this viewer's conversation.
+    if(/^(?:我)?想[买卖](?:车)?$/u.test(word)&&
+      !/^(?:主播|老板|大哥|你好|请问|我|也|有点|车|一[辆台]车|的|呀|啊|呢|吗|嘛|吧|哈|啦)*$/u.test(compact(rest)))return true;
+    if(/事故|出险|理赔|改装/u.test(word)&&
+      /(?:最好别|别碰|不建议|别买|不如|我觉得|我认为|开得?心焦|都是问题|全是问题|哈哈|呵呵|聊聊|全损|[0-9一二三四五六七八九十百]+多?万)/u.test(rest))return true;
     if(/劝劝?我|帮我拿个?主意|给(?:我|点)(?:点|个)?建议|试驾.*(?:冲动|心动|纠结|感觉)/u.test(rest))return true;
     for(const part of rest.match(/[^，,。;；!?！？、\n]+[?？]?/gu)||[]){
       const s=compact(part);
@@ -85,12 +91,13 @@
     }
     // A named location asks about coverage, not an unconditional appointment.
     // Substitute area clips only if the visit phrase covers the question.
-    const visitAtPlace=intent?.areaVisit&&reply?.rows?.some(row=>
-      row.stockRule&&row.groupId==='visit'&&row.commentRule?.keywords?.some(k=>{
+    const visitAtPlace=intent?.areaVisit&&reply?.enabled!==false&&reply?.rows?.some(row=>
+      row.stockRule&&['visit','area'].includes(row.groupId)&&row.commentRule?.keywords?.some(k=>{
         const word=normalize(k);return word&&comment.includes(word)&&covers(word);
       }));
     const found=[],whole=[],full=compact(comment);
     const addressed=full.replace(/^(?:主播|老板|大哥|请问)(?:你好|请问)?/u,'');
+    const location=addressed.replace(/^(?:我|车|车子|人)?在/u,'');
     for(const [scene,bank] of Object.entries(library?.scenes||{})){
       if(bank.enabled===false)continue;
       for(const row of bank.rows||[]){
@@ -99,6 +106,7 @@
           ||row.groupId==='trade'&&/型号|车型|哪款车/.test(row.text)))continue;
         if(row.commentRule?.exact){
           if(full&&row.commentRule.keywords.some(k=>compact(k)===full||
+              (row.groupId?.startsWith('short-B5')&&location&&compact(k)===location)||
               ((row.stockRule||row.groupId?.startsWith('short-'))&&addressed&&compact(k)===addressed)))whole.push({scene,row});
           continue;
         }
