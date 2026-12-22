@@ -11,6 +11,7 @@ function windowsCandidates(env){return [env.LOCALAPPDATA,env.ProgramFiles,env['P
 class DoubaoAppRuntime{
   constructor({platform=process.platform,home=os.homedir(),env=process.env,run=execute,exists=fs.existsSync,spawnApp=spawn,wait=sleep,checkPid=pid=>process.kill(pid,0)}={}){
     Object.assign(this,{platform,home,env,run,exists,spawnApp,wait,checkPid});this.managedPath='';this.listenerPids=[];
+    this.probeId=0;this.switching=null;
   }
   async command(file,args){return (await this.run(file,args,{timeout:10000,maxBuffer:1024*1024,windowsHide:true})).stdout.trim();}
   async powershell(script){
@@ -67,12 +68,17 @@ class DoubaoAppRuntime{
     return result?[].concat(JSON.parse(result)):[];
   }
   async portState(appPath){
-    this.listenerPids=[];
-    const listeners=await this.listeners();if(!listeners.length)return 'closed';
-    if(listeners.some(p=>p.address!=='127.0.0.1'))throw Error('DEBUG_PORT_NOT_LOOPBACK');
-    const processes=await this.processes();
-    if(!appPath||listeners.some(l=>!processes.some(p=>p.pid===l.pid&&this.belongs(p.exe,appPath))))throw Error('DEBUG_PORT_IN_USE');
-    this.listenerPids=listeners.map(p=>p.pid);return 'ready';
+    // A Windows status probe takes multiple PowerShell calls. Don't briefly
+    // publish an empty PID list to an otherwise healthy in-flight question.
+    const probe=++this.probeId;
+    try{
+      const listeners=await this.listeners();if(!listeners.length){if(probe===this.probeId)this.listenerPids=[];return 'closed';}
+      if(listeners.some(p=>p.address!=='127.0.0.1'))throw Error('DEBUG_PORT_NOT_LOOPBACK');
+      const processes=await this.processes();
+      if(!appPath||listeners.some(l=>!processes.some(p=>p.pid===l.pid&&this.belongs(p.exe,appPath))))throw Error('DEBUG_PORT_IN_USE');
+      if(probe===this.probeId)this.listenerPids=listeners.map(p=>p.pid);
+      return 'ready';
+    }catch(error){if(probe===this.probeId)this.listenerPids=[];throw error;}
   }
   assertChannel(){
     // Only a verified, still-live listener may be reused. Avoid spawning
@@ -81,16 +87,24 @@ class DoubaoAppRuntime{
     if(!this.listenerPids.length)throw Error('CHANNEL_CLOSED');
     try{for(const pid of this.listenerPids)this.checkPid(pid);}catch{this.listenerPids=[];throw Error('CHANNEL_CLOSED');}
   }
-  async stop(appPath){
+  async stop(appPath,signal){
     const all=(await this.processes()).filter(p=>this.belongs(p.exe,appPath));
+    signal?.throwIfAborted();
+    if(!all.length)return false;
     const root=all.filter(p=>this.platform==='darwin'?p.exe===path.join(appPath,'Contents/MacOS/Doubao'):!all.some(other=>other.pid===p.ppid));
     for(const p of root){
-      if(this.platform==='darwin')await this.command('/bin/kill',['-TERM',String(p.pid)]);
-      else await this.command('taskkill.exe',['/PID',String(p.pid),'/T']);
+      try{
+        if(this.platform==='darwin')await this.command('/bin/kill',['-TERM',String(p.pid)]);
+        else await this.command('taskkill.exe',['/PID',String(p.pid),'/T']);
+      }catch(error){
+        // taskkill can return non-zero for a child which already exited.
+        // Verify the actual processes below; never force-kill the user's app.
+        if(this.platform!=='win32'&&error.code!=='ESRCH')throw error;
+      }
     }
     const deadline=Date.now()+10000;
     while(Date.now()<deadline){
-      if(!(await this.processes()).some(p=>this.belongs(p.exe,appPath)))return;
+      if(!(await this.processes()).some(p=>this.belongs(p.exe,appPath)))return true;
       await this.wait(250);
     }
     throw Error('APP_EXIT_TIMEOUT');
@@ -103,19 +117,39 @@ class DoubaoAppRuntime{
       child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});
     });
   }
-  async connect(appPath,{confirmed=false}={}){
-    if(!confirmed)throw Error('CONFIRM_LOCAL_CHANNEL_REQUIRED');
-    if(!await this.validate(appPath))throw Error('APP_NOT_FOUND');
-    if(await this.portState(appPath)==='ready')return {managed:Boolean(this.managedPath),restarted:false};
-    await this.stop(appPath);
+  async startManaged(appPath,signal){
+    const wasRunning=await this.stop(appPath,signal);
+    if(signal?.aborted){
+      if(wasRunning)await this.launch(appPath,false);
+      this.managedPath='';
+      signal.throwIfAborted();
+    }
     this.managedPath=appPath; // Keep ownership even if startup times out: cleanup can still restore it.
     await this.launch(appPath,true);
+  }
+  async connect(appPath,{confirmed=false}={},signal){
+    if(!confirmed)throw Error('CONFIRM_LOCAL_CHANNEL_REQUIRED');
+    if(!await this.validate(appPath))throw Error('APP_NOT_FOUND');
+    signal?.throwIfAborted();
+    const ready=await this.portState(appPath)==='ready';
+    signal?.throwIfAborted();
+    if(ready)return {managed:Boolean(this.managedPath),restarted:false};
+    this.switching=this.startManaged(appPath,signal);
+    try{await this.switching;}finally{this.switching=null;}
     const deadline=Date.now()+15000;
-    while(Date.now()<deadline){if(await this.portState(appPath)==='ready')return {managed:true,restarted:true};await this.wait(250);}
+    while(Date.now()<deadline){
+      signal?.throwIfAborted();
+      if(await this.portState(appPath)==='ready')return {managed:true,restarted:true};
+      await this.wait(250);
+    }
     throw Error('APP_START_TIMEOUT');
   }
   async disconnect(){
+    // Only a stop/launch already in progress needs to finish. A late port
+    // probe, login check or send can safely be discarded without waiting.
+    if(this.switching)await this.switching.catch(()=>{});
     const appPath=this.managedPath;
+    this.probeId++;this.listenerPids=[];
     if(!appPath)return {closed:true,appKeptRunning:true};
     await this.stop(appPath);
     if(await this.portState(appPath)!=='closed')throw Error('DEBUG_PORT_STILL_OPEN');

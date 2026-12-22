@@ -185,12 +185,13 @@
           直播间号或直播间链接
           <input id="douyinRoomInput" type="text" inputmode="url" autocomplete="off" placeholder="例如 123456 或直播间链接">
         </label>
-        <p class="douyin-bridge-hint">重启后保留上次房间号。点击「连接直播间」才开始采集评论。</p>
+        <p class="douyin-bridge-hint">连接直播间时同时开启语音播报和豆包自动回复。</p>
         <div class="douyin-bridge-actions">
           <button id="connectDouyinBridge" type="button">连接直播间</button>
           <button id="disconnectDouyinBridge" type="button">断开</button>
         </div>
         <p id="douyinBridgeMessage" class="douyin-bridge-message" role="status" aria-live="polite"></p>
+        <p id="liveDoubaoMessage" class="douyin-bridge-message" role="status" hidden></p>
         <div class="douyin-bridge-status">
           <span>采集进程</span><strong id="douyinProcessStatus">未启动</strong>
           <span>应用连接</span><strong id="douyinConnectionStatus">未连接</strong>
@@ -333,6 +334,8 @@
           <small id="voiceComputeHint" role="status"></small>
         </div>
         <fieldset><legend>场景话术库</legend>
+          <input id="voiceSearch" type="search" placeholder="搜索话术或关键词" aria-label="搜索场景话术或关键词" aria-controls="voiceSearchResults" autocomplete="off">
+          <div id="voiceSearchResults" hidden></div>
           <div id="voiceBanks"></div>
           <template id="voiceBankTemplate">
             <section class="voice-bank">
@@ -415,10 +418,10 @@
       <div class="settings-body doubao-settings">
         <div class="doubao-toolbar">
           <span id="doubaoState" role="status">未连接</span>
-          <button id="doubaoConnect" type="button" title="新开豆包窗口与对话，连接后将未匹配的估价留言交给豆包识别，必要时重启豆包">连接</button>
+          <button id="doubaoConnect" type="button" title="沿用豆包窗口，新建对话，必要时重启豆包">连接</button>
           <button id="doubaoDisconnect" type="button" hidden>断开</button>
         </div>
-        <p class="doubao-note">连接后，未匹配的估价留言会发给豆包识别车型。首次发送时新建对话。</p><label class="doubao-live"><input id="doubaoLive" type="checkbox" disabled>直播自动回复</label>
+        <p class="doubao-note">手动连接时新建对话。未匹配的车型交给豆包识别。</p><label class="doubao-live"><input id="doubaoLive" type="checkbox" disabled>直播自动回复</label>
         <details class="doubao-advanced" id="knowledgePanel">
           <summary>知识库　<small id="knowledgeCount"></small></summary>
           <div id="knowledgeManager"></div>

@@ -72,12 +72,20 @@ function addressLiveReply(input,reply){
     const phrase=openingKey(part);
     return phrase===key||phrase.startsWith(key+'老板')||key.length>1&&(phrase.startsWith(key)||phrase.endsWith(key));
   });
-  if(called||repeatsQuestion(input.prompt,line))return reply;
+  if(called||(!input.quote&&repeatsQuestion(input.prompt,line)))return reply;
+  if(input.quote&&/^(?:这位)?老板[，,：:\s]/u.test(line))
+    return addressViewer(line,nick,/(老板|先生|女士|老师|师傅|哥|姐|总)$/u.test(nick)?nick:salutation(nick));
   return nick+'，'+reply.trimStart();
 }
 // Formatting lives only at the TTS boundary. Retrying or resuming a yielded
 // task starts from the immutable raw reply, not a previous formatted take.
 function speechLine(entry,req){
+  if(req&&entry.quoteId!=null&&entry.voice.verbatim){
+    // Only the spoken copy changes. The answer, panel and history keep
+    // Doubao's receipt. First quotes and follow-ups have opposite rules.
+    if(entry.continuation)return answerContext(entry.text,req.name);
+    return addressLiveReply({name:req.name,prompt:req.question,quote:true},entry.text);
+  }
   if(!entry.liveOpening||entry.continuation||!req)return entry.text;
   return addressLiveReply({name:req.name,prompt:req.question},entry.text);
 }
@@ -167,7 +175,9 @@ function quoteTemplates(list){
   return [previousTemplates,previousChatTemplates,templates].some(stock=>stock.length===list.length&&stock.every((s,i)=>s===list[i]))?templates:list;
 }
 function customLine(at,event,spoken){
-  return at.text.replaceAll('{车系}',()=>event.series).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken);
+  const text=at.text.replaceAll('{车系}',()=>event.series).replace(/\{价格\}(?:\s*万)?/gu,()=>spoken);
+  // Older imports may predate the editor's mandatory vehicle placeholder.
+  return at.text.includes('{车系}')?text:event.series+'，'+text;
 }
 const WELCOME_INTERVAL_MS=60000,QUOTE_GRACE_MS=3000;
 // A long intro cannot be cut by a price. Allow one short handoff at the
@@ -468,8 +478,9 @@ class LivePlayer extends Base{
           }
           result=await ask(question,valid);
         }
-        if(!valid()||!result?.ok||!result.reply?.trim())return null;
-        entry.continuation=entry.continuation||result.continuation===true;
+        if(!valid())return null;
+        entry.continuation=entry.continuation||result?.continuation===true;
+        if(!result?.ok||!result.reply?.trim())return null;
         entry.liveOpening=result.liveOpening;
         return result.reply;
       }).then(finish,()=>finish(null));
@@ -1004,15 +1015,15 @@ class LivePlayer extends Base{
       ?specialQuoteSeconds(settings.quoteTimeoutSeconds):quoteSeconds(settings.quoteTimeoutSeconds);
     const options=quoteTemplates(settings.templates);
     const started=Number.isFinite(event.issuedAt)?Math.min(now,event.issuedAt):now;
-    const name=spokenNickname(event.name);
-    const continuation=!!event.reprice?.continuation;
+    const name=conversation.readableName(spokenNickname(event.name),event.name);
+    const continuation=!!(event.reprice?.continuation||event.supplement?.continuation);
     const plain=!event.reprice&&!event.assumedModel&&!event.supplement;
     const turns=this.last.quoteTurns??=[];
     const plan=plain&&options===templates
       ?conversation.plan(event,spoken,name,turns,this.rng,n=>this.callViewer(n)):null;
-    // Keep operator-written sentences literal. Local clarification/reprice
-    // fallbacks need not all start with a name either. Never edit an AI take.
-    const call=plain?name:continuation||turns.at(-1)?.place==='lead'||this.rng()>=.48?'':this.callViewer(name);
+    // Stock sentences already include a call-out at the chosen position.
+    // Use one whole take, never a separate nickname job for a quote.
+    const call=plan||continuation?'':plain?name:this.callViewer(name);
     let text=plan?plan.text:event.reprice&&!event.supplement?revisedLine(event,name,spoken,call)
       :event.assumedModel?addressViewer('这台我先按'+event.assumedModel+'给你估，正常收车大概在'+spoken+'左右'+
         (event.supplement?.purchase?'，这不是个人买入价。':'。'),name,call)

@@ -4,6 +4,12 @@
 #voicePanel textarea,#voicePanel select{display:block;width:100%;min-width:0;box-sizing:border-box;padding:7px 9px;border-radius:8px;border:1px solid var(--glass-edge);background:var(--glass-field);color:var(--text);font:inherit;font-size:13px}
 #voicePanel textarea{resize:vertical;line-height:1.5}
 #voicePanel #voiceBanks{display:grid;gap:12px}
+#voicePanel #voiceSearch{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--glass-edge);border-radius:8px;background:var(--glass-field);color:var(--text);font:inherit;font-size:13px;padding:7px 9px}
+#voicePanel #voiceSearchResults:not([hidden]){display:grid;gap:5px;max-height:32vh;overflow:auto;overscroll-behavior:contain}
+#voicePanel #voiceSearchResults button{display:grid;text-align:left;gap:2px;white-space:normal;overflow-wrap:anywhere}
+#voicePanel #voiceSearchResults small{color:#395965;font-size:11px}
+#voicePanel #voiceSearchResults button:hover,#voicePanel #voiceSearchResults button:focus-visible{background:#fff}
+#voicePanel .voice-search-hit{outline:2px solid #1785bd;outline-offset:1px;scroll-margin:10px}
 #voicePanel .voice-bank{display:grid;gap:8px;min-width:0;padding:10px;border-radius:12px;border:1px solid var(--glass-edge);background:var(--glass-field)}
 #voicePanel .voice-bank header{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #voicePanel .voice-bank h3{margin:0;font-size:14px;color:#244653}

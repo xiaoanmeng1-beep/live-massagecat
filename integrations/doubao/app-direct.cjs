@@ -14,6 +14,7 @@ class Cdp {
       const t=setTimeout(()=>{this.socket.close();reject(Error('CDP_CONNECT_TIMEOUT'));},3000);
       this.socket.addEventListener('open',()=>{clearTimeout(t);resolve();},{once:true});
       this.socket.addEventListener('error',()=>{clearTimeout(t);reject(Error('CDP_CONNECT_FAILED'));},{once:true});
+      this.socket.addEventListener('close',()=>{clearTimeout(t);reject(Error('CLIENT_CLOSED'));},{once:true});
     });
     this.socket.addEventListener('message',event=>{
       const message=JSON.parse(String(event.data)),p=this.pending.get(message.id);if(!p)return;
@@ -201,52 +202,48 @@ async function desktopRequest({prompt,timeoutMs=10000,inspectOnly=false,action='
   finally{clearTimeout(timer);try{await reader?.cancel();}catch{}}
 }
 
-const root='http://127.0.0.1:9225/json/';
-async function browser(){
- const r=await fetch(root+'version',{signal:AbortSignal.timeout(3000)});
- const c=new Cdp((await r.json()).webSocketDebuggerUrl);await c.connect();return c;
-}
-async function openDedicated(){
- const c=await browser();
- try{
- const {targetId}=await c.send('Target.createTarget',{url:'doubao://doubao-chat/chat/',newWindow:true});
- this.liveTarget=targetId;
- await c.send('Browser.getWindowForTarget',{targetId});
- }finally{c.close()}
-}
-async function closeDedicated(){
- const targetId=this.liveTarget;if(!targetId)return;
- this.liveTarget=null;
- const c=await browser();try{await c.send('Target.closeTarget',{targetId})}finally{c.close()}
-}
 class DoubaoAppDirect {
-  async newWindow(){await openDedicated.call(this)}
-  async endWindow(){await closeDedicated.call(this)}
-  constructor(){this.busy=false;}
+  constructor(){this.busy=false;this.liveTarget=null;this.clients=new Set();this.session=new AbortController();}
+  // Borrow the existing chat window. Only an explicit reconnection may
+  // choose a different window; never create or close the user's window.
+  releaseWindow(){
+    this.session.abort();this.session=new AbortController();this.busy=false;this.liveTarget=null;
+    for(const client of this.clients)client.close();
+    this.clients.clear();
+  }
+  done(client){if(client){this.clients.delete(client);client.close();}}
   async connect(){
-    const response=await fetch(ENDPOINT+'/json/list',{signal:AbortSignal.timeout(3000)});
+    const {signal}=this.session;
+    const response=await fetch(ENDPOINT+'/json/list',{signal:AbortSignal.any([signal,AbortSignal.timeout(3000)])});
     if(!response.ok)throw Error('CDP_DISCOVERY_HTTP_'+response.status);
     const targets=await response.json();
+    signal.throwIfAborted();
     const target=targets.find(t=>{try{const u=new URL(t.url);return (!this.liveTarget||t.id===this.liveTarget)&&t.type==='page'&&['doubao:','chrome:'].includes(u.protocol)&&u.hostname==='doubao-chat'&&/^\/chat(?:\/|$)/.test(u.pathname);}catch{return false;}});
     if(!target?.webSocketDebuggerUrl)throw Error('DOUBAO_CHAT_RUNTIME_MISSING');
-    const client=new Cdp(target.webSocketDebuggerUrl);await client.connect();return client;
+    const client=new Cdp(target.webSocketDebuggerUrl);this.clients.add(client);
+    try{
+      await client.connect();signal.throwIfAborted();
+      if(this.liveTarget&&this.liveTarget!==target.id)throw Error('DOUBAO_CHAT_RUNTIME_MISSING');
+      this.liveTarget=target.id;
+      return client;
+    }catch(error){this.done(client);throw error;}
   }
-  async status(){let c;try{c=await this.connect();return await c.evaluate('('+desktopRequest.toString()+')({inspectOnly:true})');}catch(e){return {ok:false,code:String(e.message),open:false};}finally{c?.close();}}
+  async status(){let c;try{c=await this.connect();return await c.evaluate('('+desktopRequest.toString()+')({inspectOnly:true})');}catch(e){return {ok:false,code:String(e.message),open:false};}finally{this.done(c);}}
   async open(){return this.status();}
   async conversations(){return this.read({action:'list'});}
   async conversation(id){return typeof id==='string'&&/^\d{12,24}$/.test(id)?this.read({action:'get',conversationId:id}):{ok:false,code:'INVALID_CONVERSATION',attempted:false};}
-  async read(input){let c;try{c=await this.connect();return await c.evaluate('('+desktopRequest.toString()+')('+JSON.stringify(input)+')',12000);}catch(e){return {ok:false,code:String(e.message),attempted:false};}finally{c?.close();}}
+  async read(input){let c;try{c=await this.connect();return await c.evaluate('('+desktopRequest.toString()+')('+JSON.stringify(input)+')',12000);}catch(e){return {ok:false,code:String(e.message),attempted:false};}finally{this.done(c);}}
   async ask({prompt,timeoutMs=45000,conversationId='',isolateContext=false}={}){
     if(typeof prompt!=='string'||!prompt.trim()||prompt.length>16000||!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>180000)return {ok:false,code:'INVALID_REQUEST',attempted:false};
     if(typeof conversationId!=='string'||(conversationId&&!/^\d{12,24}$/.test(conversationId)))return {ok:false,code:'INVALID_CONVERSATION',attempted:false};
     if(typeof isolateContext!=='boolean')return {ok:false,code:'INVALID_REQUEST',attempted:false};
     if(this.busy)return {ok:false,code:'BUSY',attempted:false};
-    this.busy=true;const start=performance.now();let c,attempted=false;
+    this.busy=true;const session=this.session,start=performance.now();let c,attempted=false;
     try{c=await this.connect();attempted=true;const value=await c.evaluate('('+desktopRequest.toString()+')('+JSON.stringify({prompt,timeoutMs,conversationId,isolateContext})+')',timeoutMs+22000);return {...value,independentTotalMs:Math.round(performance.now()-start)};}
     catch(e){return {ok:false,code:String(e.message),attempted,independentTotalMs:Math.round(performance.now()-start)};}
-    finally{c?.close();this.busy=false;}
+    finally{this.done(c);if(session===this.session)this.busy=false;}
   }
-  async close(){await this.endWindow().catch(()=>{});return {closed:true,appKeptRunning:true};}
-  destroy(){}
+  async close(){this.releaseWindow();return {closed:true,appKeptRunning:true};}
+  destroy(){this.releaseWindow();}
 }
 module.exports={DoubaoAppDirect,Cdp,desktopRequest};

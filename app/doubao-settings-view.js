@@ -3,13 +3,29 @@
   const api=window.desktop?.doubao,panel=document.getElementById('doubaoSettings');if(!api||!panel)return;
   const el=id=>document.getElementById('doubao'+id);
   let busy=false,connected=false,managed=false,uncertain=false,initialized=false,missingApp=false;
+  let action=0,buttonInUse=null,opening=null,closing=null,liveStart=0;
+  const liveHint=document.getElementById('liveDoubaoMessage');
+  function hint(text='',error=false){
+    if(!liveHint)return;
+    liveHint.textContent=text;liveHint.hidden=!text;
+    liveHint.className='douyin-bridge-message '+(error?'error':'info');
+  }
   let promptReady=false,promptDirty=false,promptTimer,promptSave=Promise.resolve();
   const live=el('Live');
   let liveSession=0;
   function updateLive(){
     const session=++liveSession;
     const enabled=()=>session===liveSession&&live.checked&&connected&&!uncertain;
-    api.live(enabled()).catch(()=>{if(session===liveSession)message('直播车型识别未连接',true)});
+    const registered=api.live(enabled()).then(ok=>{
+      if(enabled()&&!ok)throw Error('LIVE_CANCELLED');
+      return ok;
+    }).catch(()=>{
+      if(enabled()){
+        live.checked=false;window.dispatchEvent(new CustomEvent('doubao-live-handler',{detail:null}));
+        message('直播自动回复未开启',true);hint('豆包自动回复未开启。',true);
+      }
+      return false;
+    });
     const ask=async(request,current)=>{
       const {ref,id,facts,discount,purchase}=request;
       await savePrompt();
@@ -26,7 +42,9 @@
       const result=await api.ask({...window.LiveVoices.replyInput(request,prior),liveReply:true,liveCommentId:id});
       if(!enabled()||!current())return;
       if(['PREFETCH_BUSY','REPLY_EXPIRED','BEFORE_LIVE_ENABLED','LIVE_CANCELLED'].includes(result.code))return result;
-      if(['CHANNEL_CLOSED','CONNECT_FIRST','LOGIN_REQUIRED'].includes(result.code))connected=false;
+      if(['CHANNEL_CLOSED','CONNECT_FIRST','LOGIN_REQUIRED','DOUBAO_CHAT_RUNTIME_MISSING'].includes(result.code)){
+        connected=false;hint('豆包未连接，普通报价和固定话术照常播。',true);
+      }
       if(result.code==='PREVIOUS_SEND_UNCERTAIN')uncertain=true;
       state(result);
       if(result.ok){
@@ -39,8 +57,9 @@
       return {...result,...(prior.basis?{basis:prior.basis}:{}),...(prior.continuation?{continuation:true}:{})};
     };
     window.dispatchEvent(new CustomEvent('doubao-live-handler',{detail:enabled()?ask:null}));
+    return registered;
   }
-  live.onchange=updateLive;
+  live.onchange=()=>{liveStart++;hint();return updateLive()};
   const messages={
     APP_NOT_FOUND:'未找到豆包，请先安装或手动选择。',
     CONFIRM_LOCAL_CHANNEL_REQUIRED:'请先确认连接。',
@@ -52,6 +71,8 @@
     DEBUG_PORT_NOT_LOOPBACK:'通道配置异常，请退出豆包后重连。',
     APP_EXIT_TIMEOUT:'请手动退出豆包后重连。',
     APP_START_TIMEOUT:'启动超时，请检查豆包后重试。',
+    DEBUG_PORT_STILL_OPEN:'豆包还在退出，请稍后再点断开。',
+    DISCONNECTING:'正在断开豆包。',INITIAL_PROMPT_FAILED:'豆包没有确认初始提示词。',
     CONVERSATION_NOT_FOUND:'对话不可用，请重新选择。',
     CONVERSATION_MODE_UNSUPPORTED:'请选择普通聊天，或新建对话。',
     CONVERSATION_BUSY:'上一条还在生成，请稍后。',
@@ -76,8 +97,13 @@
     el('Facts').disabled=busy;el('Context').disabled=busy;
     el('InitialPrompt').disabled=!promptReady;el('RequestTemplate').disabled=!promptReady;
     el('Acknowledge').hidden=!uncertain;
-    el('Connect').hidden=connected;
-    el('Disconnect').hidden=!connected&&!managed;
+    el('Connect').hidden=connected||!!opening||!!closing;
+    const disconnect=el('Disconnect');
+    disconnect.hidden=!connected&&!managed&&!opening&&!closing;
+    disconnect.disabled=!!closing;
+    disconnect.textContent=opening?'取消连接':'断开';
+    el('State').textContent=closing?'已停止收发，正在断开…':opening?'正在连接…':connected?'已连接':'未连接';
+    el('State').dataset.connected=String(connected&&!closing);
     el('Choose').hidden=!missingApp;
   }
   function state(result){
@@ -90,14 +116,13 @@
       const s=result.settings;
       if(!promptDirty){el('InitialPrompt').value=s.initialPrompt||'';el('RequestTemplate').value=s.requestTemplate??'';}
       promptReady=true;
-      el('Selected').textContent=s.conversationId?'当前：'+s.conversationTitle:'首次发送时创建对话';
+      el('Selected').textContent=s.conversationId?'当前：'+s.conversationTitle:'新对话';
       el('Selected').title=s.conversationId||'';
       el('Selected').dataset.conversationId=s.conversationId||'';
       if(s.conversationId&&!Array.from(el('Conversation').options).some(o=>o.value===s.conversationId))el('Conversation').add(new Option(s.conversationTitle,s.conversationId));
       el('Conversation').value=s.conversationId||'';
       el('Selected').hidden=true;
     }
-    el('State').textContent=connected?'已连接 · 独立窗口':'未连接';el('State').dataset.connected=String(connected);
     if(result.version)el('State').title='豆包 '+result.version+' · 普通快速聊天';
     controls();
   }
@@ -120,22 +145,71 @@
   });
   el(name).addEventListener('change',()=>savePrompt().catch(()=>{}));
   }
-  async function run(button,task){
-    if(busy)return;busy=true;window.ButtonLoading?.setBusy(button,true);controls();message('');
+  async function run(button,task,{save=true}={}){
+    if(busy)return;
+    const token=++action;
+    busy=true;buttonInUse=button;window.ButtonLoading?.setBusy(button,true);controls();message('');
     try{
-      await savePrompt();
-      const result=await task();state(result);
+      if(save)await savePrompt();
+      if(token!==action)return;
+      const result=await task();
+      if(token!==action)return;
+      state(result);
       if(result.ok===false||result.code==='APP_NOT_FOUND')message((result.stage==='initial-prompt'?'初始化失败：':'')+(messages[result.code]||'操作失败，详情见「更多」。'),true,result.code+(typeof result.error==='string'?'\n'+result.error:''));
       else message('');
       return result;
-    }catch(e){message('操作失败，详情见「更多」。',true,e.message);}
-    finally{busy=false;window.ButtonLoading?.setBusy(button,false);controls();}
+    }catch(e){if(token===action)message('操作失败，详情见「更多」。',true,e.message);}
+    finally{if(token===action){busy=false;buttonInUse=null;window.ButtonLoading?.setBusy(button,false);controls();}}
   }
-  // Only the explicit Connect click starts the local channel; panel/status reads never do.
-  el('Connect').onclick=()=>run(el('Connect'),()=>api.open({confirmed:true}));
-  el('Disconnect').onclick=()=>{
+  function connect(manual){
+    if(opening){if(manual)opening.manual=true;return opening.promise;}
+    if(closing)return;
+    if(!manual&&connected&&!uncertain&&busy)return {ok:true,connected:true,reused:true};
+    const attempt=opening={manual};
+    attempt.promise=run(el('Connect'),()=>api.open({confirmed:true,reuseConnected:!manual}))
+      .then(result=>{
+        if(opening!==attempt)return;
+        if(result?.connected){
+          hint();
+          if(!result.reused){
+            el('Reply').textContent='';el('Timing').textContent='';
+            el('SentRequest').hidden=true;el('SentText').textContent='';
+          }
+        }
+        return result;
+      }).finally(()=>{if(opening===attempt){opening=null;controls();}});
+    return attempt.promise;
+  }
+  function disconnect(){
+    if(closing)return closing;
+    // Escape both a stalled Connect and a pending Send. A failed unsaved
+    // prompt must not prevent the user from disconnecting either.
+    action++;liveStart++;opening=null;hint();
+    if(buttonInUse)window.ButtonLoading?.setBusy(buttonInUse,false);
+    busy=false;connected=false;uncertain=false;
     live.checked=false;updateLive();
-    return run(el('Disconnect'),()=>api.close());
+    el('Timing').textContent='';
+    closing=run(el('Disconnect'),()=>api.close(),{save:false})
+      .finally(()=>{closing=null;controls()});
+    controls();return closing;
+  }
+  el('Connect').onclick=()=>connect(true);
+  el('Disconnect').onclick=disconnect;
+  window.enableLiveDoubao=async current=>{
+    const start=++liveStart;
+    if(!connected)hint('正在连接豆包…');
+    const result=await connect(false);
+    if(start!==liveStart||!current())return;
+    if(!result?.ok||!connected||uncertain){
+      hint('豆包未连接，普通报价和固定话术照常播。',true);
+      return;
+    }
+    hint();
+    if(!live.checked){live.checked=true;await updateLive();}
+  };
+  window.cancelLiveDoubaoStart=()=>{
+    liveStart++;hint();
+    if(opening&&!opening.manual&&!connected)void disconnect();
   };
   el('Choose').onclick=()=>run(el('Choose'),async()=>{
     const result=await api.choose();if(result.ok&&!result.cancelled)missingApp=false;return result;
@@ -168,7 +242,7 @@
     if(!el('Question').value.trim()){message('请输入问题。',true);return;}
     el('Reply').textContent='';el('Timing').textContent='';
     el('SentRequest').hidden=true;el('SentText').textContent='';
-    const started=performance.now();const timer=setInterval(()=>{el('Timing').textContent=`${((performance.now()-started)/1000).toFixed(1)} 秒`;},100);
+    const token=action+1,started=performance.now();const timer=setInterval(()=>{if(token===action)el('Timing').textContent=`${((performance.now()-started)/1000).toFixed(1)} 秒`;},100);
     try{
       const result=await run(el('Send'),()=>api.ask({prompt:el('Question').value,facts:el('Facts').value,context:el('Context').value}));
       if(result){
@@ -182,6 +256,12 @@
       }
     }finally{clearInterval(timer);}
   };
-  panel.addEventListener('toggle',()=>{if(panel.open&&!initialized){initialized=true;run(el('Connect'),()=>api.status());}});
+  panel.addEventListener('toggle',async()=>{
+    if(!panel.open||initialized||busy||promptReady)return;
+    initialized=true;
+    const token=action;
+    try{const result=await api.status();if(token===action)state(result);}
+    catch(e){if(token===action){initialized=false;message('读取豆包设置失败',true,e.message)}}
+  });
   controls();
 })();

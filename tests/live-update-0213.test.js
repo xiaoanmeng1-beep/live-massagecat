@@ -17,17 +17,23 @@ function temporary(t){
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   return dir;
 }
-test('手动连接豆包每次创建新窗口，清除旧会话，不发送消息',async t=>{
-  let opened=0;
+test('手动连接不增加豆包窗口；每次新建对话并只发一次初始化，连接直播沿用对话',async t=>{
+  let opened=0;const sent=[];
   const service=new DoubaoAppService({directory:temporary(t),
     runtime:{discover:async()=>'C:/Test/Doubao.exe',connect:async()=>{}},
-    direct:{newWindow:async()=>{opened++},status:async()=>({ok:true})}});
+    direct:{newWindow:async()=>{opened++},status:async()=>({ok:true}),
+      ask:async request=>{sent.push(request);return {ok:true,conversationId:String(12345678901200+sent.length),reply:'就绪'}}}});
   for(let i=1;i<=2;i++){
     service.settings.conversationId='12345678901234';
-    await service.open({confirmed:true});
+    const result=await service.open({confirmed:true});
     assert.equal(service.connected,true);
-    assert.equal(opened,i);
-    assert.equal(service.settings.conversationId,'');
+    assert.equal(result.initialPromptSent,true);
+    assert.equal(opened,0);
+    assert.equal(service.settings.conversationId,String(12345678901200+i));
+    assert.equal((await service.open({confirmed:true,reuseConnected:true})).reused,true);
+    assert.equal(sent.length,i);
+    assert.equal(sent.at(-1).conversationId,'');
+    assert.equal(sent.at(-1).prompt,service.settings.initialPrompt);
   }
 });
 test('原文允许多余空格，东风580须由目录确认，拒绝其他车系和歧义',async t=>{
@@ -67,13 +73,12 @@ test('原文允许多余空格，东风580须由目录确认，拒绝其他车�
   }
   assert.equal(admitted,1);
 });
-test('报价可以直接报价格，也会换说法',()=>{
+test('每辆首报包含可读昵称、车型及价格，各自只念一次',()=>{
   const recent=[],lines=[];
   for(let i=0;i<10;i++)lines.push(plan({series:'风光580',year:2017,mileage:11},
     '三到四万','小王',recent,()=>0.6,x=>x).text);
-  assert.ok(lines.includes('三万到四万。'));
   assert.ok(new Set(lines).size>=2);
-  for(const line of lines){assert.doesNotMatch(line,/你这台/);assert.match(line,/三万到四万/)}
+  for(const line of lines)for(const word of ['小王','风光580','三万到四万'])assert.equal(line.split(word).length,2,line);
 });
 test('每三次成功报价追加一条估车报价录音，按组内顺序，失败不计',()=>{
   const p=new LivePlayer({report(){},load(){},play(){}});

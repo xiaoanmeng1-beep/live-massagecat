@@ -84,15 +84,14 @@ function varied(choices,recent,rng){
   const pool=choices.filter(c=>cost(c)===best);
   return pool[Math.min(pool.length-1,Math.floor(rng()*pool.length))];
 }
+function readableName(name,display){
+  if(!name||['直播观众','没有昵称','匿名观众','匿名用户'].includes(name))return '';
+  return name.length===1&&/[*＊]/u.test(display)?'':name;
+}
 function plan(event,spoken,name,recent,rng,callViewer){
   const last=recent.at(-1),prior=recent.slice(-3);
   const km=amount.mileageText(event.mileage,event.approximate);
   const year=spokenYear(event.year),price=amount.chatPrice(spoken);
-  if(last?.id!=='bare' && (recent.length>=4&&!recent.slice(-4).some(r=>r.id==='bare')||rng()<.28)){
-    recent.push({id:'bare',place:'none',money:'bare',basis:'amount'});
-    if(recent.length>7)recent.shift();
-    return {text:price+'。',context:event.series+'，'+price+'。',nameAt:-1,delivery:'amount'};
-  }
   const focus=event.quoteFocus;
   const question={collect:'能收多少',sell:'现在能卖多少',value:'还值多少钱',ask:'现在什么价'}[focus];
   const moves=[
@@ -219,20 +218,11 @@ function plan(event,spoken,name,recent,rng,callViewer){
       answer=spokenPrice;break;
   }
   if(questionLead)delivery='confirm';
-  // A masked name such as 王***** is just a fragment, not a salutation.
-  const masked=name.length===1&&/[*＊]/u.test(event.name);
-  const available=name&&!masked&&name!=='直播观众'&&name!=='没有昵称'&&!questionLead;
-  const generic=/^(?:用户|游客)?\d+$/u.test(name);
-  const strength=generic ? .12 : 1;
-  // Call someone again only at the beginning of a new thought, never
-  // wedge a salutation between a car, an unfinished condition and its price.
-  const middle=id==='price'&&answer.startsWith('你')&&!withYear;
-  const lead=available&&id!=='price'&&id!=='mileage'&&last?.place!=='lead';
-  const {id:place}=pick([
-    {id:'none',weight:prior.length>=2&&prior.slice(-2).every(r=>r.place==='none')?1:4},
-    {id:'lead',weight:lead?strength*3:0},
-    {id:'middle',weight:available&&middle&&last?.place!=='middle'?strength*5:0}
-  ],rng);
+  // Vary the position, not whether a first quote addresses its viewer.
+  // Only a complete question or a complete price can precede a call-out.
+  const available=readableName(name,event.name)&&!event.reprice?.continuation&&!event.supplement?.continuation;
+  const middle=(questionLead||id==='price'&&answer.startsWith('你'))&&last?.place!=='middle';
+  const place=!available?'none':middle?'middle':'lead';
   const label=place==='none'?'':callViewer(name)+'，';
   const nameAt=!label?-1:place==='lead'?0:first.length;
   const text=(place==='lead'?label:'')+first+(place==='middle'?label:'')+answer;
@@ -241,6 +231,6 @@ function plan(event,spoken,name,recent,rng,callViewer){
   if(recent.length>7)recent.shift();
   return {text,context:first+answer,nameAt,delivery};
 }
-const api={plan,templates,focusOf,spokenYear};
+const api={plan,templates,focusOf,spokenYear,readableName};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.QuoteConversation=api;
 })(globalThis);

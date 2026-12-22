@@ -219,11 +219,11 @@ test('本地未识别 → 车型重匹配 → 估价平台报价 → 上卡和�
   assert.equal(result.ok,true);assert.equal(calls,1);assert.equal(requests.length,1);
   assert.equal(cards.length,1);assert.equal(cards[0].low,2.4);assert.equal(cards[0].high,3.1);
   assert.equal(spokenRequests,0);assert.equal(jobs.length,1);assert.equal(jobs[0].gender,'male');
-  // Fixed RNG 0 selects the direct amount. Card and conversation still identify the verified model.
+  // Even RNG 0 must speak the verified vehicle, viewer and price together.
   assert.match(cards[0].seriesName,/昂克赛拉/);
   assert.match(played[0].tag.slot.contextText,/昂克赛拉.*两万四到三万一/);
   assert.doesNotMatch(jobs[0].text,/九十九|金额|原文|品牌|昂克塞拉|\[/);
-  assert.equal(jobs[0].text,'两万四到三万一。');
+  assert.match(jobs[0].text,/小林看车1.*昂克赛拉.*两万四到三万一/);
   assert.equal(played.length,1);played[0].done();
   assert.equal(ctx.active(e.intent.ref).lastQuote.low,2.4);
   assert.equal(board.admit({...cards[0],id:3,eventId:'new'}).code,'REPEAT_VIEWER_QUOTE');
@@ -263,7 +263,7 @@ test('先等识别，核对真实目录后按原年份里程重新估价，上�
     assert.equal(cards[0].input.modelId,requests[0].modelId);
     assert.deepEqual([cards[0].low,cards[0].high],[2.4,3.1]);
     assert.equal(jobs.length,1);assert.equal(jobs[0].gender,'male');
-    assert.equal(jobs[0].text,'两万四到三万一。');
+    assert.match(jobs[0].text,/小林看车1.*风光580.*两万四到三万一/);
     assert.equal(played.length,1);assert.equal(played[0].tag.scene,'quote');
     played[0].done();await tick();assert.equal(played.length,1);
     if(viewer)assert.equal(ctx.active(e.intent.ref).need,undefined);

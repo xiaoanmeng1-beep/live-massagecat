@@ -11,12 +11,14 @@ const {addressLiveReply}=require('./app/live-voice');
 const MODEL_ONLY=Symbol('model-only');
 const BOSS_PROMPT_HASH='68868d6002b03ab2adcb07b5f28725b6e05a2ba1515cd017e94a52427d0e37cf';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const cancelled=()=>({ok:false,code:'LIVE_CANCELLED',ignored:true,connected:false});
 class DoubaoAppService{
   constructor({directory,runtime=new DoubaoAppRuntime(),direct=new DoubaoAppDirect(),choosePath,wait=sleep,log}={}){
     this.log=log;
     Object.assign(this,{runtime,direct,choosePath,wait});this.file=path.join(directory,'doubao-app-settings.json');
     this.settings={appPath:'',conversationId:'',conversationTitle:'2CatPrice专用对话',initialPrompt:DEFAULT_INITIAL_PROMPT,requestTemplate:DEFAULT_REQUEST_TEMPLATE};
     this.busy=false;this.connected=false;this.uncertain=false;this.loadError='';
+    this.session=new AbortController();this.opening=null;this.closing=null;this.probeId=0;
     this.queue=new DoubaoRequestQueue(input=>this.askNow(input));
     this.recapTurn=0;
     try{
@@ -75,52 +77,114 @@ class DoubaoAppService{
   useLegacyAddress(settings){
     return !!this.legacyAddressId&&settings.conversationId===this.legacyAddressId&&settings.initialPrompt===DEFAULT_INITIAL_PROMPT;
   }
-  async exclusive(fn,{queued=false}={}){if(this.busy||(!queued&&this.queue.running))return {ok:false,code:'BUSY',attempted:false};this.busy=true;try{return await fn();}catch(e){return {ok:false,code:e.message,attempted:false};}finally{this.busy=false;}}
+  async exclusive(fn,{queued=false}={}){
+    if(this.closing||this.busy||(!queued&&this.queue.running))return {ok:false,code:'BUSY',attempted:false};
+    const {signal}=this.session;
+    this.busy=true;
+    let cancel;
+    // Disconnect is not a normal FIFO operation. Settle callers even when
+    // the external application never sends a reply or closes its socket.
+    const stopped=new Promise(resolve=>{
+      cancel=()=>resolve(cancelled());
+      signal.addEventListener('abort',cancel,{once:true});
+    });
+    try{
+      const result=await Promise.race([fn(signal),stopped]);
+      return signal.aborted?cancelled():result;
+    }catch(e){return signal.aborted?cancelled():{ok:false,code:e.message,attempted:false};}
+    finally{
+      signal.removeEventListener('abort',cancel);
+      if(!signal.aborted)this.busy=false;
+    }
+  }
   async status(){
     if(this.loadError)return {...this.snapshot(),ok:false,code:this.loadError};
-    if(this.busy)return this.snapshot();
+    if(this.busy||this.closing)return this.snapshot();
+    const {signal}=this.session,probeId=++this.probeId;
+    const stale=()=>signal.aborted||this.opening||probeId!==this.probeId;
     try{
       const appPath=await this.runtime.discover(this.settings.appPath);
-      if(!appPath)return {...this.snapshot(),installed:false,code:'APP_NOT_FOUND'};
+      if(stale())return this.snapshot();
+      if(!appPath){this.connected=false;return {...this.snapshot(),installed:false,code:'APP_NOT_FOUND'};}
       const ready=await this.runtime.portState(appPath)==='ready';
+      if(stale())return this.snapshot();
       const probe=this.connected&&ready?await this.direct.status():null;
+      if(stale())return this.snapshot();
       if(!ready||probe?.ok===false)this.connected=false;
       return {...this.snapshot(),installed:true,detectedPath:appPath,channelReady:ready,version:probe?.version,code:probe?.ok===false?probe.code:undefined};
-    }catch(e){this.connected=false;return {...this.snapshot(),ok:false,code:e.message};}
+    }catch(e){if(stale())return this.snapshot();this.connected=false;return {...this.snapshot(),ok:false,code:e.message};}
   }
-  async choose(){return this.exclusive(async()=>{
+  async choose(){return this.exclusive(async signal=>{
     if(this.connected||this.runtime.managedPath)throw Error('DISCONNECT_FIRST');
     const appPath=await this.choosePath?.();if(!appPath)return {ok:true,cancelled:true};
     if(!await this.runtime.validate(appPath))throw Error('APP_NOT_FOUND');
-    this.save({...this.settings,appPath});return this.snapshot();
+    signal.throwIfAborted();this.save({...this.settings,appPath});return this.snapshot();
   });}
-  async open(input={}){return this.exclusive(async()=>{
-    if(input.confirmed!==true)throw Error('CONFIRM_LOCAL_CHANNEL_REQUIRED');
+  async open(input={}){
+    if(input.confirmed!==true)return {ok:false,code:'CONFIRM_LOCAL_CHANNEL_REQUIRED',attempted:false};
+    if(this.opening)return this.opening;
+    if(this.closing)return {ok:false,code:'DISCONNECTING',connected:false,attempted:false};
+    // Joining a room is not a request for a second conversation.
+    const reuse=input.reuseConnected===true&&this.connected;
+    if(reuse&&this.queue.running)return {...this.snapshot(),uncertain:false,reused:true,initialPromptSent:false};
+    const pending=this.exclusive(async signal=>{
+      this.probeId++;
+      if(reuse&&!this.uncertain){
+        let probe;
+        try{this.runtime.assertChannel?.();probe=await this.direct.status();}
+        catch(e){probe={ok:false,code:e.message};}
+        signal.throwIfAborted();
+        if(probe.ok)return {...this.snapshot(),reused:true,initialPromptSent:false};
+        this.connected=false;
+        if(probe.code==='LOGIN_REQUIRED')return {...this.snapshot(),ok:false,code:probe.code};
+      }
+      return this.openSession(signal);
+    });
+    this.opening=pending;
+    try{return await pending;}
+    finally{if(this.opening===pending)this.opening=null;}
+  }
+  async openSession(signal){
     if(this.loadError)throw Error(this.loadError);
-    const appPath=await this.runtime.discover(this.settings.appPath);if(!appPath)throw Error('APP_NOT_FOUND');
-    this.save({...this.settings,appPath});
-    await this.runtime.connect(appPath,{confirmed:true});
     this.connected=false;
+    this.direct.releaseWindow?.();
     try{
-    await this.direct.newWindow();
-    let probe;
-    const deadline=Date.now()+20000;
-    while(Date.now()<deadline){
-      probe=await this.direct.status();if(probe.ok){
-        this.uncertain=false;
-        this.save({...this.settings,conversationId:'',conversationTitle:'2CatPrice专用对话'});
-        this.connected=true;return {...this.snapshot(),version:probe.version};}
-      await this.wait(400);
+      const appPath=await this.runtime.discover(this.settings.appPath);
+      signal.throwIfAborted();
+      if(!appPath)throw Error('APP_NOT_FOUND');
+      this.save({...this.settings,appPath});
+      await this.runtime.connect(appPath,{confirmed:true},signal);
+      signal.throwIfAborted();
+      let probe;
+      const deadline=Date.now()+20000;
+      do{
+        probe=await this.direct.status();signal.throwIfAborted();
+        if(probe.ok)break;
+        if(probe.code==='LOGIN_REQUIRED')break;
+        await this.wait(400);signal.throwIfAborted();
+      }while(Date.now()<deadline);
+      if(!probe.ok)return {...this.snapshot(),ok:false,code:probe.code||'APP_RUNTIME_NOT_READY'};
+      const init=await this.beginConversation(signal);
+      signal.throwIfAborted();
+      if(!init.ok)return {...this.snapshot(),ok:false,stage:'initial-prompt',code:init.code||'INITIAL_PROMPT_FAILED',
+        attempted:init.attempted,initialPromptSent:false,questionSent:false};
+      this.connected=true;this.recapTurn=0;
+      return {...this.snapshot(),version:probe.version,initialPromptSent:!!init.initialPromptSent,reused:false};
+    }catch(e){
+      return {...this.snapshot(),ok:false,code:e.message,attempted:false};
+    }finally{
+      if(!signal.aborted&&!this.connected)this.direct.releaseWindow?.();
     }
-    return {...this.snapshot(),ok:false,code:probe?.code||'APP_RUNTIME_NOT_READY'};
-    }finally{if(!this.connected)await this.direct.endWindow().catch(()=>{});}
-  });}
-  async ready(){
+  }
+  async ready(signal=this.session.signal){
+    signal.throwIfAborted();
     if(!this.connected)throw Error('CONNECT_FIRST');
     if(this.runtime.assertChannel){try{this.runtime.assertChannel();return;}catch(e){this.connected=false;throw e;}}
-    if(await this.runtime.portState(this.settings.appPath)!=='ready'){this.connected=false;throw Error('CHANNEL_CLOSED');}
+    const ready=await this.runtime.portState(this.settings.appPath);
+    signal.throwIfAborted();
+    if(ready!=='ready'){this.connected=false;throw Error('CHANNEL_CLOSED');}
   }
-  async conversations(){return this.exclusive(async()=>{await this.ready();return this.direct.conversations();});}
+  async conversations(){return this.exclusive(async signal=>{await this.ready(signal);signal.throwIfAborted();return this.direct.conversations();});}
   async configure(input={}){
     // The dynamic template applies to the next question. A changed initial
     // prompt is only sent when a new conversation is created.
@@ -134,24 +198,29 @@ class DoubaoAppService{
       this.save(next);return this.snapshot();
     }catch(e){return {ok:false,code:e.message,attempted:false};}
   }
-  async create(){return this.exclusive(async()=>{
+  async create(){return this.exclusive(async signal=>{
     if(this.loadError)throw Error(this.loadError);
+    await this.ready(signal);
+    return this.beginConversation(signal);
+  });}
+  async beginConversation(signal){
+    signal.throwIfAborted();
     const initialPrompt=this.settings.initialPrompt;
-    await this.ready();
     this.uncertain=false;
     this.save({...this.settings,conversationId:'',conversationTitle:'2CatPrice专用对话'});
     if(!initialPrompt.trim())return {...this.snapshot(),created:false};
-    const result=await this.send(initialPrompt,{initial:true});
+    const result=await this.send(initialPrompt,{initial:true,signal});
     return {...result,stage:'initial-prompt',created:result.ok,initialPromptSent:result.ok};
-  });}
-  async select({id=''}={}){return this.exclusive(async()=>{
+  }
+  async select({id=''}={}){return this.exclusive(async signal=>{
     if(this.loadError)throw Error(this.loadError);
     if(id===''){
       this.uncertain=false;this.save({...this.settings,conversationId:'',conversationTitle:'2CatPrice专用对话'});
       return this.snapshot();
     }
     if(typeof id!=='string'||!/^\d{12,24}$/.test(id))throw Error('INVALID_CONVERSATION');
-    await this.ready();const result=await this.direct.conversation(id);if(!result.ok)return result;
+    await this.ready(signal);signal.throwIfAborted();
+    const result=await this.direct.conversation(id);signal.throwIfAborted();if(!result.ok)return result;
     this.uncertain=false;this.save({...this.settings,conversationId:id,conversationTitle:result.conversation.title});return this.snapshot();
   });}
   async ask(input={}){
@@ -203,7 +272,7 @@ class DoubaoAppService{
     const hint=readHint(result.reply);
     return hint?{ok:true,hint}:{ok:false,code:'MODEL_UNKNOWN'};
   }
-  async askNow(input={}){return this.exclusive(async()=>{
+  async askNow(input={}){return this.exclusive(async signal=>{
     const started=performance.now();
     if(this.loadError)throw Error(this.loadError);
     if(typeof input.prompt!=='string'||!input.prompt.trim()||input.prompt.length>16000)throw Error('INVALID_REQUEST');
@@ -220,7 +289,7 @@ class DoubaoAppService{
     const requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
       {recap,plainName:this.useLegacyAddress(this.settings)});
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
-    await this.ready();
+    await this.ready(signal);signal.throwIfAborted();
     const ordinary=input.liveReply&&!identify&&!input.discount&&!input.comparison&&!input.purchase&&Number.isSafeInteger(input.replyStartBy);
     const expired=()=>identify?!identify():ordinary?Date.now()>input.replyStartBy:
       (input.discount||input.comparison||input.purchase)&&Date.now()>=input.expiresAt;
@@ -230,13 +299,13 @@ class DoubaoAppService{
     // ID. Never clear that conversation between questions or replay its rules.
     let initialPromptSent=false;
     if(!this.settings.conversationId&&initialPrompt.trim()){
-      const init=await this.send(initialPrompt,{initial:true});
+      const init=await this.send(initialPrompt,{initial:true,signal});signal.throwIfAborted();
       if(!init.ok)return {...init,stage:'initial-prompt',questionSent:false,initialPromptSent:false};
       initialPromptSent=true;
       if(expired())return {...skipped,initialPromptSent};
     }
     this.receipt(input,'调用发送');
-    const result=await this.send(requestPrompt);
+    const result=await this.send(requestPrompt,{signal});signal.throwIfAborted();
     if(result.ok&&eligible)this.recapTurn=(this.recapTurn+1)%3;
     // The existing "remember an uninformative trim only" rule is a playback
     // decision, never a second version of the model's answer.
@@ -248,13 +317,17 @@ class DoubaoAppService{
       requestPrompt,messagePrompt:requestPrompt,initialPromptSent,questionSent:result.attempted!==false,
       endToEndMs:Math.round(performance.now()-started)};
   },{queued:true});}
-  async send(prompt,{initial=false}={}){
+  async send(prompt,{initial=false,signal=this.session.signal}={}){
+    signal.throwIfAborted();
     const started=performance.now();
     // Persist before sending: a crash must not turn into an automatic duplicate.
     this.uncertain=true;this.save();
     let result;
     try{result=await this.direct.ask({prompt,timeoutMs:45000,conversationId:this.settings.conversationId,isolateContext:false});}
     catch(e){result={ok:false,code:e.message,attempted:true};}
+    // A late receipt must never overwrite the ID or uncertainty flag of
+    // a later connection, even if the external sender ignored cancellation.
+    signal.throwIfAborted();
     if(result.ok&&!/^\d{12,24}$/.test(result.conversationId||''))result={...result,ok:false,code:'MISSING_RECEIPT',attempted:true};
     if(result.ok||result.attempted===false)this.uncertain=false;
     const next={...this.settings};
@@ -269,11 +342,28 @@ class DoubaoAppService{
     return {...result,endToEndMs:Math.round(performance.now()-started),settings:{...this.settings},uncertain:this.uncertain};
   }
   async acknowledge(){return this.exclusive(async()=>{this.uncertain=false;this.save();return this.snapshot();});}
-  async close(){return this.exclusive(async()=>{this.connected=false;await this.direct.close();const result=await this.runtime.disconnect();return {...result,ok:true,...this.snapshot()};});}
+  close(){
+    if(this.closing)return this.closing;
+    this.connected=false;this.opening=null;
+    this.queue.stop();
+    this.session.abort();this.session=new AbortController();
+    this.queue=new DoubaoRequestQueue(input=>this.askNow(input));
+    this.busy=false;
+    // Wait only for OS launch/cleanup, never for a question or its timeout.
+    // Do not race restoration against a startup which has already begun.
+    this.closing=Promise.resolve().then(async()=>{
+      let result;
+      try{await this.direct.close?.();}
+      finally{result=await this.runtime.disconnect();}
+      return {...result,...this.snapshot(),uncertain:false};
+    }).catch(error=>({...this.snapshot(),ok:false,code:error.message,uncertain:false}))
+      .finally(()=>{this.closing=null;});
+    return this.closing;
+  }
   async destroy(){
-    // No resends, no broadcasts. Only restore the app this service restarted.
-    await this.queue.stop();
-    this.connected=false;await this.direct.close();return this.runtime.disconnect();
+    const result=await this.close();
+    if(!result.ok)throw Error(result.code);
+    return result;
   }
 }
 module.exports={DoubaoAppService,addressLiveReply};

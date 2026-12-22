@@ -1,7 +1,7 @@
 'use strict';
 const {DoubaoAppService}=require('./doubao-app-service');
 function registerDoubao({ipcMain,getWindow,directory,app,choosePath,log,latestCommentId=()=>0,createClient=options=>new DoubaoAppService(options)}) {
-  let client,closing,quitReady=false,live,modelSession;
+  let client,closing,quitReady=false,live,modelSession,generation=0;
   const owned=()=>client||(client=createClient({directory,choosePath,log}));
   // Pricing may finish minutes after receipt. A later switch-on is not
   // permission to backfill an old supplement or a failed model lookup.
@@ -16,7 +16,7 @@ function registerDoubao({ipcMain,getWindow,directory,app,choosePath,log,latestCo
   // Existing quit tasks are synchronous. Hold only an owned Doubao cleanup,
   // without changing how the live/voice/account features shut down.
   app?.on('before-quit',event=>{
-    if(quitReady||!client?.runtime?.managedPath)return;
+    if(quitReady||!(client?.runtime?.managedPath||client?.opening||client?.closing))return;
     event.preventDefault();close().finally(()=>{quitReady=true;app.quit();});
   });
   for(const action of ['status','open','ask','close','choose','conversations','select','acknowledge','configure','create','knowledge','editKnowledge']) {
@@ -27,12 +27,18 @@ function registerDoubao({ipcMain,getWindow,directory,app,choosePath,log,latestCo
         const skip=beforeSwitch(input.liveCommentId,input.purchase?'买价':input.discount?'车况':input.comparison?'对比':'咨询');
         if(skip)return skip;
       }
-      const response=await owned()[action](input);
-      if(action==='open'&&response.connected){
-        modelSession={frame:wc.mainFrame,through:latestCommentId()};
-        log?.('车型识别已连接',{新窗口:true});
+      if(action==='close'){
+        generation++;modelSession=null;live=null;
       }
-      if(action==='close'||response?.connected===false)modelSession=null;
+      const before=generation;
+      const response=await owned()[action](input);
+      if(before!==generation&&['open','ask','create','select'].includes(action))
+        return {ok:false,connected:false,code:'LIVE_CANCELLED',ignored:true};
+      if(action==='open'&&response.connected&&(!response.reused||modelSession?.frame!==wc.mainFrame)){
+        modelSession={frame:wc.mainFrame,through:latestCommentId()};
+        log?.('车型识别已连接',{新窗口:false,新对话:!response.reused,初始化:!!response.initialPromptSent});
+      }
+      if(before===generation&&(action==='close'||response?.connected===false)){modelSession=null;live=null;}
       return response;
     });
   }

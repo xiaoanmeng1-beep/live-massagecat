@@ -92,6 +92,24 @@ test('报价在现有模板前读本条昵称：五个有效字符、跳过表�
     assert.equal(r.jobs[0].scene,'quote');assert.equal(r.jobs.length,1,'昵称和报价同句合成');
   }
 });
+test('旧金额模板、识别回填、常见款和同款重估首报均点名，已答后的同话题追问不再点名',async()=>{
+  for(const [extra,expected] of [
+    [{},true],[{recoveredModel:true},true],[{assumedModel:'途观L'},true],
+    [{reprice:{label:'途观L',continuation:false}},true],
+    [{reprice:{label:'途观L',continuation:true}},false],
+    [{supplement:{text:'那个人买呢',purchase:true,continuation:true}},false],
+    [{supplement:{text:'修过门'}},true]
+  ]){
+    const r=rig(()=>.99);
+    r.p.settings=()=>({templates:['{价格}。']});
+    r.cue('quote',{id:3,series:'途观L',low:3,high:4,name:'🌿小郑12345',...extra});
+    await turn();
+    assert.equal(r.jobs.length,1);
+    const text=r.jobs[0].text;
+    assert.equal(text.split('小郑123').length,expected?2:1,text);
+    assert.match(text,/途观L/);assert.match(text,/三(?:万)?到四万/);r.p.stop();
+  }
+});
 test('多笔报价各读自己的昵称，乱序备音和最新进房观众不串名',async()=>{
   const r=rig(()=>.8);r.p.settings=()=>({templates:['{车系}，{价格}。']});
   r.cue('welcome',{name:'刚来的观众'});

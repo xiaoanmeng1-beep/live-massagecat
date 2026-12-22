@@ -178,6 +178,7 @@
     bank.dataset.bank=scene;bank.setAttribute('aria-label',name);bank.querySelector('h3').textContent=name;
     const parts={nodes:new Map()};
     const detail=document.createElement('details'),summary=document.createElement('summary');summary.textContent='管理话术';detail.append(summary);
+    parts.detail=detail;
     for(const node of Array.from(bank.children).slice(1))detail.append(node);
     bank.append(detail);
     const info=document.createElement('p');info.className='voice-rule-hint';bank.querySelector('header').after(info);
@@ -189,7 +190,7 @@
       const refreshTitle=()=>{title.textContent=currentTemplates()===rules.templates?'自动接话示例 · 编辑后按自定义句子播':'自定义报价 · 每行一句'};
       ed.onchange=()=>{const v=ed.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
         if(!v.length||v.length>12||v.some(x=>x.length>90||!x.includes('{车系}')||!x.includes('{价格}'))){ed.value=currentTemplates().join('\n');note('每句都要有 {车系} 和 {价格}，最多 12 句。');return}prefs.templates=v;save();refreshTitle()};
-      parts.refreshTitle=refreshTitle;refreshTitle();label.append(title,ed);summary.after(label);
+      parts.templates=ed;parts.refreshTitle=refreshTitle;refreshTitle();label.append(title,ed);summary.after(label);
     }
     if(scene==='missing'){
       const select=document.createElement('select');select.setAttribute('aria-label','拦截原因');
@@ -204,6 +205,7 @@
     if(scene==='reply'&&window.ReplyManagement&&api.saveReply){
       const manager=document.createElement('div'),audio=document.createElement('details'),heading=document.createElement('summary');
       manager.id='replyManager';heading.textContent='逐条录音与 WAV 导入';
+      parts.audio=audio;
       audio.append(heading,parts.rows,parts.import.parentElement);detail.append(manager,audio);
       parts.groupView=window.ReplyManagement.replies(manager,{showAudio,clearAudio,commit:state=>{library=state;render()}});
     }
@@ -213,6 +215,60 @@
     target.dataset.target=scene;target.onclick=window.ButtonLoading.wrap(()=>append(scene));parts.target=target;el('DraftTargets').append(target);
     banks.set(scene,parts);el('Banks').append(bank);
   }
+  // Search the library, not just mounted rows: the missing-info selector
+  // hides other reasons. Keep the original editors, audio and ordering intact.
+  const search=el('Search'),results=el('SearchResults');
+  const searchKey=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
+  function showMatches(){
+    const query=searchKey(search.value);
+    results.replaceChildren();results.hidden=!query;
+    if(!query)return;
+    const add=(title,text,terms,jump)=>{
+      if(![title,text,...terms].some(value=>searchKey(value).includes(query)))return;
+      const item=document.createElement('button'),label=document.createElement('small');
+      item.type='button';label.textContent=title;item.append(label,text);
+      item.onclick=()=>{
+        search.value='';showMatches();
+        const target=jump();
+        if(!target)return;
+        panel.querySelector('.voice-search-hit')?.classList.remove('voice-search-hit');
+        target.classList.add('voice-search-hit');
+        if(target.tagName==='LI')target.tabIndex=-1;
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:'center'});
+        target.addEventListener('blur',()=>target.classList.remove('voice-search-hit'),{once:true});
+      };
+      results.append(item);
+    };
+    if(library)for(const [scene,b] of banks){
+      const ed=b.templates;
+      if(ed)ed.value.split('\n').forEach((line,i)=>add('估车报价 · 主句 '+(i+1),line,[],()=>{
+        b.detail.open=true;
+        const start=ed.value.split('\n').slice(0,i).reduce((total,s)=>total+s.length+1,0);
+        ed.setSelectionRange(start,start+line.length);return ed;
+      }));
+      for(const row of library.scenes[scene].rows){
+        const title=[names[scene],rules.reasonLabels[row.reason],row.groupTitle,
+          row.voiceGender==='female'?'女声':row.voiceGender==='male'?'男声':''].filter(Boolean).join(' · ');
+        add(title,row.text,row.commentRule?.keywords||[],()=>{
+          b.detail.open=true;
+          if(b.audio)b.audio.open=true;
+          if(b.reason&&b.reason.value!==row.reason){
+            b.reason.value=row.reason;renderBank(scene,b);
+          }
+          return b.nodes.get(row.id)?.li;
+        });
+      }
+    }
+    if(!results.childElementCount)results.textContent=library?'没有匹配的话术':'正在读取话术…';
+    results.scrollTop=0;
+  }
+  search.oninput=showMatches;
+  search.onkeydown=e=>{
+    if(!e.isComposing&&e.key==='Enter'){
+      e.preventDefault();results.querySelector('button')?.click();
+    }
+  };
   function buttons(){
     const ready=base()?library?.canClone&&chosen():library?.canGenerate&&el('Style').value.trim();
     el('Generate').disabled=busy||!!job||!ready||!el('Text').value.trim();
@@ -240,6 +296,7 @@
     el('Engine').textContent=(base()?library.canClone:library.canGenerate)?(warmState||'本机 Qwen3 · 离线生成'):'本机未安装所选的生成引擎。已有语音可直接播放，也可导入其他电脑生成的 WAV。';
     el('Draft').hidden=!library.draft;el('DraftText').textContent=library.draft?.text||'';
     for(const [scene,b] of banks)renderBank(scene,b);
+    showMatches();
   }
   function renderBank(scene,b){
     const all=library.scenes[scene].rows,reason=b.reason?.value;
@@ -311,8 +368,16 @@
   let announcedRoom='';
   function announceRoom(){const room=player.auto&&library?player.room:'';
     if(room!==announcedRoom){announcedRoom=room;progress?.reset();api.boardVoice({type:'room',room})}}
-  el('Auto').onchange=()=>{player.setAuto(el('Auto').checked);announceRoom();if(player.auto)warm();else api.endLiveVoices();
+  function setAuto(on){
+    el('Auto').checked=on;
+    if(player.auto===on)return;
+    player.setAuto(on);announceRoom();if(player.auto)warm();else api.endLiveVoices();
     note(player.auto?(player.room?'自动播报已开启。':'已开启，等待直播间进入采集状态。'):'自动播报已关闭。')};
+  el('Auto').onchange=()=>setAuto(el('Auto').checked);
+  window.enableLiveVoice=current=>{
+    if(library)setAuto(true);
+    else void libraryReady.then(()=>{if(library&&current())setAuto(true)});
+  };
   function sync(s){player.live(rules.livePlaybackRoom(s,player.room));announceRoom()}
   api.onLiveStatus(s=>{statusEpoch++;sync(s)});
   api.getLiveStatus().then(s=>{if(!statusEpoch)sync(s)}).catch(()=>{});
@@ -323,7 +388,7 @@
   });
   const timer=setInterval(()=>{player.tick();if(job)drawJob();if(progress&&!progressCard.hidden)progress.draw()},1000);
   window.addEventListener('pagehide',()=>{clearInterval(timer);player.setAuto(false);announceRoom();for(const slot of widgets.keys())clearAudio(slot);observer.disconnect();api.endLiveVoices()},{once:true});
-  buttons();api.getVoices().then(state=>{if(!state?.scenes)return;library=state;
+  buttons();const libraryReady=api.getVoices().then(state=>{if(!state?.scenes)return;library=state;
     // An explicitly imported script revision replaces an older local template override once.
     // Subsequent edits in this window remain authoritative until another approved import.
     if(state.quoteTemplatesRevision&&state.quoteTemplatesRevision!==prefs.quoteTemplatesRevision&&state.quoteTemplates?.length){

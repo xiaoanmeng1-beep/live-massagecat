@@ -409,6 +409,13 @@ async function connectDouyinBridgeFromForm() {
     if(attempt!==liveConnectAttempt)return;
     liveConnectOperation=null;
     renderDouyinBridgeStatus(status);
+    // Only this accepted user action enables playback and replies. A bridge
+    // heartbeat/reconnect must not turn a manually disabled switch back on.
+    if(status?.captureRequested){
+      const current=()=>attempt===liveConnectAttempt;
+      window.enableLiveVoice?.(current);
+      void window.enableLiveDoubao?.(current);
+    }
   } catch (error) {
     if(attempt!==liveConnectAttempt||error.code==='LIVE_CONNECT_CANCELLED')return;
     // Issue cancellation now, before allowing a new click. Never apply the
@@ -429,6 +436,7 @@ async function connectDouyinBridgeFromForm() {
 
 async function disconnectDouyinBridgeFromForm() {
   const attempt=++liveConnectAttempt;
+  window.cancelLiveDoubaoStart?.();
   liveConnectOperation?.cancel();liveConnectOperation=null;liveConnectError='';
   connectDouyinBridgeButton.disabled=false;
   const operation=window.LiveConnectWait.createScope();
