@@ -178,12 +178,21 @@ function breath(a,b){
   // formats force two Web Audio sources. Only separate turns use the slider.
   if((a.nameOnly&&b.scene==='welcome')||b.join)return .14;
   if(Number.isFinite(b.gapMs))return a.interrupted?0:b.gapMs/1000;
-  if(a.gender&&b.gender&&a.gender!==b.gender)return .57;
-  if(a.group&&a.group===b.group&&a.scene==='intro'&&b.scene==='intro')return .30;
-  if(b.afterQuote)return .31;
-  if(a.scene==='quote'&&b.scene==='quote')return .36;
-  if(a.scene==='comment'||b.scene==='comment')return .45;
-  return .48;
+  let gap;
+  if(a.gender&&b.gender&&a.gender!==b.gender)gap=.57;
+  else if(a.group&&a.group===b.group&&a.scene==='intro'&&b.scene==='intro')gap=.30;
+  else if(b.afterQuote)gap=.31;
+  else if(a.scene==='quote'&&b.scene==='quote')gap=.36;
+  else if(a.scene==='comment'||b.scene==='comment')gap=.45;
+  else gap=.48;
+  // Optional small human-timing variation from the realism layer. A manual
+  // slider value is never changed; without the hook the base stays exact.
+  const jitter=VoicePlayer.breathJitter;
+  if(typeof jitter==='function'){
+    const delta=Number(jitter(a,b));
+    if(Number.isFinite(delta))gap=Math.max(.12,gap+delta);
+  }
+  return gap;
 }
 // All live clips share the same clock and decoding cache. Keep auditions
 // on their own context so a broadcast sink can never inherit a preview.
@@ -234,7 +243,7 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
   try{ctx=device(!scene)}catch{return htmlWav(bytes,done,onPlaying,scene,flow)}
   const nextStart=()=>handoffs.get(ctx)||0;
   const smooth=flow&&flow.enabled!==false;
-  let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify,untrack;
+  let stopped=false,ended=false,src,gain,fallback,startedAt,attack,end,release,notify,untrack,rate=1;
   let clip;
   function dispose(){untrack?.();clearTimeout(notify);if(src)src.onended=null;src?.disconnect();gain?.disconnect()}
   function stop(handoff=false){
@@ -245,7 +254,7 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
     const now=ctx.currentTime;
     if(now<=startedAt||now>=end){src.stop();dispose();return}
     markCut(flow);
-    const offset=handoff?handoffOffset(src.buffer,now-startedAt+clip.offset,!!smooth):0;
+    const offset=handoff?handoffOffset(src.buffer,(now-startedAt)*rate+clip.offset,!!smooth):0;
     const cut=now+Math.max(.008,offset),until=Math.min(end,cut+.045);
     handoffs.set(ctx,Math.max(nextStart(),until+(handoff&&smooth ? .075 : 0)));
     if(until>=end)return; // The scheduled natural release is already close.
@@ -265,9 +274,17 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
     [clip,,destination]=await Promise.all([smooth?prepared(ctx,bytes):decode(ctx,bytes,false),
       ctx.state==='running'?null:ctx.resume(),VoicePlayer.outputRoute?.context(ctx,!!scene)]);
     if(stopped)return;
-    const {buffer,duration,offset,level,lead,tail}=clip;
+    const {buffer,duration,offset,lead,tail}=clip;
+    // Optional per-playback level variation supplied by the realism chain;
+    // absent (tests/older runtimes), this is exactly the original level.
+    const level=clip.level*(VoicePlayer.playGain?.()||1);
+    // Optional tiny per-play speed/pitch variation from the realism layer;
+    // without the hook this is exactly 1 and every existing timing is intact.
+    rate=Math.max(.97,Math.min(1.03,Number(VoicePlayer.playRate?.())||1));
+    const playDuration=duration/rate;
     if(!buffer.duration||ctx.state!=='running')throw Error('播放设备未就绪');
     src=ctx.createBufferSource();gain=ctx.createGain();src.buffer=buffer;
+    if(rate!==1&&src.playbackRate)src.playbackRate.value=rate;
     src.connect(gain);gain.connect(destination||ctx.destination);
     startedAt=Math.max(nextStart(),ctx.currentTime+Math.max(.012,(htmlUntil-performance.now())/1000));
     const prior=flow?.clock.last;
@@ -276,15 +293,15 @@ VoicePlayer.playWav=function(bytes,done,onPlaying,scene,flow){
       const endOnClock=prior.ctx===ctx?prior.end:ctx.currentTime+(prior.end-prior.ctx.currentTime);
       startedAt=Math.max(startedAt,endOnClock+breath(prior,flow)-lead);
     }
-    end=startedAt+duration;
-    attack=Math.min(.012,duration/4);release=Math.min(.030,duration/4);
+    end=startedAt+playDuration;
+    attack=Math.min(.012,playDuration/4);release=Math.min(.030,playDuration/4);
     const g=gain.gain;
     g.setValueAtTime(0,startedAt);g.linearRampToValueAtTime(level,startedAt+attack);
     g.setValueAtTime(level,end-release);g.linearRampToValueAtTime(0,end);
     src.onended=()=>{
       ended=true;dispose();
       if(stopped)return;
-      markEnd(flow,scene,ctx,end-tail);
+      markEnd(flow,scene,ctx,end-tail/rate);
       done();
     };
     if(smooth){

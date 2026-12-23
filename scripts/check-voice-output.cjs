@@ -1,5 +1,5 @@
 'use strict';
-// Isolated, muted Electron test. Vendor installer IPC is stubbed; the route
+// Isolated, muted Electron test. The audio setup IPC is stubbed; the route
 // uses silent PCM and real Electron sinks when the host provides one.
 const {app,BrowserWindow,ipcMain}=require('electron');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
@@ -10,19 +10,19 @@ app.setPath('userData',tmp);app.dock?.hide();
 app.on('window-all-closed',()=>{}); // The second platform uses a fresh window/session.
 app.whenReady().then(async()=>{
   const source=fs.readFileSync(path.join(root,'preload.js'),'utf8');
-  let win,opened=0,present=false,installer;
+  let win,setupCalls=0,releaseSetup=null,platformNow='darwin',virtualDrivers=[];
   const lib=new VoiceLibrary(tmp);lib.warm=async()=>{};
   lib.import(wav(tmp,'静音路由测试',1.1),'intro');
   registerVoiceIpc(ipcMain,lib,()=>win,{});
-  ipcMain.handle('audio-driver:install',()=>{opened++;return new Promise(resolve=>{installer=resolve})});
-  ipcMain.handle('audio-driver:status',()=>({present}));
-  ipcMain.handle('audio-driver:website',()=>{throw Error('not expected')});
+  ipcMain.handle('audio-driver:status',()=>({platform:platformNow,virtual:virtualDrivers,present:virtualDrivers.length>0}));
+  ipcMain.handle('audio-driver:setup',()=>{setupCalls++;return new Promise(resolve=>{releaseSetup=resolve})});
   for(const [,key] of source.matchAll(/ipcRenderer\.invoke\('([^']+)'/g))
     if(!/^(?:voice|audio-driver):/.test(key))ipcMain.handle(key,()=>[]);
   const errors=[];
   for(const platform of ['darwin','win32']){
-    present=false;
-    const label=platform==='darwin'?'BlackHole 2ch':'CABLE Input (VB-Audio Virtual Cable)';
+    platformNow=platform;setupCalls=0;releaseSetup=null;
+    const virtualLabel=platform==='darwin'?'BlackHole 2ch':'VB-CABLE';
+    virtualDrivers=[virtualLabel];
     const preload=path.join(tmp,platform+'.js');
     fs.writeFileSync(preload,source.replace('platform:process.platform,',"platform:'"+platform+"',"));
     win=new BrowserWindow({show:false,width:920,height:760,webPreferences:{preload,partition:'test-'+platform,backgroundThrottling:false}});
@@ -52,9 +52,8 @@ app.whenReady().then(async()=>{
           !['default','communications',''].includes(d.deviceId));
         window.outputId=sink?.deviceId||'simulated';
         window.simulate=async function(connected){
-          const list=[{deviceId:'default',label:'Default - Speakers',groupId:'hardware'},
-            {deviceId:'local',label:'Speakers',groupId:'hardware'}];
-          if(connected)list.push({deviceId:outputId,label:`+JSON.stringify(label)+`,groupId:'test-route'});
+          const list=[{deviceId:'default',label:'Default - Speakers',groupId:'hardware'}];
+          if(connected)list.push({deviceId:outputId,label:'USB Audio Device',groupId:'usb-audio'});
           route.media={enumerateDevices:async()=>list.map(d=>({...d,kind:'audiooutput'}))};
           await voiceOutputRefresh.onclick();
         }
@@ -76,24 +75,27 @@ app.whenReady().then(async()=>{
       }
     }
     await load();
-    const count=opened;
-    await wait('!voiceDriverInstall.hidden');
+    // Old virtual driver is reported by status, so one-click setup is offered.
+    await wait('!voicePhysicalSetup.hidden');
     assert.ok(await run("!voiceOutput.value && voiceMonitorControl.hidden && !voiceAuto.checked"));
-    await capture('install');
-    await run("voiceDriverInstall.click();voiceDriverInstall.click();true");
-    await wait("voiceDriverInstall.disabled && voiceDriverInstall.getAttribute('aria-busy')==='true'");
-    assert.equal(opened,count+1);
-    installer({status:'failed',message:'临时失败'});await wait("!voiceDriverWebsite.hidden&&!voiceDriverInstall.disabled");
-    await run("voiceDriverInstall.click();true");await wait('voiceDriverInstall.disabled');
-    assert.equal(opened,count+2);
-    installer({status:'opened'});await wait('!voiceDriverInstall.disabled&&voiceOutputHint.textContent.includes("安装")');
-    present=true;await run('voiceOutputRefresh.onclick()');
-    assert.ok(await run('voiceDriverInstall.hidden&&!voiceOutput.value'));
+    assert.match(await run('voiceOutputHint.textContent'),/检测到虚拟声卡/);
+    assert.ok(await run("document.querySelector('#voiceOutputRow .voice-help[aria-label=\"直播输出操作说明\"]').title.includes('直播伴侣')"));
+    await capture('setup');
+    await run("voicePhysicalSetup.click();voicePhysicalSetup.click();true");
+    await wait('voicePhysicalSetup.disabled');
+    assert.equal(setupCalls,1);
+    virtualDrivers=[];releaseSetup({status:'done',removed:[virtualLabel],restartRequired:platform==='win32'});
+    await wait("!voicePhysicalSetup.disabled&&voiceOutputHint.textContent.includes('已卸载')");
+    assert.ok(await run('!voiceRealismControl.hidden&&voiceRealism.checked'));
+    // A physical output appears after the virtual cable is gone.
     await run('simulate(true)');
-    assert.ok(await run('voiceDriverInstall.hidden&&!voiceOutput.value&&voiceOutputHint.textContent.includes("已检测到")'));
     await run("voiceOutput.value=outputId;voiceOutput.dispatchEvent(new Event('change'));route.pending");
-    assert.ok(await run('!voiceMonitorControl.hidden&&!voiceMonitor.checked'));
-    assert.match(await run('voiceOutputHint.textContent'),platform==='darwin'?/BlackHole 2ch/:/CABLE Output/);
+    await wait('!voiceMonitorControl.hidden&&voiceOutputHint.textContent.includes("直播伴侣")');
+    assert.ok(await run('voicePhysicalSetup.hidden'));
+    await run("voicePlan.value='b';voicePlan.dispatchEvent(new Event('change'));route.pending");
+    await wait('voiceOutputHint.textContent.includes("声卡 B")');
+    await run("voicePlan.value='a';voicePlan.dispatchEvent(new Event('change'));route.pending");
+    await wait('voiceOutputHint.textContent.includes("采集扬声器")');
     await run('voiceMonitor.click();route.pending');await capture('chosen');
     if(await run("outputId!=='simulated'")){
       await run(`(async()=>{
@@ -107,7 +109,7 @@ app.whenReady().then(async()=>{
       await run('simulate(false)');
       await wait("voiceOutputHint.textContent.includes('暂用系统默认') && [...route.targets.values()].every(r=>!r.tap&&!r.node.sinkId)");
       await wait('receipts===1');await run('stopClip();true');
-      console.log(platform,'silent PCM: real sink, monitor and fallback OK (simulated driver label)');
+      console.log(platform,'silent PCM: real sink, monitor and fallback OK');
     }else await run('simulate(false)');
     await capture('lost');
     await run('simulate(true)');
@@ -119,7 +121,7 @@ app.whenReady().then(async()=>{
     assert.ok(await run("voiceMonitorControl.hidden&&!voiceAuto.checked&&voiceGapValue.textContent==='自动'"));
     errors.push(...await run('routeErrors'));
     win.destroy();
-    console.log(platform,'PASS: separate install, failure/retry, manual selection, unplug/replug, persistence');
+    console.log(platform,'PASS: one-click physical setup, manual selection, unplug/replug, persistence');
   }
   assert.deepEqual(errors,[]);
   app.exit(0);

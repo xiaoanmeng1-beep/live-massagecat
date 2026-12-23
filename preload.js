@@ -68,8 +68,7 @@ contextBridge.exposeInMainWorld('desktop', {
   audioDriver:['darwin','win32'].includes(process.platform)?{
     platform:process.platform,
     status:()=>ipcRenderer.invoke('audio-driver:status'),
-    install:()=>ipcRenderer.invoke('audio-driver:install'),
-    website:()=>ipcRenderer.invoke('audio-driver:website')
+    setup:()=>ipcRenderer.invoke('audio-driver:setup')
   }:null,
   doubao:{status:()=>ipcRenderer.invoke('doubao:status'),open:input=>ipcRenderer.invoke('doubao:open',input),
     live:enabled=>ipcRenderer.invoke('doubao:live',enabled),

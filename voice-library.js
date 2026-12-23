@@ -19,6 +19,11 @@ const defaults=()=>({version:1,draft:null,scenes:Object.fromEntries(scenes.map(s
   mode:'sequence',enabled:true,rows:[]
 }]))});
 const validID=id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+// Live playback never reuses one fixed sampling seed. Each utterance ID gets
+// its own seed derived from a per-process salt, so repeated lines do not
+// replay an identical waveform while the same request stays idempotent.
+const liveSeedSalt=require('node:crypto').randomBytes(4).readUInt32LE(0);
+const liveSeed=(id,text)=>createHash('sha256').update(liveSeedSalt+'\0'+id+'\0'+text).digest().readUInt32LE(0);
 // One execution budget per live quote. It follows the active attempt across
 // requeues and quality retries, but never runs while waiting for a lane.
 function quoteBudget(ms,cancel,onDispatch){
@@ -522,7 +527,7 @@ class VoiceLibrary{
     const opts=this.options(p,true),quoteF=p.scene==='quote'&&this.supportsDirection(opts);
     const verbatim=p.verbatim===true&&(p.scene==='quote'||p.scene==='reply');
     const kind=verbatim?'doubao':p.scene==='quote'?'quote':p.scene==='comment'?'nickname':p.scene==='reply'?'reply':'salutation';
-    const {text,seed}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt);if(!text)throw Error('请填写可朗读的文字');
+    const {text}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt);if(!text)throw Error('请填写可朗读的文字');
     if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&!this.isMaleB(this.reference)&&['missing','comment'].includes(p.scene))opts.refText='';
     this.transient.add(p.id);
     const fresh=p.scene==='reply'&&p.viewerReply===true&&Number.isSafeInteger(p.replyStartBy);
@@ -538,7 +543,7 @@ class VoiceLibrary{
       Number.isFinite(deadline)?setTimeout(()=>this.cancelLive(p.id),Math.max(0,deadline-Date.now())):null;
     timer?.unref();
     try{
-      const req={...opts,id:p.id,text,seed,clean:true};
+      const req={...opts,id:p.id,text,seed:liveSeed(p.id,text),clean:true};
       if(kind==='quote'&&typeof p.quoteDelivery==='string'&&quoteDeliveries.has(p.quoteDelivery))
         req.quoteDelivery=p.quoteDelivery;
       if(Number.isFinite(deadline))req.deadline=deadline;

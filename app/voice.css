@@ -47,12 +47,14 @@
 #voiceOutputRow:not([hidden]){display:grid;gap:6px;min-width:0}
 #voiceOutputRow [hidden]{display:none}
 #voiceOutputRow .voice-output-line{display:grid;align-items:center;gap:7px;grid-template-columns:auto minmax(0,1fr) auto;font-size:13px}
-#voicePanel #voiceOutput{padding:5px 7px;text-overflow:ellipsis}
+#voicePanel #voiceOutput,#voicePanel #voicePlan{padding:5px 7px;text-overflow:ellipsis}
 #voiceOutputRow .voice-output-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px}
-#voicePanel #voiceMonitorControl{font-size:12px;gap:6px;font-weight:500}
+#voicePanel #voiceMonitorControl,#voicePanel #voiceRealismControl{font-size:12px;gap:6px;font-weight:500}
 #voiceOutputHint{font-size:12px;line-height:1.5;flex:1 1 140px;overflow-wrap:anywhere;color:#395965}
 #voiceOutputHint.warning{color:#a32921}
-#voicePanel #voiceDriverInstall{color:#135b57;background:#e5f7f4;border-color:#91c8c3}
+#voicePanel #voicePhysicalSetup{color:#135b57;background:#e5f7f4;border-color:#91c8c3}
+#voicePanel .voice-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:4px;border-radius:50%;background:#dce9ed;color:#2c5563;font-size:11px;font-weight:700;line-height:1;cursor:help;vertical-align:middle;user-select:none}
+#voicePanel .voice-help:hover{background:#14665c;color:#fff}
 #voicePanel .voice-audio{display:block;width:100%;min-width:0;height:36px;margin:5px 0}
 #voiceJob:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
 #voiceJobBar{width:70px;accent-color:#235969}

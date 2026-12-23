@@ -13,9 +13,13 @@ function read(store){
   try{
     const saved=JSON.parse(store.getItem(key));
     if(typeof saved?.id==='string'&&typeof saved.label==='string')
-      return {id:saved.id,label:saved.label,monitor:saved.monitor===true};
+      return {id:saved.id,label:saved.label,monitor:saved.monitor===true,realism:saved.realism!==false,
+        plan:saved.plan==='b'?'b':'a'};
   }catch{}
-  return {id:'',label:'',monitor:false};
+  // Realism defaults on: newly installed builds should not broadcast a
+  // digitally silent, perfectly bandwidth-limited signal. Plan A (physical
+  // output + companion speaker capture) is the zero-hardware default.
+  return {id:'',label:'',monitor:false,realism:true,plan:'a'};
 }
 function find(outputs,pref){
   if(!pref.id)return null;
@@ -32,8 +36,8 @@ async function setSink(device,id){
 }
 
 class VoiceOutput{
-  constructor({media,store,platform,render=()=>{},makeAudio=()=>new Audio()}){
-    Object.assign(this,{media,store,platform,render,makeAudio});
+  constructor({media,store,platform,render=()=>{},makeAudio=()=>new Audio(),realism=globalThis.VoiceRealism,realismOptions}){
+    Object.assign(this,{media,store,platform,render,makeAudio,realismFactory:realism,realismOptions});
     this.pref=read(store);
     this.outputs=[];
     this.targets=new Map();
@@ -67,13 +71,28 @@ class VoiceOutput{
   choose(id){
     const device=this.outputs.find(d=>d.deviceId===id);
     if(id&&!device)return this.refresh();
-    this.save({id,label:device?.label||'',monitor:this.pref.monitor});
+    this.save({id,label:device?.label||'',monitor:this.pref.monitor,realism:this.pref.realism!==false,plan:this.pref.plan==='b'?'b':'a'});
     return this.reconcile(true);
   }
   listen(value){
     this.save({...this.pref,monitor:!!value});
     return this.reconcile();
   }
+  // Toggle microphone/room coloration on already-running contexts without
+  // touching the queue, the sink or the current clip.
+  realism(value){
+    this.save({...this.pref,realism:!!value});
+    for(const r of this.targets.values())r.chain?.setEnabled?.(!!value);
+    return this.pending;
+  }
+  // Wiring guide only: A = companion captures the speaker; B = USB sound
+  // card looped into a real microphone input. Playback routing is identical
+  // (the selected physical output); this preference changes the guidance.
+  plan(value){
+    this.save({...this.pref,plan:value==='b'?'b':'a'});
+    return this.pending;
+  }
+  isVirtual(d){return loopback(d?.label||'')}
   save(pref){
     this.pref=pref;
     try{this.store.setItem(key,JSON.stringify(pref));this.unsaved=false}
@@ -137,7 +156,19 @@ class VoiceOutput{
     await this.ready;
     if(!this.targets.has(ctx)){
       const bus=ctx.createGain();
-      bus.connect(ctx.destination);
+      // Realism sits between the mixed bus and the sink. The local monitor
+      // taps the processed side so what is heard locally matches the stream.
+      let chain=null;
+      if(this.pref.realism!==false&&typeof this.realismFactory?.create==='function'){
+        try{chain=this.realismFactory.create(ctx,{live,enabled:true,...(this.realismOptions||{})})}catch{chain=null}
+      }
+      if(chain?.input&&chain?.output){
+        bus.connect(chain.input);
+        chain.output.connect(ctx.destination);
+      }else{
+        chain=null;
+        bus.connect(ctx.destination);
+      }
       const ended=()=>{if(ctx.state==='closed')this.release(ctx)};
       const lost=()=>{
         // Chromium can suspend a running context before devicechange fires.
@@ -150,7 +181,7 @@ class VoiceOutput{
       };
       ctx.addEventListener?.('statechange',ended);
       ctx.addEventListener?.('error',lost);
-      this.targets.set(ctx,{node:ctx,live,bus,ended,lost});
+      this.targets.set(ctx,{node:ctx,live,bus,chain,tapSource:chain?chain.output:bus,ended,lost});
       this.reconcile();
     }
     await this.pending;
@@ -174,7 +205,7 @@ class VoiceOutput{
       if(r.tap!==tap)return;
       if(r.bus){
         tap.target=r.node.createMediaStreamDestination();
-        r.bus.connect(tap.target);
+        (r.tapSource||r.bus).connect(tap.target);
         tap.connected=true;
         audio.srcObject=tap.target.stream;
       }else audio.srcObject=r.node.captureStream();
@@ -192,7 +223,7 @@ class VoiceOutput{
     r.tap=null;
     // A failed or already detached monitor must not disconnect the main
     // destination or reject subsequent output changes.
-    if(tap.connected)try{r.bus.disconnect(tap.target)}catch{}
+    if(tap.connected)try{(r.tapSource||r.bus).disconnect(tap.target)}catch{}
     const stream=tap.target?.stream||tap.audio?.srcObject;
     if(tap.audio){
       tap.audio.pause();
@@ -205,6 +236,7 @@ class VoiceOutput{
     if(!r)return;
     this.targets.delete(node);
     this.stopTap(r);
+    r.chain?.dispose?.();
     if(r.bus){
       node.removeEventListener?.('statechange',r.ended);
       node.removeEventListener?.('error',r.lost);
