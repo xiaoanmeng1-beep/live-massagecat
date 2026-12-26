@@ -4,7 +4,7 @@
 // Cached facts stay together; generated identities never enter live_comments.
 const {boardPhoto}=require('./vehicle-photos');
 const {compatibleModel}=require('./app/provider-power');
-const DEFAULTS=Object.freeze({idleSeconds:60,intervalSeconds:30});
+const DEFAULTS=Object.freeze({enabled:true,idleSeconds:60,intervalSeconds:30});
 const nicknameCharacters=Array.from('小大阿安乐木禾米豆果茶川山海云星雨风月日晨晚南北东西游林叶花草竹石田白青蓝红橙紫金玉明宁远初夏秋冬春暖晴雪飞平和新一七九子可文宇辰墨言心向念多圆方元景知松柏柳江河湖泉森朵鹿鱼舟光悦然');
 const nicknameDigits=Array.from('0123456789');
 function nickname(random=Math.random){
@@ -52,7 +52,7 @@ class IdleCacheQuotes {
   constructor({board,readCache,settings=DEFAULTS,now=Date.now,random=Math.random,
     setTimer=setTimeout,clearTimer=clearTimeout,log=()=>{}}){
     Object.assign(this,{board,readCache,now,random,setTimer,clearTimer,log});
-    this.settings={...settings};this.room='';this.timer=null;this.sequence=0;
+    this.settings={...DEFAULTS,...settings};this.room='';this.timer=null;this.sequence=0;
     this.lastCommentAt=0;this.lastQuoteAt=null;this.retryAt=0;
   }
   cancelTimer(){if(this.timer!==null)this.clearTimer(this.timer);this.timer=null;}
@@ -65,16 +65,22 @@ class IdleCacheQuotes {
     if(!this.room||String(room)!==this.room)return;
     this.lastCommentAt=this.now();this.retryAt=0;this.schedule();
   }
-  configure(settings){this.settings={...settings};this.retryAt=0;this.schedule();}
+  configure(settings){
+    const wasEnabled=this.settings.enabled;
+    this.settings={...this.settings,...settings};
+    // Time spent with the feature off does not count towards the first interval.
+    if(!wasEnabled&&this.settings.enabled){this.lastCommentAt=this.now();this.lastQuoteAt=null;}
+    this.retryAt=0;this.schedule();
+  }
   due(){return Math.max(this.lastCommentAt+this.settings.idleSeconds*1000,
     this.lastQuoteAt===null?0:this.lastQuoteAt+this.settings.intervalSeconds*1000,this.retryAt);}
   schedule(){
-    this.cancelTimer();if(!this.room)return;
+    this.cancelTimer();if(!this.room||!this.settings.enabled)return;
     this.timer=this.setTimer(()=>{this.timer=null;this.tick();},Math.max(1,this.due()-this.now()));
     this.timer?.unref?.();
   }
   tick(){
-    if(!this.room)return;
+    if(!this.room||!this.settings.enabled)return;
     if(this.now()<this.due()){this.schedule();return;}
     try{
       // Never queue fake work behind real viewers or a still-speaking main card.

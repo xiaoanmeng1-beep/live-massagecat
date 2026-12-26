@@ -14,18 +14,8 @@
 .garage-cat-layer canvas:focus-visible {outline:2px dashed #138d87;outline-offset:-2px;border-radius:9px}
 .garage-cat-settings {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:center;font-size:12px;
   padding-bottom:10px;border-bottom:1px solid var(--line)}
-.garage-cat-toggle {display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:600;cursor:pointer}
-#garageCatEnabled {
-  appearance:none;flex:none;box-sizing:border-box;width:36px;height:21px;padding:3px;margin:0;
-  border:0;border-radius:20px;background:#687982;cursor:pointer;
-}
-#garageCatEnabled::before {
-  content:"";display:block;width:15px;height:15px;background:white;border-radius:50%;
-  box-shadow:0 1px 3px #27465155;
-}
-#garageCatEnabled:checked {background:#14665c}
-#garageCatEnabled:checked::before {transform:translateX(15px)}
-#garageCatEnabled:focus-visible {outline:2px solid #235969;outline-offset:3px}
+.estimate-hint {color:#4a646e;font-size:11px;font-weight:400}
+#estimateHint {margin-left:4px}
 #garageCatSizing {display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) 3em auto;gap:7px}
 #garageCatSize {min-width:0;width:100%;margin:0;accent-color:#14665c}
 #garageCatSizeValue {text-align:center;font-variant-numeric:tabular-nums}
@@ -35,3 +25,39 @@
   color:#1b5669;background:#ffffff9e;border:1px solid #85b3c9;border-radius:7px;cursor:pointer}
 #garageCatReset:hover:not(:disabled) {background:#fff}
 #garageCatReset:disabled {cursor:default}
+
+/* The existing single-line queue is the only surface the signal occupies. */
+#estimateSignal {
+  display:inline-flex;align-items:center;gap:.38em;margin-right:auto;min-width:max-content;flex:none;
+  font-size:clamp(11px,2.35cqi,16px);font-weight:650;line-height:1.35;
+  color:#174f80;background:#e3f2ff;border-radius:2em;padding:.22em .68em;
+  white-space:nowrap;pointer-events:none;
+}
+#estimateSignal:not([hidden])~#queueEmpty {display:none}
+#estimateStage {flex:none}
+#estimateSeries {overflow:hidden;text-overflow:ellipsis;max-width:min(7em,26cqi)}
+#estimateSeries:not(:empty)::before {content:'·';margin-right:.38em}
+#estimateSeries:empty {display:none}
+#estimateSignal svg {width:1.1em;height:1.1em;flex:none;fill:none;stroke:currentColor;
+  stroke-linecap:round;stroke-linejoin:round;stroke-width:2.3}
+#estimateSignal path {display:none}
+#estimateSignal .signal-note,
+[data-estimate=calculate] #estimateSignal .signal-dial,
+[data-estimate=present] #estimateSignal .signal-tick {display:block}
+[data-estimate=calculate] #estimateSignal .signal-note,
+[data-estimate=present] #estimateSignal .signal-note {display:none}
+[data-estimate=calculate] #estimateSignal {background:#fff1d6;color:#85420a}
+[data-estimate=present] #estimateSignal {background:#ccf6e8;color:#075a49}
+@container (max-width:520px) {
+  #estimateSignal:has(~#boardQueue:not([hidden])) #estimateSeries {display:none}
+}
+@container (max-width:340px) {
+  #estimateSignal {padding-inline:.4em}
+  #estimateSignal:has(~#boardQueue:not([hidden])) svg {display:none}
+}
+@media (prefers-reduced-motion:no-preference) {
+  [data-estimate=calculate] #estimateSignal svg {animation:estimate-turn 1.14s linear infinite}
+  [data-estimate=present] #boardCurrent .quote-amount {animation:estimate-highlight 2.25s ease both}
+}
+@keyframes estimate-turn {to {transform:rotate(360deg)}}
+@keyframes estimate-highlight {0%,100% {color:inherit} 35%,65% {color:#05705d}}

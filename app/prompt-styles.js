@@ -1,4 +1,5 @@
 'use strict';
+(()=>{
 // 文案风格预设：设置界面的「文案风格」下拉框切换，切换后填入「初始提示词」文本框。
 // 业务硬规则（报价口径、事故折价、不串人、车型识别、初始化）每份风格都必须保留，只换「说话腔调」。
 
@@ -41,4 +42,6 @@ ${BUSINESS_RULES}`
   }
 ];
 
-module.exports = { PROMPT_STYLES, BUSINESS_RULES };
+if(typeof module!=='undefined'&&module.exports)module.exports={PROMPT_STYLES,BUSINESS_RULES};
+else window.DoubaoPromptStyles=PROMPT_STYLES;
+})();

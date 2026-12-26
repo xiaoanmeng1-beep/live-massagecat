@@ -154,9 +154,19 @@
     place(landing,to,dest.radius);place(surface,from,source.radius);place(old,from,source.radius);
     const tint=edgeHost.hasAttribute('data-active')&&edgeHost.style.getPropertyValue('--edge-body');
     if(tint)surface.style.boxShadow='0 0 6px 1px '+tint;
-    layer.append(landing,surface,old);
+    // Composite the crossfading fills together; the moving text and car stay clear.
+    const material=node('div','quote-flight-material');
+    material.append(landing,surface);
+    layer.append(material,old);
     const sx=to.width/from.width,sy=to.height/from.height,dx=to.left-from.left,dy=to.top-from.top;
     const transform=(x,y,w,h)=>translate(x,y)+' scale('+w+','+h+')';
+    // A translucent moving card can't cover the next price. Reveal only the
+    // area it has actually vacated, with the same distance, timing and zoom.
+    if(document.documentElement.hasAttribute('data-translucent-cards')){
+      const panel=current.getBoundingClientRect();
+      const exposed=y=>({clipPath:'inset(-12px -12px '+(panel.bottom-y)*100/panel.height+'%)'});
+      animate(current,[exposed(from.top),exposed(to.top)],timing);
+    }
     animate(landing,[{transform:transform(-dx,-dy,1/sx,1/sy)},{transform:transform(0,0,1,1)}],timing);
     animate(surface,[{transform:transform(0,0,1,1)},{transform:transform(dx,dy,sx,sy)}],timing,()=>{
       layer.remove();if(flight===layer)flight=null;
@@ -260,6 +270,20 @@
     return a&&b&&key(a)===key(b)&&a.id===b.id&&a.name===b.name&&a.avatar===b.avatar&&a.car===b.car&&a.seriesName===b.seriesName&&a.photo===b.photo&&a.assumedModel===b.assumedModel
       &&a.input.mileage===b.input.mileage&&a.input.registration===b.input.registration&&a.low===b.low&&a.high===b.high;
   }
+  // Only pass public visual facts to the effects layer. A mode change may
+  // re-read an active lookup, but never replay the last featured price.
+  const surface=byId('liveBoard');
+  let checking=null;
+  function visual(job){
+    if(!job||job.synthetic||job.origin==='idle-cache')return null;
+    const {room,id,low,high,seriesName,car}=job;
+    // A provider may substitute a differently named final model.
+    return {room,id,low,high,seriesName:car&&seriesName&&!car.includes(seriesName)?'':seriesName};
+  }
+  function phase(featured=false,card=null){
+    surface?.dispatchEvent(new CustomEvent('board-quote-phase',{detail:{checking,featured,card}}));
+  }
+  surface?.addEventListener('board-lookup-request',()=>phase());
   function draw(s){
     if(!s||s.rev<=rev)return;
     const first=rev<0;rev=s.rev;
@@ -273,10 +297,13 @@
     }
     byId('resumeLiveQuotes').hidden=!s.blocked;
     const cards=s.history;
+    const featured=!first&&key(cards[0])!==key(previousCards[0]);
     if(first||resizeHistory||cards.length!==previousCards.length||!cards.every((j,i)=>sameCard(j,previousCards[i]))){
       renderCards(cards,resizeHistory);
       previousCards=cards;
     }
+    checking=s.blocked?null:visual(s.current);
+    phase(featured,featured?visual(cards[0]):null);
   }
   const input=byId('commentTestInput'),match=byId('commentTestMatch'),quote=byId('commentTestQuote');
   const result=byId('commentTestResult'),price=byId('commentTestPrice');

@@ -5,6 +5,8 @@
   --line:rgba(110,149,165,.30);
   --glass-base:#ecf4f5;
   --glass-hero:#f2f7f7;
+  --card-fill:var(--glass-base);
+  --hero-fill:var(--glass-hero);
   --glass-field:#f5f9fa;
   --glass-toolbar:#e6eff2;
   --glass-filter:none;
@@ -22,6 +24,8 @@
     :root {
       --glass-base:linear-gradient(124deg,rgba(255,255,255,.68),rgba(236,247,250,.48) 52%,rgba(237,251,255,.45));
       --glass-hero:linear-gradient(123deg,rgba(255,255,255,.86),rgba(241,249,249,.71) 48%,rgba(229,246,253,.68));
+      --card-fill:var(--glass-base),var(--app-backdrop);
+      --hero-fill:var(--glass-hero),var(--app-backdrop);
       --glass-field:rgba(249,255,255,.52);
       --glass-toolbar:rgba(231,242,244,.48);
       --glass-filter:blur(13px) saturate(1.08);
@@ -45,7 +49,7 @@ body::before {
 /* Keep the window title strip and complete operator area opaque, including gaps
    and scrolled content. Their palette never follows the fading board backdrop. */
 .titlebar-drag-region,.account-column {background:var(--app-backdrop);background-attachment:fixed}
-.background-opacity-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;font-size:12px}
+.background-opacity-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;margin-block:8px;font-size:12px}
 .background-opacity-row input,.background-opacity-row small{grid-column:1/-1;width:100%;margin:0}
 /* Preserve the real title bar, saved splitter width, banner footprint and host anchor. */
 #boardShell {width:100%}
@@ -75,17 +79,41 @@ body::before {
     #liveBoard .board-copy,
     #liveBoard .queue-box,
     #liveBoard .history-box .quote-card {
-      background:var(--glass-base),var(--app-backdrop);
+      background:var(--card-fill);
       background-attachment:scroll,fixed,fixed,fixed,fixed,fixed;
     }
     #liveBoard .active-box:not(.quote-flight-layer) .featured-quote {
-      background:var(--glass-hero),var(--app-backdrop);
+      background:var(--hero-fill);
       background-attachment:scroll,fixed,fixed,fixed,fixed,fixed;
     }
   }
 }
-/* The moving shell is opaque enough not to double-print text over the next quote.
-   Only transform/opacity animate; the stationary outline keeps its own shader. */
+/* Share the slider across public cards only. The artwork, copy, avatars and
+   prices stay above the glass; the host guide and app chrome stay independent. */
+:root[data-translucent-cards] #boardContent :is(
+  #valuationBanner, #boardCopy, .queue-box,
+  #boardCurrent > .quote-card, #boardHistory > .quote-card
+) {
+  position:relative;isolation:isolate;
+  background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none;
+  &::before {
+    content:"";position:absolute;inset:-1px;z-index:-1;pointer-events:none;
+    border:1px solid var(--glass-edge);border-radius:inherit;
+    background:var(--card-fill);
+    background-attachment:scroll,fixed,fixed,fixed,fixed,fixed;
+    box-shadow:var(--glass-shine);backdrop-filter:var(--glass-filter);
+    opacity:var(--app-card-opacity,1);
+  }
+  &.featured-quote::before {--card-fill:var(--hero-fill)}
+}
+/* Clip the uploaded artwork, not the glass border and its outer shadow. */
+:root[data-translucent-cards] #valuationBanner {
+  overflow:visible;
+  & > img {border-radius:calc(var(--radius) - 1px)}
+}
+/* The first row borrows the moving surface during handoff, not a second fill. */
+:root[data-translucent-cards] #liveBoard:has(.quote-flight-layer) #boardHistory > .quote-card:first-child::before {content:none}
+.quote-flight-material {position:absolute;inset:0;opacity:var(--app-card-opacity,1);pointer-events:none}
 #liveBoard .quote-flight-surface {
   transform-origin:0 0;
   background:linear-gradient(126deg,#f1f6f4,#ecf6f8 60%,#d9eaf1);

@@ -9,6 +9,57 @@
   const reset=el('garageCatReset'),value=el('garageCatSizeValue');
   const limit=n=>Math.max(0,Math.min(1,n));
   const now=()=>performance.now()/1000;
+  const motion=el('estimateMotion'),signal=el('estimateSignal'),quotes=el('liveBoard');
+  const motionKey='board.estimate-motion-v1',feedback=window.EstimateFeedback.createFeedback();
+  let activeRoom='',syncVersion=0,expire=0,gesture,painted=null;
+  try{motion.checked=localStorage.getItem(motionKey)==='1';}catch{}
+  function paintSignal(){
+    const t=now(),current=motion.checked?feedback.at(t):null;
+    if(current===painted)return;
+    painted=current;
+    clearTimeout(expire);
+    // The signal is independent of the 3D layer, including on non-WebGL machines.
+    if(current?.label){
+      quotes.dataset.estimate=current.action;
+      el('estimateStage').textContent=current.label;
+      el('estimateSeries').textContent=current.series;
+      signal.hidden=false;
+    }else{
+      delete quotes.dataset.estimate;
+      signal.hidden=true;
+    }
+    if(current&&Number.isFinite(current.end))expire=setTimeout(paintSignal,Math.ceil(1000*(current.end-t))+1);
+  }
+  function resumeLookup(){
+    if(motion.checked&&activeRoom)quotes.dispatchEvent(new Event('board-lookup-request'));
+  }
+  function syncStatus(status){
+    const next=window.LiveVoices.livePlaybackRoom(status,activeRoom);
+    if(next===activeRoom)return;
+    activeRoom=next;feedback.session(next);
+    if(motion.checked){performer?.reset();resumeLookup();paintSignal();}
+  }
+  function syncMotion(){
+    controls();
+    feedback.reset();
+    performer?.reset();
+    resumeLookup();
+    paintSignal();
+    const version=++syncVersion;
+    if(motion.checked)api.getLiveStatus?.().then(status=>{
+      if(version===syncVersion)syncStatus(status);
+    }).catch(()=>{});
+  }
+  api.onLiveStatus?.(status=>{syncVersion++;syncStatus(status);});
+  quotes.addEventListener('board-quote-phase',event=>{
+    if(!motion.checked)return;
+    feedback.update(event.detail,now());paintSignal();
+  });
+  motion.addEventListener('change',()=>{
+    syncMotion();
+    try{localStorage.setItem(motionKey,motion.checked?'1':'0');}
+    catch{message('估价互动设置未保存到本机。');}
+  });
   const aspect=1.08; // 01 橘宝 · chest-up framing, including the raised paw
   let saved;
   try {saved=JSON.parse(localStorage.getItem(key));} catch {}
@@ -160,6 +211,7 @@
   }
   function controls() {
     // Keep the rest of the settings stationary when toggling visibility.
+    el('estimateHint').textContent=!motion.checked?'可单独显示进度':toggle.checked?'橘宝只做动作，不跟读':'仅显示进度';
     range.disabled=reset.disabled=!toggle.checked;
     value.value=!toggle.checked&&autoSize?'自动':range.value+'%';
   }
@@ -168,9 +220,10 @@
     if (!toggle.checked) return;
     const id=revision;
     try {
-      const {createPerformer}=await import('./respond.mjs');
+      const behavior=await import('./respond.mjs');
       if (id!==revision) return;
-      performer=createPerformer();
+      gesture=behavior.gesture;
+      performer=behavior.createPerformer();
       layer=document.createElement('div');layer.className='garage-cat-layer';
       canvas=document.createElement('canvas');canvas.id='garageCat';canvas.tabIndex=0;
       canvas.setAttribute('aria-label','修车猫橘宝，可以拖动或按方向键移动');
@@ -191,8 +244,11 @@
         const t=now();
         if (!layout||t-last<wait) {frame=requestAnimationFrame(draw);return;}
         last=t;
-        const state=performer.frame(t,window.VoicePlayer?.broadcasts?.()||[]);
-        wait=(state.action||state.speaking?1/30:1/12)-.002;
+        const state=motion.checked
+          ? performer.assist(t,feedback.at(t))
+          : performer.frame(t,window.VoicePlayer?.broadcasts?.()||[]);
+        const busy=state.action==='calculate'&&state.elapsed>2;
+        wait=(busy?1/18:state.action||state.speaking?1/30:1/12)-.002;
         worker.postMessage({...state,width:Math.round(aspect*layout.height),height:layout.height});
       }
       worker.onmessage=({data})=>{
@@ -211,9 +267,13 @@
 
   // Comments arrive through both channels. Read them once, after classification.
   // The interaction channel already rejects stale rooms and duplicate event IDs.
-  api.onLiveComment?.(item=>performer?.react(item,now()));
+  function interact(item){
+    if(!motion.checked)return performer?.react(item,now());
+    feedback.react(item,now(),gesture?.(item));paintSignal();
+  }
+  api.onLiveComment?.(interact);
   api.onLiveInteraction?.(item=>{
-    if (item?.type==='join'||item?.type==='follow') performer?.react(item,now());
+    if (item?.type==='join'||item?.type==='follow') interact(item);
   });
   el('valuationBanner').addEventListener('load',place,true);
   range.addEventListener('input',()=>{autoSize=false;controls();place();save();});
@@ -221,6 +281,7 @@
     position=null;autoSize=true;place();save();
   });
   toggle.addEventListener('change',()=>{save();void start();});
-  window.addEventListener('pagehide',stop,{once:true});
+  window.addEventListener('pagehide',()=>{syncVersion++;clearTimeout(expire);stop();},{once:true});
+  syncMotion();
   void start();
 })();

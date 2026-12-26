@@ -82,8 +82,41 @@ class VoiceOutput{
   // touching the queue, the sink or the current clip.
   realism(value){
     this.save({...this.pref,realism:!!value});
-    for(const r of this.targets.values())r.chain?.setEnabled?.(!!value);
+    for(const r of this.targets.values()){
+      if(value&&r.bus&&!r.chain)this.attachRealism(r,true);
+      r.chain?.setEnabled?.(!!value);
+    }
     return this.pending;
+  }
+  // A context first used with realism off is wired straight to its sinks.
+  // Insert a dry bypass on first enable, then let setEnabled crossfade it.
+  // Keep both the input bus and the monitor stream alive through the switch.
+  attachRealism(r,rewire=false){
+    const {node:ctx,bus,live}=r;
+    if(!this.realismFactory?.create||ctx.state==='closed')return false;
+    const sinks=[ctx.destination];
+    if(r.tap?.target)sinks.push(r.tap.target);
+    let chain;
+    const detached=[];
+    try{
+      chain=this.realismFactory.create(ctx,{...this.realismOptions,live,enabled:!rewire});
+      if(!chain?.input||!chain?.output){chain?.dispose?.();return false}
+      bus.connect(chain.input);
+      for(const sink of sinks)chain.output.connect(sink);
+      if(rewire)for(const sink of sinks){
+        bus.disconnect(sink);
+        detached.push(sink);
+      }
+      r.chain=chain;
+      r.tapSource=chain.output;
+      return true;
+    }catch{
+      // A missing Web Audio feature must not silence the working dry route.
+      for(const sink of detached)try{bus.connect(sink)}catch{}
+      if(chain?.input)try{bus.disconnect(chain.input)}catch{}
+      try{chain?.dispose?.()}catch{}
+      return false;
+    }
   }
   // Wiring guide only: A = companion captures the speaker; B = USB sound
   // card looped into a real microphone input. Playback routing is identical
@@ -158,17 +191,8 @@ class VoiceOutput{
       const bus=ctx.createGain();
       // Realism sits between the mixed bus and the sink. The local monitor
       // taps the processed side so what is heard locally matches the stream.
-      let chain=null;
-      if(this.pref.realism!==false&&typeof this.realismFactory?.create==='function'){
-        try{chain=this.realismFactory.create(ctx,{live,enabled:true,...(this.realismOptions||{})})}catch{chain=null}
-      }
-      if(chain?.input&&chain?.output){
-        bus.connect(chain.input);
-        chain.output.connect(ctx.destination);
-      }else{
-        chain=null;
-        bus.connect(ctx.destination);
-      }
+      const route={node:ctx,live,bus,chain:null,tapSource:bus};
+      if(!this.pref.realism||!this.attachRealism(route))bus.connect(ctx.destination);
       const ended=()=>{if(ctx.state==='closed')this.release(ctx)};
       const lost=()=>{
         // Chromium can suspend a running context before devicechange fires.
@@ -181,7 +205,7 @@ class VoiceOutput{
       };
       ctx.addEventListener?.('statechange',ended);
       ctx.addEventListener?.('error',lost);
-      this.targets.set(ctx,{node:ctx,live,bus,chain,tapSource:chain?chain.output:bus,ended,lost});
+      this.targets.set(ctx,Object.assign(route,{ended,lost}));
       this.reconcile();
     }
     await this.pending;

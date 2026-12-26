@@ -119,9 +119,24 @@ export function sampleSpeech(tracks) {
 }
 
 export function createPerformer() {
-  const reactions=createReactions();
+  let reactions=createReactions(),cue=null,release=null,began=0;
   let lastTrack=null,mouth=0,at=0;
   return {
+    reset(){
+      reactions=createReactions();cue=release=lastTrack=null;mouth=0;
+    },
+    // As an assistant the cat never impersonates a speaker. Follow only the
+    // latest board phase, with a short release instead of a FIFO of movements.
+    assist(t,next){
+      if(cue!==next){
+        if(cue)release??=t;
+        if(!cue||t-release>=.16){
+          cue=next;release=null;began=t;
+        }
+      }else release=null;
+      const fade=release==null?1:clamp(1-(t-release)/.16);
+      return {t,action:cue?.action||'',elapsed:t-began,weight:fade*fade*(3-2*fade),mouth:0,speaking:false};
+    },
     react(item,t) { reactions.cue(gesture(item),t); },
     frame(t,tracks) {
       const {track,level}=sampleSpeech(tracks);

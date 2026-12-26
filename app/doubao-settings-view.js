@@ -89,6 +89,7 @@
     el('ErrorDetail').textContent=detail;el('ErrorDetail').hidden=!detail;
   }
   function controls(){
+    if(el('PromptStyle'))el('PromptStyle').disabled=!promptReady||busy;
     live.disabled=!connected||uncertain;
     if(live.disabled&&live.checked){live.checked=false;updateLive()}
     for(const button of panel.querySelectorAll('button'))if(!button.closest('#knowledgePanel'))button.disabled=busy;
@@ -115,6 +116,7 @@
     if(result.settings){
       const s=result.settings;
       if(!promptDirty){el('InitialPrompt').value=s.initialPrompt||'';el('RequestTemplate').value=s.requestTemplate??'';}
+      if(!promptDirty&&el('PromptStyle'))el('PromptStyle').value=promptStyles.find(x=>x.prompt===el('InitialPrompt').value)?.id||'';
       promptReady=true;
       el('Selected').textContent=s.conversationId?'当前：'+s.conversationTitle:'新对话';
       el('Selected').title=s.conversationId||'';
@@ -139,6 +141,7 @@
   }
   for(const name of ['InitialPrompt','RequestTemplate']){
   el(name).addEventListener('input',()=>{
+    if(name==='InitialPrompt'&&el('PromptStyle'))el('PromptStyle').value='';
     promptDirty=true;clearTimeout(promptTimer);
     el('PromptStatus').hidden=false;el('PromptStatus').textContent='保存中…';
     promptTimer=setTimeout(()=>savePrompt().catch(()=>{}),400);
@@ -147,22 +150,24 @@
   }
   let promptStyles=[];
   async function loadStyles(){
-    try{promptStyles=await api.styles()||[];}catch(e){promptStyles=[];}
+    promptStyles=window.DoubaoPromptStyles||[];
+    if(!promptStyles.length)try{promptStyles=await api.styles()||[];}catch(e){promptStyles=[];}
     const select=el('PromptStyle');
     if(!select)return;
-    if(!promptStyles.length){select.hidden=true;select.replaceChildren();return;}
+    if(!promptStyles.length){select.replaceChildren(new Option('风格读取失败，请重新打开',''));return;}
     select.hidden=false;
     select.replaceChildren(new Option('自定义（不改下方提示词）',''));
     for(const s of promptStyles)select.add(new Option(s.name,s.id));
   }
-  el('PromptStyle').addEventListener('change',()=>{
+  loadStyles().catch(()=>{});
+  el('PromptStyle')?.addEventListener('change',()=>{
     const style=promptStyles.find(s=>s.id===el('PromptStyle').value);
     if(!style)return;
     el('InitialPrompt').value=style.prompt;
     promptDirty=true;
     el('PromptStatus').hidden=false;el('PromptStatus').textContent='已切换「'+style.name+'」，保存中…';
     savePrompt().catch(()=>{});
-    el('PromptStyle').value='';
+
   });
   async function run(button,task,{save=true}={}){
     if(busy)return;
@@ -276,12 +281,12 @@
     }finally{clearInterval(timer);}
   };
   panel.addEventListener('toggle',async()=>{
+    if(panel.open&&!promptStyles.length)loadStyles().catch(()=>{});
     if(!panel.open||initialized||busy||promptReady)return;
     initialized=true;
     const token=action;
     try{const result=await api.status();if(token===action)state(result);}
     catch(e){if(token===action){initialized=false;message('读取豆包设置失败',true,e.message)}}
-    loadStyles().catch(()=>{});
   });
   controls();
 })();

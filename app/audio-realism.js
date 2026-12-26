@@ -121,8 +121,10 @@ function makeRoomIR(ctx,{rt60=.28,predelay=.01,seconds,seed=1}={}){
 function ramp(param,value,ctx){
   if(!param)return;
   try{
-    if(typeof param.cancelScheduledValues==='function')param.cancelScheduledValues(0);
-    if(typeof param.setTargetAtTime==='function')param.setTargetAtTime(value,ctx.currentTime||0,.03);
+    const now=ctx.currentTime||0;
+    if(typeof param.cancelAndHoldAtTime==='function')param.cancelAndHoldAtTime(now);
+    else param.cancelScheduledValues?.(now);
+    if(typeof param.setTargetAtTime==='function')param.setTargetAtTime(value,now,.03);
     else param.value=value;
   }catch{try{param.value=value}catch{}}
 }
@@ -234,7 +236,8 @@ const api={profiles,available,create,makeNoiseBuffer,makeRoomIR,playGain,mulberr
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 else root.VoiceRealism=api;
 if(root.VoicePlayer&&typeof root.VoicePlayer==='function'){
-  if(!root.VoicePlayer.playGain)root.VoicePlayer.playGain=playGain;
+  if(!root.VoicePlayer.playGain)root.VoicePlayer.playGain=rng=>
+    root.VoicePlayer.outputRoute?.pref?.realism===false?1:playGain(rng);
   // Only auto-computed breaths are jittered (±100 ms). The manual gap slider
   // and the join between a nickname and its recording keep their exact value.
   if(!root.VoicePlayer.breathJitter)root.VoicePlayer.breathJitter=()=>{

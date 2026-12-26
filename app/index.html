@@ -60,14 +60,21 @@
       <section class="board-copy" id="boardCopy" aria-label="直播文案"><p id="boardCopyText"></p></section>
       <section class="board-box queue-box">
         <h2>排队中 <span id="queueCount">0人</span></h2>
+        <span id="estimateSignal" role="status" aria-atomic="true" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path class="signal-note" d="M4 3h12v11H9l-5 3V3zm4 4h4m-4 3h3"/>
+            <path class="signal-dial" d="M10 2a8 8 0 1 1-8 8"/>
+            <path class="signal-tick" d="M3 10l5 5 9-10"/>
+          </svg>
+          <span id="estimateStage"></span><span id="estimateSeries"></span>
+        </span>
         <ol id="boardQueue" aria-label="排队顺序"></ol><p id="queueEmpty">暂无排队观众</p>
       </section>
       <section class="active-box" aria-label="最新完成的报价" aria-live="polite">
         <div id="boardCurrent"></div>
         <div class="quote-edge-viewport" aria-hidden="true"><div id="quoteEdge"></div></div>
       </section>
-      <section class="board-box history-box">
-        <h2>最近报价</h2>
+      <section class="board-box history-box" aria-label="最近报价">
         <ol id="boardHistory" aria-live="polite"></ol>
       </section>
     </section>
@@ -208,14 +215,18 @@
         <p class="douyin-bridge-hint">出价后按此间隔查下一辆，未出价不额外等待。主卡至少展示这么久，报完再换车。</p>
         <p id="quoteIntervalMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
         <div class="idle-quote-settings" aria-label="空闲自动报价">
-          <h3>空闲自动报价</h3>
-          <label class="douyin-bridge-field" for="idleQuoteAfterInput">无评论后启动（秒）
-            <input id="idleQuoteAfterInput" type="number" min="1" max="3600" step="1" value="60" disabled>
-          </label>
-          <label class="douyin-bridge-field" for="idleQuoteIntervalInput">自动报价间隔（秒）
-            <input id="idleQuoteIntervalInput" type="number" min="1" max="3600" step="1" value="30" disabled>
-          </label>
-          <p class="douyin-bridge-hint">随机缓存车型与自动生成的昵称，不重新请求估价；新评论到来后停止补单。</p>
+          <h3><label class="board-option-toggle">空闲自动报价
+            <input id="idleQuoteEnabled" type="checkbox" role="switch" disabled>
+          </label></h3>
+          <div id="idleQuoteFields" hidden>
+            <label class="douyin-bridge-field" for="idleQuoteAfterInput">无评论后启动（秒）
+              <input id="idleQuoteAfterInput" type="number" min="1" max="3600" step="1" value="60" disabled>
+            </label>
+            <label class="douyin-bridge-field" for="idleQuoteIntervalInput">自动报价间隔（秒）
+              <input id="idleQuoteIntervalInput" type="number" min="1" max="3600" step="1" value="30" disabled>
+            </label>
+            <p class="douyin-bridge-hint">空闲时用缓存车型、随机昵称生成报价和弹幕。</p>
+          </div>
           <p id="idleQuoteSettingsMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
         </div>
         <p id="douyinLastComment" class="douyin-last-comment">暂无评论</p>
@@ -263,7 +274,11 @@
     <details class="settings-group" id="boardDisplaySettings" data-settings-category="board"><summary>公屏显示</summary>
       <div class="settings-body">
         <div class="garage-cat-settings">
-          <label class="garage-cat-toggle" title="在公屏上拖动橘宝调整位置">
+          <label class="board-option-toggle">
+            <span>估价互动 <span id="estimateHint" class="estimate-hint">可单独显示进度</span></span>
+            <input id="estimateMotion" type="checkbox" role="switch" aria-label="估价互动" aria-describedby="estimateHint">
+          </label>
+          <label class="board-option-toggle" title="在公屏上拖动橘宝调整位置">
             显示 3D 修车猫 · 橘宝
             <input id="garageCatEnabled" type="checkbox" role="switch" checked>
           </label>
@@ -279,6 +294,11 @@
           <label for="backgroundTransparency">背景透明度</label><output id="backgroundTransparencyValue" for="backgroundTransparency">0%</output>
           <input id="backgroundTransparency" type="range" min="0" max="100" step="1" value="0" aria-label="背景透明度" title="0%不透明，100%透明；文字和按钮保持清晰">
           <small id="backgroundTransparencyError" role="status" hidden></small>
+        </div>
+        <div class="background-opacity-row">
+          <label for="cardTransparency">卡片透明度</label><output id="cardTransparencyValue" for="cardTransparency">0%</output>
+          <input id="cardTransparency" type="range" min="0" max="100" step="1" value="0">
+          <small id="cardTransparencyError" role="status" hidden></small>
         </div>
         <div class="background-opacity-row">
           <label for="danmakuScale">滚动弹幕字号</label><output id="danmakuScaleValue" for="danmakuScale">100%</output>
@@ -346,14 +366,14 @@
         <small id="voiceFlowHint" role="status" hidden></small>
         <div id="voiceOutputRow" hidden>
           <div class="voice-output-line">
-            <label for="voiceOutput">直播输出<span class="voice-help" role="img" aria-label="直播输出操作说明" title="不用虚拟声卡怎么接：&#10;1. 点「一键启用物理直连」：自动卸载 CABLE / BlackHole 等旧虚拟声卡，并把本应用切到物理扬声器（会弹系统管理员授权）。&#10;2. 打开抖音直播伴侣 → 直播设置 → 音频 → 采集扬声器：选择同一台物理设备。&#10;3. 麦克风选真实麦克风，不要选 CABLE Output / BlackHole。&#10;提示：可给本应用单独接一个 USB 声卡当专用输出，避免系统提示音一起被采进去。">?</span></label>
+            <label for="voiceOutput">直播输出<span class="voice-help" role="img" tabindex="0" aria-label="直播输出操作说明" aria-describedby="voiceOutputHelp">?</span></label>
             <select id="voiceOutput" aria-describedby="voiceOutputHint" disabled>
               <option value="">系统默认</option>
             </select>
             <button type="button" id="voiceOutputRefresh" title="重新检测音频设备">刷新</button>
           </div>
           <div class="voice-output-line">
-            <label for="voicePlan">接线方案<span class="voice-help" role="img" aria-label="接线方案说明" title="注意：A 的「采集扬声器」在直播伴侣里属于系统声音来源，平台风控可能据此判断声音不是来自麦克风；B 在伴侣里是真实麦克风输入，更稳。&#10;两种都不用虚拟声卡：&#10;A · 扬声器采集（默认，不用买设备）：应用输出到物理扬声器/耳机，直播伴侣 → 直播设置 → 音频 → 采集扬声器 选同一台设备；麦克风选真实麦克风。&#10;B · 声卡回环（需要 USB 声卡 + 音频线）：应用输出选 USB 声卡 A，用带 20–30 dB 衰减的 3.5mm 线接到声卡 B 的麦克风/线路输入（或电脑麦克风口），直播伴侣 → 音频 → 麦克风 选该输入。&#10;只要一块带独立耳机孔和麦克风孔的 USB 声卡也能回环：耳机孔 → 衰减线 → 同声卡的麦克风孔。&#10;真人主播也要说话时：用带麦克风输入的小调音台/直播声卡把真人麦和 A 的声音混在一起给声卡 B；或者用直播伴侣「麦克风=真人麦 + 采集扬声器=声卡 A」。">?</span></label>
+            <label for="voicePlan">接线方案<span class="voice-help" role="img" tabindex="0" aria-label="接线方案说明" aria-describedby="voicePlanHelp">?</span></label>
             <select id="voicePlan" aria-describedby="voiceOutputHint">
               <option value="a">A · 扬声器采集（不用买设备，来源是系统声音）</option>
               <option value="b">B · 声卡回环（USB 声卡 + 衰减线，来源是麦克风）</option>
@@ -361,12 +381,12 @@
           </div>
           <div class="voice-output-actions">
             <label id="voiceRealismControl" class="voice-master" hidden>
-              <span>拟真处理<span class="voice-help" role="img" aria-label="拟真处理说明" title="给本机播报叠上房间底噪、短混响、麦克风频响和轻微音量漂移，让直播里更像真实麦克风在房间里收到的声音。&#10;· 试听和直播同时生效，默认开启。&#10;· 用「直播伴侣采集扬声器」（数字回环）时请保持开启。&#10;· 走物理声卡＋音频线回环到真实麦克风口时，可以关闭以免重复。">?</span></span><input id="voiceRealism" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span>
+              <span>拟真处理<span class="voice-help" role="img" tabindex="0" aria-label="拟真处理说明" aria-describedby="voiceRealismHelp">?</span></span><input id="voiceRealism" type="checkbox" role="switch" checked><span class="switch-track" aria-hidden="true"></span>
             </label>
             <label id="voiceMonitorControl" class="voice-master" hidden>
               <span>本地监听</span><input id="voiceMonitor" type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span>
             </label>
-            <button type="button" id="voicePhysicalSetup" hidden title="自动卸载已安装的 VB-CABLE / BlackHole 虚拟声卡，并把本应用切到物理扬声器；卸载时系统会请求管理员权限。之后在直播伴侣里选同一台扬声器即可。">一键启用物理直连</button><span class="voice-help" role="img" aria-label="一键启用物理直连说明" title="一键启用物理直连做什么：&#10;1. 卸载旧版装过的 VB-CABLE（Windows）或 BlackHole（macOS），系统会弹管理员授权；取消就什么都不改。&#10;2. 把本应用的直播输出切到物理扬声器，并打开「拟真处理」。&#10;3. 你只需要再打开直播伴侣 → 直播设置 → 音频 → 采集扬声器：选同一台物理设备；麦克风选真实麦克风。">?</span>
+            <button type="button" id="voicePhysicalSetup" hidden title="自动卸载已安装的 VB-CABLE / BlackHole 虚拟声卡，并把本应用切到物理扬声器；卸载时系统会请求管理员权限。之后在直播伴侣里选同一台扬声器即可。">一键启用物理直连</button><span class="voice-help" role="img" tabindex="0" aria-label="一键启用物理直连说明" aria-describedby="voicePhysicalSetupHelp">?</span>
             <small id="voiceOutputHint" role="status" hidden></small>
           </div>
         </div>
@@ -413,6 +433,10 @@
         <p id="voiceNote" role="status"></p><p id="voicePlaying" role="status"></p>
       </div>
     </details>
+    <div class="voice-help-tip" role="tooltip" id="voiceOutputHelp" hidden>不用虚拟声卡怎么接：&#10;1. 点「一键启用物理直连」：自动卸载 CABLE / BlackHole 等旧虚拟声卡，并把本应用切到物理扬声器（会弹系统管理员授权）。&#10;2. 打开抖音直播伴侣 → 直播设置 → 音频 → 采集扬声器：选择同一台物理设备。&#10;3. 麦克风选真实麦克风，不要选 CABLE Output / BlackHole。&#10;提示：可给本应用单独接一个 USB 声卡当专用输出，避免系统提示音一起被采进去。</div>
+    <div class="voice-help-tip" role="tooltip" id="voicePlanHelp" hidden>注意：A 的「采集扬声器」在直播伴侣里属于系统声音来源，平台风控可能据此判断声音不是来自麦克风；B 在伴侣里是真实麦克风输入，更稳。&#10;两种都不用虚拟声卡：&#10;A · 扬声器采集（默认，不用买设备）：应用输出到物理扬声器/耳机，直播伴侣 → 直播设置 → 音频 → 采集扬声器 选同一台设备；麦克风选真实麦克风。&#10;B · 声卡回环（需要 USB 声卡 + 音频线）：应用输出选 USB 声卡 A，用带 20–30 dB 衰减的 3.5mm 线接到声卡 B 的麦克风/线路输入（或电脑麦克风口），直播伴侣 → 音频 → 麦克风 选该输入。&#10;只要一块带独立耳机孔和麦克风孔的 USB 声卡也能回环：耳机孔 → 衰减线 → 同声卡的麦克风孔。&#10;真人主播也要说话时：用带麦克风输入的小调音台/直播声卡把真人麦和 A 的声音混在一起给声卡 B；或者用直播伴侣「麦克风=真人麦 + 采集扬声器=声卡 A」。</div>
+    <div class="voice-help-tip" role="tooltip" id="voiceRealismHelp" hidden>直播播报加入轻微房间底噪和混响，开关即时生效。话术库小播放器播放原录音，普通试听不加持续底噪。</div>
+    <div class="voice-help-tip" role="tooltip" id="voicePhysicalSetupHelp" hidden>一键启用物理直连做什么：&#10;1. 卸载旧版装过的 VB-CABLE（Windows）或 BlackHole（macOS），系统会弹管理员授权；取消就什么都不改。&#10;2. 把本应用的直播输出切到物理扬声器，并打开「拟真处理」。&#10;3. 你只需要再打开直播伴侣 → 直播设置 → 音频 → 采集扬声器：选同一台物理设备；麦克风选真实麦克风。</div>
     <details class="settings-group" id="hostGuideSettings" data-settings-category="board">
       <summary>主播头像引导</summary>
       <div class="settings-body host-guide-settings">
@@ -598,10 +622,12 @@
   <script src="./voice-keyword-editor.js"></script>
   <script src="./reply-management.js"></script>
   <script src="./voice-view.js"></script>
+  <script src="./garage-cat/feedback.js"></script>
   <script src="./garage-cat/view.js"></script>
   <script src="./voice-compute-view.js"></script>
   <script src="./windows-update-view.js"></script>
   <script src="./settings-nav.js"></script>
+  <script src="./prompt-styles.js"></script>
   <script src="./doubao-settings-view.js"></script>
 </body>
 </html>

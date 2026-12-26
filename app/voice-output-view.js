@@ -15,10 +15,61 @@
   });
   const wrap=window.ButtonLoading?.wrap||((fn)=>fn);
   panel.hidden=false;
-  // The help icons sit inside labels; clicking one must not toggle a switch
-  // or open the dropdown. Instructions are shown from each icon's title.
-  for(const help of panel.querySelectorAll('.voice-help'))
+  // Keep help inside the right column and leave adjacent question marks reachable.
+  const column=panel.closest('.account-column'),nav=document.getElementById('settingsNav');
+  const icons=[...panel.querySelectorAll('.voice-help')];
+  let activeTip,leaveTimer;
+  function hideHelp(){
+    clearTimeout(leaveTimer);
+    if(activeTip)activeTip.hidden=true;
+    activeTip=null;
+  }
+  function showHelp(help,tip){
+    hideHelp();
+    const box=column.getBoundingClientRect(),icon=help.getBoundingClientRect();
+    const top=Math.max(box.top,nav.getBoundingClientRect().bottom)+8;
+    const bottom=Math.min(box.bottom,innerHeight)-8;
+    let start=panel.getBoundingClientRect().top-5;
+    let end=Math.max(...icons.map(i=>i.getBoundingClientRect().bottom))+12;
+    // On a very short window there may be no space beyond the group.
+    if(Math.max(start-top,bottom-end)<80){start=icon.top-5;end=icon.bottom+5}
+    const above=start-top,below=bottom-end;
+    const width=Math.min(box.width-24,380);
+    const left=Math.max(box.left+12,Math.min(icon.left-20,box.right-width-12));
+    Object.assign(tip.style,{
+      width:width+'px',left:left+'px',maxHeight:Math.max(above,below)+'px',
+      top:below>=above?end+'px':'auto',bottom:below>=above?'auto':(innerHeight-start)+'px'
+    });
+    tip.hidden=false;
+    tip.scrollTop=0;
+    activeTip=tip;
+  }
+  // Only closing is deferred, so the pointer can reach a scrollable explanation.
+  function leaveHelp(){clearTimeout(leaveTimer);leaveTimer=setTimeout(hideHelp,120)}
+  for(const help of icons){
+    const tip=document.getElementById(help.getAttribute('aria-describedby'));
+    help.addEventListener('mouseenter',()=>showHelp(help,tip));
+    help.addEventListener('focus',()=>showHelp(help,tip));
+    help.addEventListener('mouseleave',leaveHelp);
+    help.addEventListener('blur',hideHelp);
+    help.addEventListener('keydown',event=>{
+      if(tip.hidden||tip.scrollHeight<=tip.clientHeight||!['ArrowDown','ArrowUp'].includes(event.key))return;
+      event.preventDefault();
+      tip.scrollTop+=event.key==='ArrowDown'?40:-40;
+    });
+    help.addEventListener('wheel',event=>{
+      if(tip.hidden||tip.scrollHeight<=tip.clientHeight||event.ctrlKey)return;
+      event.preventDefault();
+      tip.scrollTop+=event.deltaY;
+    },{passive:false});
+    tip.addEventListener('mouseenter',()=>clearTimeout(leaveTimer));
+    tip.addEventListener('mouseleave',leaveHelp);
+    // These icons sit inside labels. Never open the select or toggle a switch.
     help.addEventListener('click',event=>{event.preventDefault();event.stopPropagation()});
+  }
+  column.addEventListener('scroll',hideHelp);
+  for(const type of ['blur','resize','settings-category-change'])window.addEventListener(type,hideHelp);
+  window.addEventListener('keydown',event=>{if(event.key==='Escape')hideHelp()});
   const physicalOutputs=()=>route.outputs.filter(d=>!route.isVirtual(d));
   const planB=()=>route.pref.plan==='b';
   function companionHint(label){

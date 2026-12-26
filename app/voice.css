@@ -53,8 +53,16 @@
 #voiceOutputHint{font-size:12px;line-height:1.5;flex:1 1 140px;overflow-wrap:anywhere;color:#395965}
 #voiceOutputHint.warning{color:#a32921}
 #voicePanel #voicePhysicalSetup{color:#135b57;background:#e5f7f4;border-color:#91c8c3}
-#voicePanel .voice-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:4px;border-radius:50%;background:#dce9ed;color:#2c5563;font-size:11px;font-weight:700;line-height:1;cursor:help;vertical-align:middle;user-select:none}
-#voicePanel .voice-help:hover{background:#14665c;color:#fff}
+#voicePanel .voice-help{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-left:4px;border-radius:50%;background:#dce9ed;color:#2c5563;font-size:11px;font-weight:700;line-height:1;cursor:default;vertical-align:middle;user-select:none}
+#voicePanel .voice-help:is(:hover,:focus-visible){background:#14665c;color:#fff}
+#voicePhysicalSetup[hidden]+.voice-help,.voice-help-tip[hidden]{display:none}
+.voice-help-tip{
+  position:fixed;z-index:15;overflow:auto;overscroll-behavior:contain;
+  padding:10px 12px;border:1px solid #b3cfd9;border-radius:10px;
+  background:#f8fcff;color:#193d4a;box-shadow:0 4px 14px #173c5026;
+  font-size:12px;line-height:1.55;white-space:pre-line;overflow-wrap:anywhere;
+  cursor:default;-webkit-app-region:no-drag;
+}
 #voicePanel .voice-audio{display:block;width:100%;min-width:0;height:36px;margin:5px 0}
 #voiceJob:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
 #voiceJobBar{width:70px;accent-color:#235969}
