@@ -12,11 +12,14 @@ async function main(){
   assert.equal(process.platform,'darwin');assert.equal(process.arch,'arm64');
   fs.mkdirSync(source,{recursive:true});
   const files=new Set([...pkg.build.files.filter(f=>!f.includes('*')),
+    ...git('ls-tree','-r','--name-only',ref,'--','integrations/douyin-im').toString().trim().split('\n').filter(Boolean),
     ...git('ls-tree','-r','--name-only',ref,'--','app').toString().trim().split('\n').filter(f=>!f.includes('.sqlite'))]);
   // Start fresh in this generated directory; nothing in the running installation is touched.
   fs.rmSync(source,{recursive:true,force:true});fs.mkdirSync(source,{recursive:true});
   for(const f of files){const dest=path.join(source,f);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,git('show',ref+':'+f));}
   const voices=require('../release-voice.cjs');voices.stage(source);
+  if(fs.existsSync(path.join(source,'integrations/douyin-im/go.mod')))
+    run(process.execPath,[path.join(root,'scripts/build-douyin-im.cjs'),'--source',path.join(source,'integrations/douyin-im'),'--out',path.join(source,'app/douyin-im/darwin-arm64/notifier')]);
   const counts=require('./public-seed.cjs').publicSeed(sourceFile,path.join(source,'app/catalog-seed.sqlite'));
   const dependencies=Object.fromEntries(['@paper-design/shaders','pinyin-pro'].map(n=>[n,pkg.dependencies[n]]));
   for(const name of Object.keys(dependencies)){
@@ -48,15 +51,23 @@ async function main(){
   try{probe.mergeCatalogFrom(path.join(resources,'app/catalog-seed.sqlite'));assert.equal(probe.db.prepare('SELECT count(*) AS n FROM models').get().n,counts.models);}
   finally{probe.db.close();}
   const media=path.join(work,'media');fs.rmSync(media,{recursive:true,force:true});fs.mkdirSync(media);
-  fs.cpSync(app,path.join(media,'2CatPrice.app'),{recursive:true});
+  const {copyBundle,verifyBundleLinks}=require('./copy-bundle.cjs');
+  copyBundle(app,path.join(media,'2CatPrice.app'));
+  run('codesign',['--verify','--deep','--strict',path.join(media,'2CatPrice.app')]);
   fs.copyFileSync(path.join(__dirname,'INSTALL-zh.txt'),path.join(media,'安装说明.txt'));
   const file=path.join(dist,'2CatPrice-'+pkg.version+'-mac-arm64.dmg');
   run('hdiutil',['create','-volname','2CatPrice '+pkg.version,'-srcfolder',media,'-ov','-format','UDZO',file]);
   run('hdiutil',['verify',file]);
+  // Validate what users actually mount, not only the pre-copy build output.
+  const mount=path.join(work,'mounted-check');fs.mkdirSync(mount,{recursive:true});
+  run('hdiutil',['attach','-readonly','-nobrowse','-mountpoint',mount,file]);
+  try{verifyBundleLinks(path.join(mount,'2CatPrice.app'));run('codesign',['--verify','--deep','--strict',path.join(mount,'2CatPrice.app')]);}
+  finally{run('hdiutil',['detach',mount]);}
   const hash=crypto.createHash('sha256');for await(const chunk of fs.createReadStream(file))hash.update(chunk);
   fs.writeFileSync(file+'.sha256',hash.digest('hex')+'  '+path.basename(file)+'\n');
   fs.writeFileSync(path.join(work,'verification.json'),JSON.stringify({version:pkg.version,commit:git('rev-parse',ref).toString().trim(),
-    architecture:'arm64',sourceFilesVerified:files.size,catalogOnlySeed:counts,signature:'ad-hoc',notarized:false},null,2));
+    architecture:'arm64',sourceFilesVerified:files.size,catalogOnlySeed:counts,signature:'ad-hoc',notarized:false,
+    mediaSignatureVerified:true,mountedSignatureVerified:true},null,2));
   console.log('Mac package ready:',file);
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

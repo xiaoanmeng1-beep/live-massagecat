@@ -53,3 +53,39 @@ func TestVerifyAndResume(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalModelsBeforeNetwork(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "安装包", "models")
+	dst := filepath.Join(t.TempDir(), "安装目录", "data", "qwen3-tts")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("known-good")
+	f := entry{"model.gguf", int64(len(payload)), fmt.Sprintf("%x", sha256.Sum256(payload))}
+	s := spec{Files: []entry{f}}
+	input, output := filepath.Join(src, f.Name), filepath.Join(dst, f.Name)
+	if err := os.WriteFile(input, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(dst, s, src); err != nil || !valid(output, f) {
+		t.Fatal("expected verified offline model", err)
+	}
+	if err := os.WriteFile(input, []byte("wrong-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(dst, s, src); err != nil || !valid(output, f) {
+		t.Fatal("must prefer valid installed model", err)
+	}
+	if err := os.WriteFile(output, []byte("previous"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(dst, s, src); err == nil {
+		t.Fatal("corrupt local model accepted")
+	}
+	if b, err := os.ReadFile(output); err != nil || string(b) != "previous" {
+		t.Fatal("bad import erased existing data")
+	}
+	if left, _ := filepath.Glob(filepath.Join(dst, ".import-*")); len(left) != 0 {
+		t.Fatal("temporary file leaked")
+	}
+}

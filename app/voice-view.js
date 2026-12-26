@@ -354,6 +354,27 @@
       b.count.textContent=all.length+' 条 · 本类 '+rows.length+' 条';
       b.target.textContent=names[scene]+' · '+category;
     }
+    if(scene==='intro'&&b.syncKey!==JSON.stringify(library.topicPending||[])){
+      b.syncKey=JSON.stringify(library.topicPending||[]);b.sync?.remove();
+      if(library.topicPending?.length){
+        const box=b.sync=document.createElement('details'),head=document.createElement('summary');
+        head.textContent='可补充话术 · '+library.topicPending.length+' 组';box.append(head);
+        const note=document.createElement('p');note.textContent='旧库缺项可能是你删过的，只勾选想新增的。默认男声 B，同时补女声 A 请先选 .2cat 文件。';box.append(note);
+        const file=document.createElement('input');file.type='file';file.accept='.2cat';box.append(file);
+        const inputs=library.topicPending.map(t=>{
+          const label=document.createElement('label'),c=document.createElement('input');
+          label.style.display='block';c.type='checkbox';c.value=t.id;label.append(c,document.createTextNode(t.text));box.append(label);return c;
+        });
+        const button=document.createElement('button');button.type='button';button.textContent='仅添加勾选项';
+        button.onclick=()=>work('edit',async()=>{
+          const ids=inputs.filter(c=>c.checked).map(c=>c.value),f=file.files[0];
+          if(!ids.length)throw Error('请先勾选话术');
+          if(f&&f.size>64000000)throw Error('文件过大');
+          return api.editVoice({scene,op:'topicImport',ids,privateData:f?JSON.parse(await f.text()):null});
+        },'已补充所选话术。');
+        box.append(button);list.before(box);
+      }
+    }
     const keep=new Set(rows.map(r=>r.id));
     for(const [id,n] of b.nodes)if(!keep.has(id)){clearAudio(n.slot);n.li.remove();b.nodes.delete(id)}
     if(!rows.length){

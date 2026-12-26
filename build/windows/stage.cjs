@@ -10,7 +10,7 @@ async function run(){
  const zip=path.join(tools,'downloads','electron-cn.zip');
  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex'),'366ae2b4aa9e6bc89b98c8b5831d46303e45cd49b2970c2b3921de5f2fcfc2e1');
  execFileSync('tar',['-xf',zip,'-C',out]);
- const cp=(a,b)=>{fs.mkdirSync(path.dirname(b),{recursive:true});fs.cpSync(a,b,{recursive:true,dereference:true,filter:p=>!p.endsWith('.DS_Store')&&!p.includes('__pycache__')});};
+ const cp=(a,b)=>{fs.mkdirSync(path.dirname(b),{recursive:true});fs.cpSync(a,b,{recursive:true,dereference:true,filter:p=>!['.DS_Store','.git','__pycache__'].includes(path.basename(p))});};
  const cpSource=f=>{
   if(!updateOnly)return cp(path.join(root,f),path.join(src,f));
   // Public releases contain committed source only, not concurrent local edits.
@@ -23,10 +23,22 @@ async function run(){
    // Public payload: never sweep local recordings, screenshots or untracked files into a release.
    const files=execFileSync('git',['ls-tree','-r','--name-only','-z',sourceRef,'--','app'],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
    for(const f of files){
-     if(!f.includes('.sqlite'))cpSource(f);
+     if(!f.includes('.sqlite')&&!/\.(wav|mp3|m4a|flac|aac|ogg|gguf)$/i.test(f))cpSource(f);
    }
    require('../release-voice.cjs').stage(src);
  }else for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
+ const dmSource='integrations/douyin-im';
+ if(updateOnly){
+   const files=execFileSync('git',['ls-tree','-r','--name-only','-z',sourceRef,'--',dmSource],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+   for(const file of files)cpSource(file);
+ }else if(fs.existsSync(path.join(root,dmSource)))cp(path.join(root,dmSource),path.join(src,dmSource));
+ if(fs.existsSync(path.join(src,dmSource,'go.mod'))){
+   const nativeDir=path.join(src,'app/douyin-im');
+   for(const item of fs.readdirSync(nativeDir,{withFileTypes:true}))if(item.isDirectory())fs.rmSync(path.join(nativeDir,item.name),{recursive:true,force:true});
+   execFileSync(process.execPath,[path.join(root,'scripts/build-douyin-im.cjs'),'--platform','win32','--arch','x64','--source',path.join(src,dmSource),'--out',path.join(nativeDir,'win32-x64/notifier.exe')],{cwd:root,stdio:'inherit'});
+   // The renderer uses only the compiled notifier, not its Go source tree.
+   fs.rmSync(path.join(src,dmSource),{recursive:true,force:true});
+ }
  if(!updateOnly)cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
  for(const name of ['@paper-design/shaders','pinyin-pro'])cp(path.join(root,'node_modules',name),path.join(src,'node_modules',name));
  fs.writeFileSync(path.join(src,'package.json'),JSON.stringify({name:pkg.name,productName:'2CatPrice',version:pkg.version,main:'main.js'}));
@@ -36,14 +48,27 @@ async function run(){
  const voice=JSON.parse(prefs.settings['live-voice-rules-v2']||'{}');voice.engine='base';
  prefs.settings['live-voice-rules-v2']=JSON.stringify(voice);
  fs.writeFileSync(path.join(src,'app/installed-defaults.js'),"'use strict';(()=>{const p="+JSON.stringify(prefs)+";window.valuationInstallBanner=p.banner;try{if(!localStorage.getItem('win-install-initialized-v1')){for(const [k,v] of Object.entries(p.settings))if(localStorage.getItem(k)===null)localStorage.setItem(k,v);localStorage.setItem('win-install-initialized-v1','1');}}catch{}})();");
- const html=path.join(src,'app/index.html');fs.writeFileSync(html,fs.readFileSync(html,'utf8').replace('<script src="./board-banner.js">','<script src="./installed-defaults.js"></script>\n  <script src="./board-banner.js">'));
+ const html=path.join(src,'app/index.html'),page=fs.readFileSync(html,'utf8');
+ const early='<script src="./background-opacity.js">';
+ assert.ok(page.includes(early),'Missing first-run screen settings hook');
+ fs.writeFileSync(html,page.replace(early,'<script src="./installed-defaults.js"></script>\n  '+early));
  }
  const resources=path.join(out,'resources');fs.rmSync(path.join(resources,'default_app.asar'),{force:true});
- await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,douyin-viewer-identity.mjs,bridge-ws.mjs,bridge-browser.cjs,app/douyin-im/**/*}'});
+ await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{
+   unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,douyin-viewer-identity.mjs,bridge-ws.mjs,bridge-browser.cjs}',
+   unpackDir:'app/douyin-im'
+ });
+ const notifier='app/douyin-im/win32-x64/notifier.exe';
+ if(fs.existsSync(path.join(src,notifier))){
+   const installed=path.join(resources,'app.asar.unpacked',notifier);
+   assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(path.join(src,notifier))),'Windows 私信组件解包校验失败');
+ }
  for(const [dir,file] of [['obj-compat','valuation-voice.exe'],['obj-compat','voice-compat.dll'],['obj','voice-fast.dll']]){
    cp(path.join(tools,dir,file),path.join(resources,'voice-win',file));
  }
  require('./stage-cuda.cjs')(root,path.join(resources,'voice-win/cuda'));
+ execFileSync('python3',[path.join(__dirname,'stage-prosody.py'),path.join(tools,'prosody'),
+   path.join(src,'app/tts'),path.join(resources,'voice-win/prosody')],{stdio:'inherit'});
  for(const [from,name] of [['LICENSE','qwentts-LICENSE.txt'],['ggml/LICENSE','ggml-LICENSE.txt']])cp(path.join(tools,'qwentts',from),path.join(resources,'voice-win',name));
  const yy=fs.readFileSync(path.join(tools,'qwentts/vendor/yyjson/yyjson.h'),'utf8');fs.writeFileSync(path.join(resources,'voice-win/yyjson-notice.txt'),yy.slice(0,yy.indexOf('*/')+2));
  const apache=fs.readdirSync(path.join(root,'node_modules')).map(n=>path.join(root,'node_modules',n,'LICENSE')).find(p=>fs.existsSync(p)&&fs.statSync(p).isFile()&&/Apache License\s+Version 2.0/.test(fs.readFileSync(p,'utf8')));

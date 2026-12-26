@@ -12,7 +12,7 @@ app.whenReady().then(async()=>{
   const blank=path.join(tmp,'read.html');fs.writeFileSync(blank,'<!doctype html>');
   await w.loadFile(blank);
   const prefs=await w.webContents.executeJavaScript(`(async()=>{
-    const settings={};for(const k of ['valuation-banner-image-size-v1','account-panel-width','board-host-guide-v1','live-board-height','vehicle-photo-position','live-voice-rules-v2','voice-editor-v1-Style','voice-editor-v1-Text']){
+    const settings={};for(const k of ['valuation-banner-image-size-v1','account-panel-width','board-host-guide-v1','app.background-transparency-v1','app.card-transparency-v1','board.danmaku-scale-v1','live-board-text-copy-v1','live-board-height','vehicle-photo-position','live-voice-rules-v2','voice-editor-v1-Style','voice-editor-v1-Text']){
       const v=localStorage.getItem(k);if(v!==null)settings[k]=v;
     }
     let banner=null;

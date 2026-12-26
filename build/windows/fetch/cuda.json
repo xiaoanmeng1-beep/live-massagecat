@@ -1,0 +1,11 @@
+{
+  "archive": {
+    "name": "libcublas-windows-x86_64-12.8.4.1-archive.zip",
+    "size": 563660944,
+    "sha256": "57a470112cec7e112c95253dde8b3c7184d795dbd92b0bde77a4cb7f8c94c8aa"
+  },
+  "files": [
+    {"name": "cublas64_12.dll", "size": 113716224, "sha256": "9513540e4ec4c51ee9e7304138c2cc255c29a8c181f9e80c38efa25738becd99"},
+    {"name": "cublasLt64_12.dll", "size": 674667520, "sha256": "b199d1ff892a81b7fd3d57ba1781549609b41500b36008fef326038393ad46c7"}
+  ]
+}

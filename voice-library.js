@@ -11,6 +11,7 @@ const {install:upgradeMale,LocalRedub,prunePending}=require('./app/tts/male-upgr
 const femalePreset=require('./app/voice-defaults/female-A.json');
 const {levelQuietSpeech}=require('./app/tts/intonation');
 const keywordRules=require('./app/voice-keywords');
+const topicSync=require('./app/tts/topic-sync');
 const topicRules=require('./app/live-topics');
 const replyLibrary=require('./app/reply-library');
 const scenes=['welcome','intro','quote','missing','reply'];
@@ -219,6 +220,7 @@ class VoiceLibrary{
     return fs.readFileSync(file);
   }
   commit(next,assets){
+    topicSync.remember(next,[...this.state.scenes.intro.rows,...next.scenes.intro.rows]);
     prunePending(this,next);
     this.store.save(next,id=>{const bytes=assets?.get(id)||(this.state.draft?.clip===id&&this.draftBytes);
       if(!bytes)throw Error('缺少对应的场景录音：'+id);return bytes});
@@ -245,7 +247,7 @@ class VoiceLibrary{
     return process.platform==='darwin'&&fs.existsSync(this.python())&&fs.existsSync(path.join(this.engine,'generate.py'))
       &&files.every(f=>fs.existsSync(path.join(this.engine,folder,f)));
   }
-  snapshot(){return {...structuredClone(this.state),...(this.liveMale?{liveMaleOnly:true}:{}),canGenerate:this.installed(),canClone:this.installed('base'),
+  snapshot(){return {...structuredClone(this.state),topicPending:topicSync.pending(this.state),...(this.liveMale?{liveMaleOnly:true}:{}),canGenerate:this.installed(),canClone:this.installed('base'),
     references:{male:this.reference?{...this.reference}:null,female:{...this.female}},reference:this.reference?{...this.reference}:null}}
   sourceFor(id){return id===this.female?.id&&this.female?this.female:id===this.reference?.id?this.reference:null}
   hasReference(id){return !!this.sourceFor(id)}
@@ -311,7 +313,10 @@ class VoiceLibrary{
     if(this.state.draft?.clip===id&&this.draftBytes)return this.draftBytes;
     return this.store.audio(id);
   }
-  edit({scene,op,row,draft,mode,enabled,reason,commentRule,topicLink}={}){
+  edit({scene,op,row,draft,mode,enabled,reason,commentRule,topicLink,ids,privateData}={}){
+    if(scene==='intro'&&op==='topicImport'){
+      topicSync.merge(this,ids,privateData,sceneLimit(scene));return this.snapshot();
+    }
     if(!scenes.includes(scene))throw Error('请选择场景');
     const next=structuredClone(this.state),s=next.scenes[scene],i=s.rows.findIndex(r=>r.id===row);
     if(op==='saveMode'&&['sequence','random'].includes(mode))s.mode=mode;

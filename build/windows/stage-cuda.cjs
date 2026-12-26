@@ -4,7 +4,9 @@ const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypt
 module.exports=function stageCuda(root,destination){
  const source=path.join(root,'dist/win-tools/cuda-package'),manifest=JSON.parse(fs.readFileSync(path.join(source,'manifest.json'),'utf8'));
  if(manifest.schema!==1||manifest.cuda!=='12.8.1'||!/^[a-f0-9]{40}$/.test(manifest.commit))throw Error('Invalid CUDA artifact manifest');
- for(const file of ['build/windows/worker/worker.cpp','build/windows/worker/health.h','build/windows/worker/CMakeLists.txt','build/windows/instrument-voice.cjs']){
+ if(!Array.isArray(manifest.architectures)||!['61','70','75','75-ptx','86'].every(arch=>manifest.architectures.includes(arch)))throw Error('CUDA artifact missing required architectures');
+ for(const file of ['build/windows/worker/worker.cpp','build/windows/worker/health.h','build/windows/worker/CMakeLists.txt','build/windows/instrument-voice.cjs','build/windows/cuda-package.cjs',
+  'build/windows/cuda-prepare.cjs','.github/workflows/windows-cuda.yml']){
   const built=execFileSync('git',['show',manifest.commit+':'+file],{cwd:root});
   if(!built.equals(fs.readFileSync(path.join(root,file))))throw Error('CUDA artifact is stale: '+file);
  }

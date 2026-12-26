@@ -10,6 +10,7 @@ const program=path.join(work,'update-program'),v=sourcePkg.version,setup=path.jo
 const asar=require('@electron/asar'),entries=asar.listPackage(path.join(program,'resources/app.asar'));
 if(entries.some(x=>/(\.sqlite($|-)|installed-defaults\.js|feishu-alerts\.json|screen\.json|^[\\/]data[\\/])/i.test(x))||
   fs.existsSync(path.join(program,'resources/defaults'))||fs.existsSync(path.join(program,'data')))throw Error('公开更新包混入本机数据');
+require('./check-release.cjs')(path.join(program,'resources/app.asar'));
 const groups=fs.readdirSync(program).filter(x=>x!=='resources').concat(fs.readdirSync(path.join(program,'resources')).map(x=>'resources\\'+x));
 if(groups.some(x=>!/^[a-zA-Z0-9_.\\-]+$/.test(x)))throw Error('更新包路径不受支持');
 const list=path.join(work,'update-moves.nsh');
@@ -25,9 +26,10 @@ groups.forEach((rel,i)=>{
 });
 fs.writeFileSync(list,'\ufeff!macro ApplyChanges\n'+install.join('\n')+'\n!macroend\n!macro UndoChanges\n'+undo.join('\n')+'\n!macroend\n');
 const nsis=path.join(dist,'win-tools/makensis/3.13');
+const {defines,verify}=require('./installer-tools.cjs').prepareInstaller(program,true);
 run(process.env.MAKENSIS||path.join(nsis,'bin/makensis'),['-V2','-INPUTCHARSET','UTF8','-DVERSION='+v,'-DSETUP='+setup,
-  '-DPROGRAM='+program,'-DICON='+path.join(root,'build/icon.ico'),'-DMOVES='+list,path.join(__dirname,'update.nsi')],
+  '-DPROGRAM='+program,'-DICON='+path.join(root,'build/icon.ico'),'-DMOVES='+list,...defines,path.join(__dirname,'update.nsi')],
   {NSISDIR:process.env.NSISDIR||path.join(nsis,'share/nsis')});
-run('python3',[path.join(__dirname,'verify-installer.py'),setup,program]);
+verify(setup);
 (async()=>{const h=crypto.createHash('sha256');for await(const b of fs.createReadStream(setup))h.update(b);
 fs.writeFileSync(setup+'.sha256',h.digest('hex')+'  '+path.basename(setup)+'\n');console.log('更新包：',setup);})().catch(e=>{console.error(e);process.exitCode=1;});

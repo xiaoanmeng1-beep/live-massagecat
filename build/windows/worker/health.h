@@ -8,30 +8,56 @@
 #include <psapi.h>
 #endif
 static std::mutex output_mutex, health_mutex;
-static std::string health_id;
+static int batch_limit=1;
 static std::atomic<int> health_threads{0};
 static void (*health_device_sample)(yyjson_mut_doc*,yyjson_mut_val*)=nullptr;
 using HealthClock=std::chrono::steady_clock;
-static std::string health_operation="idle";
-static HealthClock::time_point health_op_at,health_generation_at,health_frame_at;
-static bool health_generating=false,health_generation_started=false;
-static int health_frames=0;
-static double health_generation_ms=0;
-static std::map<std::string,double> health_costs;
 static double health_ms(HealthClock::time_point at){return std::chrono::duration<double,std::milli>(HealthClock::now()-at).count();}
-static void health_op(const char* op){
+
+// Frame callbacks run on the engine's compute thread, not on either caller.
+// The cancellation cookie is used strictly as an opaque key, never exported.
+struct HealthScope;
+static std::mutex routes_mutex;
+static std::map<unsigned long long,HealthScope*> routes;
+struct HealthScope {
+ const std::string health_id;
+ const unsigned long long cookie;
+ std::atomic<int> health_ref_hit{-1};
+ std::string health_operation="idle";
+ HealthClock::time_point health_op_at=HealthClock::now(),health_generation_at,health_frame_at;
+ bool health_generating=false,health_generation_started=false;
+ int health_frames=0,peak_batch=0;
+ double health_generation_ms=0;
+ std::map<std::string,double> health_costs;
+ std::mutex mutex;std::condition_variable cv;bool done=false;std::thread sampler;
+ HealthScope(const std::string&id,void* key):health_id(id),cookie(reinterpret_cast<unsigned long long>(key)){
+  health_emit("sample");
+  sampler=std::thread([this]{std::unique_lock<std::mutex> lock(mutex);
+   while(!cv.wait_for(lock,std::chrono::seconds(2),[this]{return done;}))health_emit("sample");});
+  std::lock_guard<std::mutex> guard(routes_mutex);routes[cookie]=this;
+ }
+ ~HealthScope(){
+  {std::lock_guard<std::mutex> guard(routes_mutex);routes.erase(cookie);}
+  {std::lock_guard<std::mutex> lock(mutex);done=true;}cv.notify_one();sampler.join();
+ }
+ void frame(int n,int width){
+  std::lock_guard<std::mutex> lock(health_mutex);
+  if(n>health_frames){health_frames=n;health_frame_at=HealthClock::now();}
+  peak_batch=std::max(peak_batch,width);
+ }
+void health_op(const char* op){
  std::lock_guard<std::mutex> lock(health_mutex);
  if(health_id.empty())return;
  health_costs[health_operation]+=health_ms(health_op_at);
  health_operation=op;health_op_at=HealthClock::now();
 }
-static void health_generation(bool start){
+void health_generation(bool start){
  std::lock_guard<std::mutex> lock(health_mutex);
  health_generating=start;
  if(start){health_generation_started=true;health_generation_at=health_frame_at=HealthClock::now();health_frames=0;}
  else health_generation_ms=health_ms(health_generation_at);
 }
-static void health_emit(const char* phase, int chunk=0, int total=0) {
+void health_emit(const char* phase, int chunk=0, int total=0) {
  std::lock_guard<std::mutex> lock(health_mutex);
  if(health_id.empty())return;
  auto*d=yyjson_mut_doc_new(nullptr);auto*r=yyjson_mut_obj(d);yyjson_mut_doc_set_root(d,r);
@@ -40,6 +66,10 @@ static void health_emit(const char* phase, int chunk=0, int total=0) {
  yyjson_mut_obj_add_str(d,h,"phase",phase);
  if(chunk>0){yyjson_mut_obj_add_int(d,h,"chunk",chunk);yyjson_mut_obj_add_int(d,h,"chunks",total);}
  yyjson_mut_obj_add_int(d,h,"threads",health_threads.load());
+ const int hit=health_ref_hit.load();
+ if(hit>=0)yyjson_mut_obj_add_int(d,h,"referenceCacheHit",hit);
+ yyjson_mut_obj_add_int(d,h,"batchLimit",batch_limit);
+ yyjson_mut_obj_add_int(d,h,"peakBatch",peak_batch);
  if(health_device_sample)health_device_sample(d,h);
  yyjson_mut_obj_add_int(d,h,"diagnosticVersion",1);
  yyjson_mut_obj_add_strcpy(d,h,"operation",health_operation.c_str());
@@ -86,17 +116,9 @@ static void health_emit(const char* phase, int chunk=0, int total=0) {
  if(p){std::lock_guard<std::mutex> out(output_mutex);std::cout<<p<<'\n'<<std::flush;free(p);}
  yyjson_mut_doc_free(d);
 }
-static void health_log(qt_log_level level,const char* text,void*) {
- // Preserve upstream diagnostic output locally, export only structured allowlisted data.
- int a=0,b=0;
- char op[32]{};
+ void single_log(const char* text){
+ int a=0,b=0;char op[32]{};
  if(sscanf(text,"[VoiceHealth] op %31s",op)==1){health_op(op);return;}
- if(sscanf(text,"[VoiceHealth] frame %d",&a)==1){
-  std::lock_guard<std::mutex> lock(health_mutex);
-  if(a>health_frames){health_frames=a;health_frame_at=HealthClock::now();}return;
- }
- fprintf(stderr,"%s\n",text);
- const char* th=strstr(text,"CPU threads: ");if(th&&sscanf(th,"CPU threads: %d",&a)==1)health_threads=a;
  if(sscanf(text,"[VoiceHealth] chunk-start %d %d",&a,&b)==2)health_emit("chunk-start",a,b);
  else if(sscanf(text,"[VoiceHealth] chunk-end %d %d",&a,&b)==2)health_emit("chunk-end",a,b);
  else if(!strcmp(text,"[VoiceHealth] decode-allocate")){health_op("decode-allocate");health_emit("decode-allocate");}
@@ -105,17 +127,18 @@ static void health_log(qt_log_level level,const char* text,void*) {
  else if(!strcmp(text,"[VoiceHealth] decode-copy")){health_op("decode-copy");health_emit("decode-copy");}
  else if(strstr(text,"[Pipeline] Generation done")){health_generation(false);health_op("codec");health_emit("decoding");}
 }
-struct HealthScope {
- std::mutex mutex;std::condition_variable cv;bool done=false;std::thread sampler;
- HealthScope(const std::string&id){
-  {std::lock_guard<std::mutex> lock(health_mutex);health_id=id;health_operation="idle";
-   health_op_at=HealthClock::now();health_frames=0;health_generation_started=health_generating=false;health_generation_ms=0;health_costs.clear();}
-  health_emit("sample");
-  sampler=std::thread([this]{std::unique_lock<std::mutex> lock(mutex);
-   while(!cv.wait_for(lock,std::chrono::seconds(2),[this]{return done;}))health_emit("sample");});
- }
- ~HealthScope(){
-  {std::lock_guard<std::mutex> lock(mutex);done=true;}cv.notify_one();sampler.join();
-  std::lock_guard<std::mutex> lock(health_mutex);health_id.clear();
- }
 };
+static void health_log(qt_log_level,const char* text,void*) {
+ int a=0,b=0;unsigned long long cookie=0;
+ std::lock_guard<std::mutex> lock(routes_mutex);
+ if(sscanf(text,"[VoiceHealth] frame %d %d %llu",&a,&b,&cookie)==3){
+  auto item=routes.find(cookie);
+  if(item!=routes.end())item->second->frame(a,b);
+  return;
+ }
+ const bool internal=strncmp(text,"[VoiceHealth]",13)==0;
+ if(!internal)fprintf(stderr,"%s\n",text);
+ const char* th=strstr(text,"CPU threads: ");if(th&&sscanf(th,"CPU threads: %d",&a)==1)health_threads=a;
+ // Untagged timings in a batch are shared work, not individual task times.
+ if(batch_limit==1&&!routes.empty())routes.begin()->second->single_log(text);
+}

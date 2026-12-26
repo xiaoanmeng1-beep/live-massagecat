@@ -5,7 +5,7 @@ RequestExecutionLevel user
 Name "2CatPrice 程序更新"
 OutFile "${SETUP}"
 Icon "${ICON}"
-SetCompressor zlib
+!include "${__FILEDIR__}/installer-files.nsh"
 ShowInstDetails show
 AutoCloseWindow true
 Page instfiles
@@ -14,20 +14,40 @@ Var Touched
 Function .onInit
   ReadEnvStr $INSTDIR TWOCAT_UPDATE_DIR
   ReadEnvStr $1 TWOCAT_UPDATE_PID
-  StrCmp $INSTDIR "" bad
+  ; A manually opened Update can target only this user's registered installation.
+  ; Never mix an incomplete app launch environment with the registry fallback.
+  StrCmp $INSTDIR "" manual
   StrCmp $1 "" bad
+  Goto validate
+  manual:
+    StrCmp $1 "" 0 bad
+    ClearErrors
+    ReadRegStr $INSTDIR HKCU "Software\2CatPrice" "InstallDir"
+    IfErrors bad
+    StrCmp $INSTDIR "" bad
+  validate:
   IfFileExists "$INSTDIR\2CatPrice.exe" 0 bad
+  IfFileExists "$INSTDIR\resources\app.asar" 0 bad
   IfFileExists "$INSTDIR\resources\defaults\catalog-seed.sqlite" 0 bad
+  StrCmp $1 "" checkClosed
   ; The updater is launched before Electron quits. Don't replace any loaded files.
   System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r1)p.r0'
-  IntPtrCmp $0 0 ready
+  IntPtrCmp $0 0 checkClosed
   System::Call 'kernel32::WaitForSingleObject(p r0,i 60000)i.r1'
   System::Call 'kernel32::CloseHandle(p r0)'
-  StrCmp $1 0 ready
+  StrCmp $1 0 checkClosed
   MessageBox MB_ICONSTOP "原应用还未退出，更新未执行。"
   Abort
+  checkClosed:
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\2CatPrice.exe", i 0x40000000, i 0, p 0, i 3, i 128, p 0)p.r0'
+    IntPtrCmp $0 -1 inUse
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Goto ready
+  inUse:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "2CatPrice 仍在运行或文件被占用。请先退出应用（Alt + F4），再点“重试”。" IDRETRY checkClosed
+    Abort
   bad:
-    MessageBox MB_ICONSTOP "请在已安装的 2CatPrice 中点击更新；首次安装请使用完整安装包。"
+    MessageBox MB_ICONSTOP "未找到完整的 2CatPrice 安装。请用原来的 Windows 账号运行更新包；首次安装请使用完整安装包。"
     Abort
   ready:
 FunctionEnd
@@ -41,8 +61,24 @@ Section
   IfErrors noSpace
   SetOutPath "$Work\new"
   ClearErrors
-  File /r "${PROGRAM}/*"
+  !insertmacro CopyProgram
   IfErrors failed
+  !ifdef GPU_ONLINE
+    ; Prepare the new tree before the first move. Never modify the running tree.
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=model-fetch.exe "${FETCHER}"
+    IfErrors failed
+    prepareGPU:
+    !insertmacro PrepareCUDA "$Work\new\resources\voice-win\cuda"
+    StrCmp $0 "0" gpuReady
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "NVIDIA 显卡加速组件安装失败。点“重试”继续下载，或取消并保留原版本。" IDRETRY prepareGPU
+    SetOutPath "$TEMP"
+    RMDir /r "$Work"
+    SetErrorLevel 1
+    Abort
+    gpuReady:
+  !endif
   SetOutPath "$TEMP"
   !insertmacro ApplyChanges
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\2CatPrice" "DisplayVersion" "${VERSION}"

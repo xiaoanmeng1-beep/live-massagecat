@@ -20,3 +20,5 @@ RELEASE_REF=v0.2.10 CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac:release
 安装说明随 DMG 分发，见 `INSTALL-zh.txt`。保留现有便携数据规则：app 与 data 同级。此包不迁移、改写或上传用户模型/账号数据，不新增 Mac 自动更新行为。
 
 语音由现有 `data/qwen3-tts/.venv/bin/python` 执行 MLX resident 协议。Apple GPU 是 MLX 默认设备；Windows 的 NVIDIA 开关在 Mac 隐藏。首次使用的新机器仍需准备 Python 环境、模型及原有语音辅助脚本；这不是包含模型的全量安装器。
+
+Mac 的 VoxCPM2 原始男声使用 `app/tts/male_prosody.py` 和 `male-prosody-v1.npz`。在已有 NumPy、SciPy 的本机语音环境内安装 `uv pip install --python data/qwen3-tts/.venv/bin/python praat-parselmouth==0.4.6`。在源码目录执行 `data/qwen3-tts/.venv/bin/python -B tests/test_male_prosody.py` 确认三项测试通过且未跳过。未安装 Praat 依赖的旧环境会跳过节奏处理，其他模型仍可使用。

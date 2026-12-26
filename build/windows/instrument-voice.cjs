@@ -1,8 +1,8 @@
 'use strict';
 // Derivative sources only: preserve the pinned upstream checkout and all algorithms.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-module.exports=function prepare(root){
- const src=path.join(root,'qwentts'),dst=path.join(root,'qwentts-health');
+module.exports=function prepare(root,output='qwentts-health'){
+ const src=path.join(root,'qwentts'),dst=path.join(root,output);
  for(const name of ['CMakeLists.txt','src','vendor','examples','tools','tests']){
   fs.cpSync(path.join(src,name),path.join(dst,name),{recursive:true});
  }
@@ -24,7 +24,7 @@ module.exports=function prepare(root){
   '            const double ms = t_talker.ms();','                const double ms = t_pred.ms();'])
   patch('pipeline-tts.cpp',anchor,'    qt_log(QT_LOG_INFO, "[VoiceHealth] op idle");\n'+anchor);
  patch('pipeline-tts.cpp','                    s.all_codes.push_back(codes);',
-  '                    s.all_codes.push_back(codes);\n                    qt_log(QT_LOG_INFO, "[VoiceHealth] frame %zu", s.all_codes.size());');
+  '                    s.all_codes.push_back(codes);\n                    qt_log(QT_LOG_INFO, "[VoiceHealth] frame %zu %d %llu", s.all_codes.size(), N, reinterpret_cast<unsigned long long>(s.job->params->cancel_user_data));');
  patch('codec-chunked-decode.h','std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);',
   'qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-start %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);\n        std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);\n        qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-end %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);');
  patch('pipeline-codec.cpp','ggml_backend_sched_reset(pc->sched);\n    if (!ggml_backend_sched_alloc_graph(pc->sched, graph))',

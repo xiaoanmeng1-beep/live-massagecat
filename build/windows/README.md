@@ -1,10 +1,51 @@
-# 自用 Windows x64 在线安装包
+# 自用 Windows x64 安装包
+
+## 0.2.12 顶栏修复（已有安装）
+
+- 仅 Windows 主窗口使用无边框透明窗口。原顶栏空白处拖动，右上角最小化、最大化/还原、关闭；关闭沿用原退出流程。macOS 保留系统窗口按钮。
+- 本地更新：退出 2CatPrice，用原来的 Windows 用户双击 `2CatPrice-Update-0.2.12-win-x64.exe`。程序按安装时登记的位置更新并重开，不用切换仓库可见性。应用内更新仍按安装目录和进程 ID 等待退出。
+- 更新保留 `data`、`resources/defaults` 和个人设置。完整的同版本 NVIDIA 运行库校验通过后直接复用。未安装的电脑需先使用 Setup。
+
+## 0.2.11 个人换机包（仅本机）
+
+- 旧电脑的个人安装包或离线 ZIP 不要传 GitHub。它们含电话号码、估价账号槽位、公屏设置、声源和录音，非匿名包。登录会话、密码、豆包会话绑定、飞书密钥、直播留言均不随包转移。
+- **默认在线安装**：`npm run build:win` 生成 `2CatPrice-Setup-<版本>-win-x64-Online.exe`。新机只需这一个文件。安装时自动下载语音模型（约 1.58 GB）和来自 NVIDIA 的 cuBLAS（约 564 MB）。已安装且校验通过的文件直接复用。可断点续传；不需要公开仓库或手动安装 CUDA Toolkit。显卡驱动需电脑本身已安装。自编译的语音引擎、配套的小型运行时和授权说明仍内置。
+- **精简换机包**：`npm run build:win -- --compact` 生成单文件 `2CatPrice-Setup-<版本>-win-x64-Online-Compact.exe`，不覆盖上面的常规版。若已有经过核验的同版本私用 `dist/windows-work/program`，可单独运行 `node build/windows/finish.cjs --compact`。只对私用在线 Setup 生效，不影响 Update、离线包、Mac 或直播时的播放逻辑。
+  - 打包机：Python 3.11+、支持无损 WebP 的 Pillow、FFmpeg；还原预检默认使用 `data/qwen3-tts/.venv/bin/python`（可用 `VOICE_PYTHON` 指向含 NumPy 和 praat-parselmouth 的 Python 3.11+）。构建时先模拟还原，逐行复核所有表、逐字节比对 WAV、逐像素比对图片，再核验 EXE 内容。
+  - 新电脑：无需另装解码工具。安装程序用自带运行时将无损 FLAC 还原为原始 WAV，逐条比对 SHA-256；普通格式以外的 WAV 保留原件。相同车型图只存一份，符合条件的 PNG 无损转 WebP，还原所有车型图片引用。录音、声源与车型资料都在包内，仅模型和 NVIDIA 库按原逻辑下载。
+  - 安装中先写临时库，验证成功才替换 `resources/defaults/catalog-seed.sqlite`。原有 `data/valuation.sqlite` 不覆盖；新机首次打开沿用 App 的初始化流程。播放时没有额外解码或合成步骤。安装包、临时归档和校验用数据库都属于个人资料，禁止发布到公共仓库或 Release。
+- **需要断网安装时**：将 `app/tts/windows-model.json` 中的两个模型按原名放入 `dist/win-tools/model-validation/`，运行 `npm run build:win -- --offline`。该命令生成内置 cuBLAS 的个人 Setup 和独立的离线 ZIP。新机完整解压 ZIP 后双击 Setup；已安装且校验通过的模型优先复用，其次使用同目录的 `models/`，不存在才联网下载。
+- 下载器的 `fetch/cuda.json` 固定 NVIDIA 压缩包版本及哈希，构建时与 `cuda-toolkit.json` 和本地引擎清单交叉核对。归档校验后只提取两个指定 DLL，分别核对长度及 SHA-256，验证后才替换。临时下载位于安装目录的 `.2cat-downloads/`，成功后清理本次下载。升级 CUDA 时同步更新上述清单并核对 `installer-files.nsh` 的排除项。
+- `prosody-lock.json` 记录 Windows 独立运行时所需的 Python 官方嵌入包和三个 Win64 wheel 的来源、大小、SHA-256。按原文件名存放到 `dist/win-tools/prosody/`，构建仅在本地校验解包，目标机无需另装 Python。
+- 默认男声在 Mac 和 Windows 取同一段 5.55 秒参考音和对应原话；只对已校准声源的正文使用同一份 `male-prosody-v1.npz` 单次语调处理，处理后再做原有音色检查。不会先生成一遍女声。自定义声源及女声不走这条处理链。Mac 与 Windows 的底层 TTS 不同，声音和速度需要分别验收。
+- 声源和话术 WAV 保存在个人构建机，未纳入 Git。完整个人包从本机取材；公开更新包只从提交过的程序代码取材，不带个性化数据。不自动切换仓库可见性、推送或发 Release。
+
+## Windows 语音加速
+
+- Windows App 固定使用「NVIDIA 显卡（自动加速）」，只显示状态，不读取或改写旧的计算模式偏好。未检测到可用显卡时提示错误，不静默切回 CPU。计算能力 7.0 及以上（含 RTX 2060 的 7.5）启用 Flash Attention 和 FP16 KV 缓存；低于 7.0 或算力未知的 CUDA 显卡使用 F32 兼容路径。仅命令行保留 `--gpu --gpu-compat` 做对照。Mac 路径不变。
+- 新 CUDA 包保留 sm_61、sm_86 和 compute_75 PTX，增加 sm_70 和 sm_75 原生代码。必须重新构建 DLL，已有安装包不会自动改变。
+- 仅 CUDA 生成树 `qwentts-cuda` 对已完成分配、形状与地址固定的 Talker 和 CodePredictor 图分配唯一 ID。不同窗口、批宽和采样图独立。动态预填充、参考提取、波形解码不套用静态 ID。不要把旧 CUDA DLL 放进新包。
+- Windows 常驻进程按声源 ID 缓存最近两份音色特征，进程退出即清空。每次仍完整合成一句，做音色检查、异常重试及原有后处理，不启用流式播放。
+- 「合成通道数」沿用原入口。Windows 默认 1 条，单独保存到 `voice.windowsBatchLimit`，原先未生效的双通道设置不会自动开启。1 条时可以边播放上一条边准备下一条。选择 2 条后，当前任务结束再切换；一个进程、一个模型，两个独立任务并入同一次解码，不加载第二份模型。Mac 的通道实现和偏好不变。
+- 报价、普通回复、昵称仍使用原声源、优先级和音色检查。双条不会并行播放，也不会把豆包改为并发请求。同一观众同一话题的追问仍等上条播完再读已答记录。
+
+真机对照（关闭直播先单测，再带直播负载复测）。在项目目录执行，以下参数依次是安装包里的原生程序、本机模型目录和只读声源数据库。没有女声库时省略 `--female` 及其参数。
+
+```powershell
+python build/windows/worker-smoke.py $exe $models $maleDb --gpu --gpu-compat --female $femaleDb
+python build/windows/worker-smoke.py $exe $models $maleDb --gpu --female $femaleDb
+python build/windows/worker-smoke.py $exe $models $maleDb --gpu --female $femaleDb --pair
+```
+
+最后一条命令是双条对照：同一进程连续提交两条，按任务 ID 读取结果，检查两份 WAV 非静音、`batchLimit=2` 且两条都观察到 `peakBatch=2`。后者来自引擎实际解码帧，不是配置值。双条下逐条记录生成和帧进度，不把共用的运算耗时、图回放数算到单条头上。该命令包含首次加载，不能当成预热后的速度。
+
+第 0 条为冷启动，1～3 为同一报价，4～6 检查男女交替。比较 `elapsedSec`（向原生进程发送到收到完整 WAV，不含 App 排队、音色检测或播放）、`audioSec` 与 RTF。核对 `device=CUDA0`、`flashAttention`、`graphReplays`（本次成功提交的图回放次数，不含捕获）、`cached`（经原生进程核实）。兼容对照仍用同一显卡及双音色缓存，保留 ggml 原有图机制，关闭 FA 和新增的静态图 ID 优化。该测试不写入数据库、不保存音频，不能替代直播环境中对音质和端到端用时的验收。
 
 ## 0.2.9 NVIDIA 显卡语音模式
 
 - Windows「语音配置 → 语音生成方式」可手动选择 CPU 或 NVIDIA 显卡；默认保留 CPU。选择保存在本机数据库，不改变音色、模型、话术、报价时限或 1/2 通道设置。正在执行/排队的请求保留原方式，新请求使用新方式；空闲引擎按请求方式重启，预热缓存按后端隔离。
 - GPU 使用原有 1.7B Base Q4_K_M 模型和 BF16 codec。新增独立 CUDA 引擎目录，CPU 启动不加载任何 CUDA DLL。GPU 指定 CUDA0，没显卡、驱动/依赖异常、显存分配失败均明确报错，不静默转回 CPU。CUDA0 是引擎枚举的第一张 NVIDIA 显卡，不是 Windows 显示器编号。
-- CUDA 12.8.1 由 NVIDIA 官方组件及固定 SHA-256 构建，包含 sm_61（GTX1050Ti 等）、sm_86 实码和 compute_75 PTX。使用兼容注意力路径与 FP16 限幅；不把重新打包当成音质或提速实测。目标机安装兼容显卡驱动即可，运行依赖随更新包分发。
+- CUDA 12.8.1 由 NVIDIA 官方组件及固定 SHA-256 构建，包含 sm_61（GTX1050Ti 等）、sm_86 实码和 compute_75 PTX。使用兼容注意力路径与 FP16 限幅；不把重新打包当成音质或提速实测。早期版本将运行依赖全部打进更新包，0.2.11 起改为优先复用和自动下载 cuBLAS。
 - 实际后端由原生加载结果回传，选择 GPU 不会提前标注 GPU 已运行。每个任务保留请求方式、实际设备和显存空闲/总量采样；这些是整张卡显存，不是本进程独占显存。GPU 模式不再套用 CPU 满载判据，不把显存不足直接说成系统内存不足。
 - `.github/workflows/windows-cuda.yml` 在 Windows 构建 `windows-cuda-engine` artifact。将该 artifact 放入 `dist/win-tools/cuda-package/` 后再执行 `npm run build:win:update`。打包会检查源文件版本、每个 CUDA 文件哈希、依赖完整性；缺 GPU 引擎直接终止，不发布空按钮。公开更新仅打包已提交源码，隔离同时发生的本地编辑。
 - 发布验收分层：自动化和 UI 测试、CPU 交叉构建、Windows CUDA 编译及无 GPU 设备枚举、安装包完整性检查；真实 NVIDIA 硬件的生成、长时间连续运行、加速倍数及多通道容量仍需目标机验证。
@@ -37,7 +78,7 @@ G6400 等旧 CPU：退出旧安装器，运行 **0.2.3 或更新的完整 Setup*
 
 - 直播机首次升级：退出旧程序，运行个人完整包 `2CatPrice-Setup-0.2.3-win-x64.exe`，安装到原目录。以后启动时和运行中每 4 小时检查 GitHub 正式 Release，只提示按钮，不自动退出。右下角可随时手动检查；跳过仅隐藏该版本提醒，不影响手动安装。
 - 发布下一版：同步修改 package.json 和 package-lock.json 的版本（例如 0.2.3）。在已准备好的 Windows 交叉构建环境运行 `npm run build:win:update`。用对应标签（如 v0.2.3）在 xiaoanmeng1-beep/live-massagecat 建立草稿 Release，填写更新说明，上传 **2CatPrice-Update-0.2.3-win-x64.exe**（可同时附 .sha256），最后发布为 latest 正式版。推送源码或只打 tag 不触发客户端更新。不要上传个人 Setup 安装包。
-- 更新包只包含程序；保留旧安装目录中 data 和 resources/defaults，不带个性化安装种子，不调用模型下载器。它面向已安装的 Windows x64 实例，不是首次安装包。若未来版本变更模型或初始数据库格式，需要另加兼容迁移。
+- 更新包保留旧安装目录中 data 和 resources/defaults，不带个人安装数据，不重新下载语音模型。更新器先将已验证的 cuBLAS 复制到新版临时目录；文件缺失或校验不符才下载。全部就绪后才替换原程序，下载失败可重试或取消。它面向已安装的 Windows x64 实例，不是首次安装包。若未来版本变更模型或初始数据库格式，需要另加兼容迁移。
 - 版本、说明、精确文件名、大小和 SHA-256 都取自固定仓库的 GitHub Release API。缺少摘要或校验不一致时不运行安装器；说明只按文本展示。此 SHA-256 校验不是 Windows Authenticode 签名。当前项目分发未作代码签名。
 - 应用只在“重启并安装”后退出。更新器等旧进程退出，在原目录暂存程序并替换，文件占用等常规替换错误会尝试回滚，安装成功后重开应用。建议在 Windows 普通用户、含空格/中文路径下，用两个不同版本实际验证下载、退出、替换、重启及数据保留后再正式发布。
 

@@ -1,0 +1,40 @@
+'use strict';
+const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict'),asar=require('@electron/asar');
+module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
+ const git=(...args)=>cp.execFileSync('git',args,{maxBuffer:64000000});
+ const pkg=JSON.parse(git('show',ref+':package.json'));
+ assert.equal(pkg.version,require('../../package.json').version);
+ assert.equal(JSON.parse(asar.extractFile(file,'package.json')).version,pkg.version);
+ const files=new Set([...pkg.build.files.filter(f=>!f.includes('*')),...git('ls-tree','-r','-z','--name-only',ref,'--','app').toString().split('\0').filter(f=>f&&!f.includes('.sqlite'))]);
+ for(const f of git('ls-files','-z','--cached','--others','--exclude-standard','--','app').toString().split('\0')){
+  if(f&&!/\.(sqlite|wav|mp3|m4a|flac|aac|ogg|gguf|bak[-.].*)$/i.test(f))assert(files.has(f),'工作区有未登记的应用文件 '+f);
+ }
+ for(const f of require('../../package.json').build.files)if(!f.includes('*'))assert(files.has(f),'本机有额外运行模块 '+f);
+ const actual=asar.listPackage(file).map(f=>f.slice(1)).filter(f=>!f.startsWith('node_modules/')&&!asar.statFile(file,f).files);
+ const pack='app/voice-defaults/male-b-v1.2cv';
+ for(const f of actual){
+  assert(!/\.(wav|m4a|2cat|sqlite|mp3|bak.*)$/i.test(f),'私有文件 '+f);
+  assert(files.has(f)||f==='package.json'||f===pack,'未登记文件 '+f);
+ }
+ for(const f of files){
+  const bytes=git('show',ref+':'+f);
+  assert(asar.extractFile(file,f).equals(bytes),'未同步 '+f);
+  const excluded={"app/tts/clone_backend.py": "292595ed7d1743a1d6d1cb027b0df0d55b75d254915256502a19f43d52535821", "app/tts/resident.py": "18d9c37162c57e28a4c57509705f9832d5082c853fe52d3f5657183b4da6b844", "app/tts/windows-prosody.js": "8879f2fe92fdca3566df5969b16a0d0faacc36a77ebd5de9dcacf75df7d426ed", "app/tts/male_prosody.py": "980b02d3406726d11a8cd5df1f19f0800bbe2bdca78a6fc3233e3d362a1375df", "voice-library.js": "221dbf7a05a4fff605d467e0662892d920b62e4755285fa44351cdddcbf30670", "resident-voice.js": "94381bc025c6db724cd7bb0fe3999f1367d4f8b29a9a25a330ceb08565bbafb3"};
+  if(pkg.version!=='1.2.0'||require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex')!==excluded[f])assert(fs.readFileSync(f).equals(bytes),'工作区与发布版不同 '+f);
+ }
+ for(const f of ['app/index.html','app/prompt-styles.js','app/doubao-settings-view.js','app/voice-view.js','app/tts/topic-sync.js','app/voice-defaults/topic-turns.json','app/voice-defaults/topic-a-hashes.json'])assert(files.has(f),f);
+ const read=f=>asar.extractFile(file,f);
+ assert(read('voice-library.js').includes('topicSync.merge'));
+ assert(read('app/index.html').includes('卡片透明度'));
+ const v=require('../../app/tts/voice-pack'),p=v.parse(read(pack),JSON.parse(read('app/voice-defaults/male-b-v1.json')));
+ const lines=JSON.parse(read('app/voice-defaults/topic-turns.json')),hashes=JSON.parse(read('app/voice-defaults/topic-a-hashes.json'));
+ assert.equal(new Set(lines.map(t=>t.id)).size,34);
+ for(const t of lines){require('../../app/live-topics').configure(t);assert(/^[a-f0-9]{64}$/.test(hashes[t.id]));p.read(v.keyOf(t.text))}
+ const sync=require('../../app/tts/topic-sync');
+ const mock={state:{scenes:{intro:{rows:[]}}},commit(next,assets){assert.equal(assets.size,1);this.state=next}};
+ sync.merge(mock,[lines[0].id],null,300);
+ mock.state.scenes.intro.rows=[];
+ assert(!sync.pending(mock.state).some(t=>t.id===lines[0].id),'删除项重新出现');
+ assert.throws(()=>sync.merge(mock,[lines[0].id],null,300));
+ console.log('发布检查通过',pkg.version,files.size,lines.length);
+};

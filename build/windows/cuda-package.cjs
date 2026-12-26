@@ -29,5 +29,5 @@ const probe=JSON.parse(execFileSync('python',['-c',smoke,out],{encoding:'utf8',t
 if(!Array.isArray(probe.devices))throw Error('Windows CUDA enumeration smoke failed');
 const files=fs.readdirSync(out).filter(n=>n!=='manifest.json').map(name=>({name,size:fs.statSync(path.join(out,name)).size,sha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(out,name))).digest('hex')}));
 const commit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({schema:1,commit,cuda:'12.8.1',architectures:['61','75-ptx','86'],files},null,2));
+fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({schema:1,commit,cuda:'12.8.1',architectures:['61','70','75','75-ptx','86'],files},null,2));
 console.log(imports);console.log('CUDA artifact packaged; GPU synthesis still requires a real GPU.');
