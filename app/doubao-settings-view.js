@@ -145,6 +145,25 @@
   });
   el(name).addEventListener('change',()=>savePrompt().catch(()=>{}));
   }
+  let promptStyles=[];
+  async function loadStyles(){
+    try{promptStyles=await api.styles()||[];}catch(e){promptStyles=[];}
+    const select=el('PromptStyle');
+    if(!select)return;
+    if(!promptStyles.length){select.hidden=true;select.replaceChildren();return;}
+    select.hidden=false;
+    select.replaceChildren(new Option('自定义（不改下方提示词）',''));
+    for(const s of promptStyles)select.add(new Option(s.name,s.id));
+  }
+  el('PromptStyle').addEventListener('change',()=>{
+    const style=promptStyles.find(s=>s.id===el('PromptStyle').value);
+    if(!style)return;
+    el('InitialPrompt').value=style.prompt;
+    promptDirty=true;
+    el('PromptStatus').hidden=false;el('PromptStatus').textContent='已切换「'+style.name+'」，保存中…';
+    savePrompt().catch(()=>{});
+    el('PromptStyle').value='';
+  });
   async function run(button,task,{save=true}={}){
     if(busy)return;
     const token=++action;
@@ -262,6 +281,7 @@
     const token=action;
     try{const result=await api.status();if(token===action)state(result);}
     catch(e){if(token===action){initialized=false;message('读取豆包设置失败',true,e.message)}}
+    loadStyles().catch(()=>{});
   });
   controls();
 })();

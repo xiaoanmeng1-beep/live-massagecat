@@ -69,9 +69,16 @@ function recapCandidate(input){
   const explain=/有(?:啥|何|什么)区别|对比|为什么|为啥|怎么回事/u;
   return choice.test(q)||concern.test(q)||explain.test(q)||q.length>=4;
 }
-function renderRequest(template,{name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false}={}){
+function conversationCue(text=''){
+  const q=text.replace(/\s+/gu,'');
+  if(/(?:怎么选|推荐.{0,4}[哪那]|哪[个款台辆]好|二选一|[哪那]个更|买.{1,15}还是)/u.test(q))return '对比';
+  if(/(?:多少钱|能卖|值多少|怎么收|怎么联系|[？?])/u.test(q))return '';
+  if(/哈{2,}|笑死|逗你|开玩笑|气死他|[😂🤣]|(?:我|咱).{0,8}(?:没|抵不上|买不起|不如|只够|比不上|不值).{0,14}(?:值钱|贵|一[个只条块])/u.test(q))return '接梗';
+  return '';
+}
+function renderRequest(template,{name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false,natural=false,mood=''}={}){
   const value=input=>typeof input==='string'?input.trim():input==null?'':JSON.stringify(input);
-  const viewer=(continuation||recap)&&template===DEFAULT_REQUEST_TEMPLATE?'':spokenNickname(name);
+  const viewer=(natural||continuation||recap)&&template===DEFAULT_REQUEST_TEMPLATE?'':spokenNickname(name);
   const fields={观众:viewer,'5个字的名称':viewer,留言:value(prompt),资料:value(facts),上下文:value(context)||'无'};
   // Replace the label before substitution, never inside facts or user text.
   // A user-edited template stays verbatim.
@@ -86,6 +93,10 @@ function renderRequest(template,{name='',prompt='',facts='',context='',continuat
     else if(!viewer)template=template.replace('（{观众}）','');
     else if(liveReply&&(purchase||discount||priceCheck))template=template.replace('（{观众}）','（开头叫一次昵称“{观众}”，不加称谓）');
     else if(liveReply)template=template.replace('（{观众}）','（只叫昵称“{观众}”，别加称谓）');
+    if(natural){
+      const cue=mood==='接梗'?'这是调侃，顺着他夸张的画面逗回去，不作解释或劝告':mood==='对比'?'只挑一台，用一个日常细节说理由，别再列另一台':'顺嘴多聊半句，别用“这个吧”开场';
+      template=template.replace('：{留言}','（'+cue+'；65字内说完整，不写笑声、称呼和总结）：{留言}');
+    }
     if(fields.上下文.startsWith('1. 观众：'))fields.上下文='\n'+fields.上下文;
   }
   // Only omit an empty optional field on its own line. Never remove a
@@ -96,4 +107,4 @@ function renderRequest(template,{name='',prompt='',facts='',context='',continuat
   }).map(line=>line.replace(/\{(观众|5个字的名称|留言|资料|上下文)\}/gu,(_,key)=>fields[key])).join('\n').trim();
 }
 module.exports={BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,BEFORE_CHAT_PROMPT,BEFORE_KNOWLEDGE_PROMPT,FIRST_200_MD_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,
-  SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE,DEFAULT_INITIAL_PROMPT,DEFAULT_REQUEST_TEMPLATE,renderRequest,recapCandidate};
+  SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE,DEFAULT_INITIAL_PROMPT,DEFAULT_REQUEST_TEMPLATE,renderRequest,recapCandidate,conversationCue};

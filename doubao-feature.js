@@ -19,7 +19,7 @@ function registerDoubao({ipcMain,getWindow,directory,app,choosePath,log,latestCo
     if(quitReady||!(client?.runtime?.managedPath||client?.opening||client?.closing))return;
     event.preventDefault();close().finally(()=>{quitReady=true;app.quit();});
   });
-  for(const action of ['status','open','ask','close','choose','conversations','select','acknowledge','configure','create','knowledge','editKnowledge']) {
+  for(const action of ['status','open','ask','close','choose','conversations','select','acknowledge','configure','create','knowledge','editKnowledge','styles']) {
     ipcMain.handle('doubao:'+action,async(event,input)=>{
       const wc=getWindow()?.webContents;
       if(!wc||event.sender!==wc||event.senderFrame!==wc.mainFrame)throw Error('INVALID_SENDER');

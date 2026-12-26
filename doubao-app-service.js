@@ -2,9 +2,10 @@
 const fs=require('node:fs'),path=require('node:path');
 const {DoubaoAppDirect}=require('./integrations/doubao/app-direct.cjs');
 const {DoubaoAppRuntime}=require('./doubao-app-runtime');
-const {BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,DEFAULT_INITIAL_PROMPT,DEFAULT_REQUEST_TEMPLATE,SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,FIRST_200_MD_PROMPT,BEFORE_KNOWLEDGE_PROMPT,BEFORE_CHAT_PROMPT,PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE,renderRequest,recapCandidate}=require('./app/doubao-prompts');
+const {conversationCue,BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,DEFAULT_INITIAL_PROMPT,DEFAULT_REQUEST_TEMPLATE,SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,FIRST_200_MD_PROMPT,BEFORE_KNOWLEDGE_PROMPT,BEFORE_CHAT_PROMPT,PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE,renderRequest,recapCandidate}=require('./app/doubao-prompts');
 const {DoubaoRequestQueue}=require('./app/doubao-request-queue');
 const {ReplyKnowledge}=require('./app/reply-knowledge');
+const {PROMPT_STYLES}=require('./app/prompt-styles');
 const {isEmptyTrimReply}=require('./app/live-price-dialog');
 const {modelPrompt,readHint}=require('./app/live-model-match');
 const {addressLiveReply}=require('./app/live-voice');
@@ -31,6 +32,8 @@ class DoubaoAppService{
       const stockHash=require('node:crypto').createHash('sha256')
         .update(this.settings.initialPrompt.replace(/\r\n/g,'\n')).digest('hex');
       const preMerge=[
+        '17026f39ebbf7587ed66cc267307abc0d62b87709ddeadc779504f9d6e17a776', // previous casual prompt
+        '075014293a472fc986ae6e727dfd7f047ca2dbbc08b5b6a3adfb3e0b2c50895f', // prior conversational default
         '554f993851ac01449463c9f60499f58c7a9fe85aee8e0de0c923fb1d004737b6', // before small talk and contextual follow-ons
         BOSS_PROMPT_HASH, // first-turn name + mandatory title
         'b060633c99ed8b1046bcc51c1865ea2423c4c504bd3927d87e7605568eebcbdd',
@@ -52,7 +55,11 @@ class DoubaoAppService{
         '86ff0ecec2eb2c6d27adc7125169c3df4d2455d7ff6f01437e10c57af55c1d29', // estimate v1
         'c92aa092f09f2095bc4e459d78cb489fb10b1a746e92faaca345625515e6b613' // fixed first name / estimate wording
       ].includes(stockHash);
-      if(preMerge||[BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,FIRST_200_MD_PROMPT,BEFORE_KNOWLEDGE_PROMPT,BEFORE_CHAT_PROMPT].includes(this.settings.initialPrompt))
+      // Only migrate the two exact prior shipped/project defaults.
+      const priorDefault=['b897e464dcf10706f35a5a4c12cdc7d88aded2477cb083d92796853ba9134f83',
+        '5dd92f97d5c8e54414e36c848075b956e8723f8b231da734cc1e1065a7cf6434']
+        .includes(require('node:crypto').createHash('sha256').update(String(this.settings.initialPrompt)).digest('hex'));
+      if(preMerge||priorDefault||[BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,FIRST_200_MD_PROMPT,BEFORE_KNOWLEDGE_PROMPT,BEFORE_CHAT_PROMPT].includes(this.settings.initialPrompt))
         this.settings.initialPrompt=DEFAULT_INITIAL_PROMPT;
       if([PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE].includes(this.settings.requestTemplate.replace(/\r\n/g,'\n')))
         this.settings.requestTemplate=DEFAULT_REQUEST_TEMPLATE;
@@ -98,6 +105,7 @@ class DoubaoAppService{
       if(!signal.aborted)this.busy=false;
     }
   }
+  async styles(){return PROMPT_STYLES;}
   async status(){
     if(this.loadError)return {...this.snapshot(),ok:false,code:this.loadError};
     if(this.busy||this.closing)return this.snapshot();
@@ -285,10 +293,12 @@ class DoubaoAppService{
     if(identify&&!identify())return {ok:false,code:'LIVE_CANCELLED',attempted:false};
     // Count at dequeue, not enqueue. Dropped comments, failed requests and
     // other types of work never consume one of the three eligible turns.
-    const eligible=!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
+    const natural=!identify&&input.liveReply===true&&initialPrompt===DEFAULT_INITIAL_PROMPT&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE;
+    const mood=natural?conversationCue(input.prompt):'';
+    const eligible=mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
     const recap=eligible&&this.recapTurn===0;
     const requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
-      {recap,plainName:this.useLegacyAddress(this.settings)});
+      {recap,natural,mood,plainName:this.useLegacyAddress(this.settings)});
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
     await this.ready(signal);signal.throwIfAborted();
     const ordinary=input.liveReply&&!identify&&!input.discount&&!input.comparison&&!input.purchase&&Number.isSafeInteger(input.replyStartBy);

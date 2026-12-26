@@ -177,6 +177,10 @@ function spokenResponse(raw){
 }
 // The live UI and offline review feed the exact same request to make-live.
 function liveSpeechRequest(library,profile,text,id,scene,deadline,quoteTimeoutSeconds,quoteId,voice){
+  if(voice?.verbatim&&['quote','reply'].includes(scene)&&typeof text==='string'){
+    // Suppress written laughter only in the spoken copy. Keep place names like 哈尔滨.
+    text=text.replace(/(?:哈(?!尔滨|弗|密|士奇|雷|萨克|罗|佛)[\s，,！!~～]*){2,}/gu,(v,i)=>i&&!/[，,。！？!？\s]/u.test(text[i-1])?'，':'').trim();
+  }
   const source=voice?.gender==='female'?library?.references?.female:library?.reference;
   if(voice&&!source)throw Error('请先设置'+(voice.gender==='female'?'女':'男')+'声来源');
   return {...profile,...(voice?{engine:'base'}:{}),reference:source?.id,refText:source?.refText,
