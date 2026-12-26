@@ -44,6 +44,9 @@
       const more=active.slice(1);
       const secondary=more.find(x=>x.gender!==focus.gender)||more[0];
       let reason=this.issue?.reason;
+      if(this.issue?.stage==='合成失败'&&reason){
+        reason=String(reason).replace(/^Error invoking remote method ['"]voice:make-live['"]:\s*(?:Error:\s*)?/i,'').trim();
+      }
       if(this.issue?.stage==='估价失败'){
         reason=reason==='PROVIDER_TRIM_CONFLICT'?'瓜子没有匹配的车型、年款或动力，已跳过':
           '平台没返回有效价格'+(reason?'（'+String(reason).slice(0,32)+'）':'');
@@ -52,6 +55,7 @@
         title:label(focus)+(active.length?' · '+Math.floor((this.clock()-focus.since)/1000)+' 秒':''),
         message:message(focus),count:more.length?'另 '+more.length+' 条':'',
         next:secondary?label(secondary)+' · '+message(secondary):'',
+        issueDetail:this.issue?.stage==='合成失败'?reason:'',
         issue:this.issue?'#'+this.issue.id+' '+(labels[this.issue.stage]||this.issue.stage)+
           (reason?' · '+String(reason).slice(0,46):''):'',
         replaced:this.replaced

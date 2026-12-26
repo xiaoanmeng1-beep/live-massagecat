@@ -59,7 +59,9 @@
     if(!info)return;
     for(const [suffix,text] of Object.entries({Stage:info.title,Count:info.count,Text:info.message,Next:info.next,Issue:info.issue})){
       const target=document.getElementById('viewerProgress'+suffix);
-      if(target.textContent!==text){target.textContent=text;target.title=text}
+      if(target.textContent!==text)target.textContent=text;
+      const title=suffix==='Issue'&&info.issueDetail?info.issueDetail:text;
+      if(target.title!==title)target.title=title;
     }
   },event=>api.traceViewerReply?.(event)?.catch(()=>{})):null;
   const player=new rules.LivePlayer({

@@ -206,9 +206,14 @@ function quoteProgress(event,stage,reason){
   voiceCue('quoteState',event.room,{id:event.id,stage,reason});
 }
 
-function quoteMiss(event,result){
+function quoteMiss(event,result,lookupUnresolved=false){
   if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
   const {id,name,room,userId}=event;
+  if(result.technicalFailure){
+    quoteProgress(event,'估价失败',result.code);
+    emitLog('直播认车未完成，不播补资料',{id,code:result.code});
+    return;
+  }
   if(result.ignored){
     if(result.code==='REPEAT_VIEWER_QUOTE')emitLog('近期重复询价已跳过',{id});
     quoteProgress(event,'重复询价',result.code);
@@ -219,7 +224,7 @@ function quoteMiss(event,result){
     const ref=event.intent?.ref;
     const clarify=code==='DATE'||canIdentify(result);
     if(clarify)liveCommentContext?.awaitDetail(ref,id,code,result.detailText,result.seriesOptions);
-    if(boardSpeech.eligible(id,room))voiceCue('missing',room,{id,name,viewer:userId||'',ref,code,clarify,
+    if(boardSpeech.eligible(id,room))voiceCue('missing',room,{id,name,viewer:userId||'',ref,code,clarify,lookupUnresolved,
       ...(result.seriesOptions?{choices:result.seriesOptions.choices}:{})});
   }else quoteProgress(event,'未入队',code);
   emitLog('直播评论未入队',{id,code:result.code,reason:result.reason});
@@ -246,7 +251,7 @@ async function providerMiss(job,code,retry){
   if(result.ok)return;
   douyinDM?.quoteFailed(job);
   if(result.modelConfirmed)quoteProgress(event,'估价失败',code);
-  else quoteMiss(event,result);
+  else quoteMiss(event,result,true);
 }
 
 function handleDouyinComment(comment) {
@@ -296,7 +301,7 @@ function handleDouyinComment(comment) {
       douyinDM?.admit(accepted);
       // A masked nickname isn't a receipt: another viewer with the same
       // name must not cancel a pending question about the missing model.
-      if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{viewer:comment.userId||''});
+      if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{id,viewer:comment.userId||''});
       // An optional image must never delay or invalidate an admitted quote.
       try {
         const avatar=payload?.avatarUrl || payload?.avatar_url || payload?.avatar;
@@ -316,7 +321,7 @@ function handleDouyinComment(comment) {
       quoteMiss(event,parsed);
     }else if(canIdentify(parsed)&&modelRecovery&&audioActive){
       void modelRecovery.resolve(event,parsed,job=>attemptLiveMatch(()=>({ok:true,job}),board,event,admitted))
-        .then(result=>quoteMiss(event,result))
+        .then(result=>quoteMiss(event,result,true))
         .catch(e=>emitLog('处理未识别车型失败',{id,message:e.message}));
     }else quoteMiss(event,parsed);
   } catch (e) { voiceCue('quoteState',comment.room,{id,stage:'估价失败'});emitLog('处理直播评论或写入未入队记录失败', { id, message:e.message }); }

@@ -20,7 +20,7 @@ module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
   const bytes=git('show',ref+':'+f);
   assert(asar.extractFile(file,f).equals(bytes),'未同步 '+f);
   const excluded={"app/tts/clone_backend.py": "292595ed7d1743a1d6d1cb027b0df0d55b75d254915256502a19f43d52535821", "app/tts/resident.py": "18d9c37162c57e28a4c57509705f9832d5082c853fe52d3f5657183b4da6b844", "app/tts/windows-prosody.js": "8879f2fe92fdca3566df5969b16a0d0faacc36a77ebd5de9dcacf75df7d426ed", "app/tts/male_prosody.py": "980b02d3406726d11a8cd5df1f19f0800bbe2bdca78a6fc3233e3d362a1375df", "voice-library.js": "221dbf7a05a4fff605d467e0662892d920b62e4755285fa44351cdddcbf30670", "resident-voice.js": "94381bc025c6db724cd7bb0fe3999f1367d4f8b29a9a25a330ceb08565bbafb3"};
-  if(pkg.version!=='1.2.0'||require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex')!==excluded[f])assert(fs.readFileSync(f).equals(bytes),'工作区与发布版不同 '+f);
+  if(!['1.2.0','1.2.1'].includes(pkg.version)||require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex')!==excluded[f])assert(fs.readFileSync(f).equals(bytes),'工作区与发布版不同 '+f);
  }
  for(const f of ['app/index.html','app/prompt-styles.js','app/doubao-settings-view.js','app/voice-view.js','app/tts/topic-sync.js','app/voice-defaults/topic-turns.json','app/voice-defaults/topic-a-hashes.json'])assert(files.has(f),f);
  const read=f=>asar.extractFile(file,f);

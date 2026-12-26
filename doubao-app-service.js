@@ -278,7 +278,8 @@ class DoubaoAppService{
     const result=await this.submit({prompt:modelPrompt(text),[MODEL_ONLY]:current,liveCommentId});
     if(!current())return {ok:false,code:'LIVE_CANCELLED'};
     if(!result?.ok)return {ok:false,code:result?.code||'MODEL_FAILED'};
-    const hint=readHint(result.reply);
+    const hint=readHint(result.reply,text);
+    if(!hint&&!/^(?:```(?:json)?\s*)?\{\s*\}(?:\s*```)?$/i.test(String(result.reply||'').trim()))return {ok:false,code:'MODEL_INVALID_REPLY'};
     return hint?{ok:true,hint}:{ok:false,code:'MODEL_UNKNOWN'};
   }
   async askNow(input={}){return this.exclusive(async signal=>{
