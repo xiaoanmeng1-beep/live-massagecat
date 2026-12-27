@@ -16,6 +16,11 @@ class VoiceStore{
   hasVehiclePrefix(text){
     const word=text.match(/^[\p{L}\p{N}·-]+/u)?.[0].toLowerCase();
     if(!word||word.length<2)return false;
+    const names=this.knownVehicleNames();
+    for(let n=2;n<=word.length;n++)if(names.has(word.slice(0,n)))return true;
+    return false;
+  }
+  knownVehicleNames(){
     // Voice-only installations need no vehicle seed. Load the local names
     // lazily, once, and only for an otherwise ambiguous short year.
     if(!this.vehicleNames){
@@ -28,8 +33,7 @@ class VoiceStore{
       }
       this.vehicleNames=names;
     }
-    for(let n=2;n<=word.length;n++)if(this.vehicleNames.has(word.slice(0,n)))return true;
-    return false;
+    return this.vehicleNames;
   }
   saveChannelLimit(n){
     if(n!==1&&n!==2)throw Error('合成通道数只能选 1 或 2');

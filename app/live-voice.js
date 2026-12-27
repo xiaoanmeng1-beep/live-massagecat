@@ -791,9 +791,15 @@ class LivePlayer extends Base{
   }
   comment(event={}){
     if(event.autoAtReceipt===false||!this.auto||!this.room||event.room!==this.room||!this.library)return;
-    const id=event.eventId||event.id;
-    if(id!=null){const key=this.room+':'+id;if(this.commentEvents.has(key))return;this.commentEvents.add(key);
-      if(this.commentEvents.size>1000)this.commentEvents.delete(this.commentEvents.values().next().value);}
+    // Bridge redelivery may add a platform ID after the local receipt.
+    // Keep the two namespaces separate; never dedupe by spoken nickname.
+    const ids=[];
+    if(event.eventId)ids.push('event:'+event.eventId);
+    if(Number.isSafeInteger(event.id)&&event.id>0)ids.push('local:'+event.id);
+    const duplicate=ids.some(key=>this.commentEvents.has(key));
+    for(const key of ids)this.commentEvents.add(key);
+    while(this.commentEvents.size>2000)this.commentEvents.delete(this.commentEvents.values().next().value);
+    if(duplicate)return;
     this.clearIdle();
     const name=spokenNickname(event.name);
     this.viewer(event.id,'收到留言',{name:event.name,text:event.text});

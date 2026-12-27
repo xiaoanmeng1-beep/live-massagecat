@@ -99,7 +99,11 @@
     return value.normalize('NFKC').replace(/(?<![A-Za-z0-9])\d+(?![A-Za-z0-9])/gu,digitByDigit)
       .replace(/^[A-Za-z]{2,5}$/u,word=>word===word.toUpperCase()?word:word.toLowerCase());
   }
-  function generationInput(text,kind='body',viewerName,hasVehicle,nameAt){
+  // Speech-only phonetic hints. Never feed them to search, pricing or chat.
+  function readings(s,names){
+    return typeof module!=='undefined'&&module.exports?require('./tts/mandarin-readings').resolve(s,names):s;
+  }
+  function generationInput(text,kind='body',viewerName,hasVehicle,nameAt,phonetic=false,names){
     const dialogue=kind==='doubao';
     if((dialogue||kind==='reply')&&viewerName&&text==='感谢'+viewerName+'的关注。')
       return {text:'感谢'+readName(viewerName)+'的关注。',seed:42};
@@ -139,6 +143,7 @@
       if(lead&&/^(?:你|我看|咱们)/u.test(spoken))lead=lead.replace(/[，,]$/u,'');
       spoken=spoken.replace(/(?<=[一-龥])[·•](?=[一-龥])/gu,'');
     }
+    if(phonetic&&body)spoken=readings(spoken,names);
     return {text:spoken&&kind==='nickname'?spoken.replace(/[，,。.!！?？]+$/u,'')+'，':lead+spoken,seed:42};
   }
   const out={prepare,conversationalStyle,generationInput};

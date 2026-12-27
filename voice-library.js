@@ -532,7 +532,7 @@ class VoiceLibrary{
     const opts=this.options(p,true),quoteF=p.scene==='quote'&&this.supportsDirection(opts);
     const verbatim=p.verbatim===true&&(p.scene==='quote'||p.scene==='reply');
     const kind=verbatim?'doubao':p.scene==='quote'?'quote':p.scene==='comment'?'nickname':p.scene==='reply'?'reply':'salutation';
-    const {text}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt);if(!text)throw Error('请填写可朗读的文字');
+    const {text}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt,true,this.store.knownVehicleNames?.());if(!text)throw Error('请填写可朗读的文字');
     if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&!this.isMaleB(this.reference)&&['missing','comment'].includes(p.scene))opts.refText='';
     this.transient.add(p.id);
     const fresh=p.scene==='reply'&&p.viewerReply===true&&Number.isSafeInteger(p.replyStartBy);
@@ -582,7 +582,7 @@ class VoiceLibrary{
     if(!['design','base'].includes(engine))throw Error('未知的生成模型');
     if(this.busy)throw Error('正在生成上一条语音');if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
     text=clean(text,300);if(!text)throw Error('请填写 300 字以内的目标话术');
-    const {text:spokenText,seed}=speechText.generationInput(text,'body',null,s=>this.store.hasVehiclePrefix(s));if(!spokenText)throw Error('请填写可朗读的文字');
+    const {text:spokenText,seed}=speechText.generationInput(text,'body',null,s=>this.store.hasVehiclePrefix(s),undefined,true,this.store.knownVehicleNames?.());if(!spokenText)throw Error('请填写可朗读的文字');
     if(engine==='base'){
       const src=this.sourceFor(reference);
       if(!src)throw Error('请重新选择参考 WAV');
