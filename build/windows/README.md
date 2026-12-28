@@ -1,5 +1,13 @@
 # 自用 Windows x64 安装包
 
+## 1.2.5 国内应用内更新
+
+- 正式版先匿名读取腾讯 CNB 的 twocatprice/windows-updates 仓库 main 分支 latest.json。客户端内置 Ed25519 公钥，只使用验签后的版本、长度、SHA-256、发行说明和 GitHub 附件号；地址由固定仓库和版本号拼出。CNB 清单出错时回退原 GitHub Releases API。下载先走国内，断流自动重试一次，再回退 GitHub。新旧线路共用按版本和 SHA-256 隔离的断点。验证完成后仍需手动确认安装。
+- 1.2.4 及更早的客户端还不认识 CNB，首次可在国内 Release 下载 Update EXE，退出程序后运行一次。**只发 Update、校验文件及签名清单，不发 Setup、源码、个人库或私钥。** 国内仓库保持公开以便免登录下载，不绑定预算或付费服务，不在云端打包。
+- 发行机签名私钥只留在本机应用支持目录的 2CatPrice Release 下，单独妥善备份。首次使用 init 生成的公钥需与已嵌入客户端的一致；换机应迁移原签名密钥，不能直接换一把新密钥。任何发布命令均在已核实的干净发行提交中运行。
+- 先构建并检查 Windows Update，将 EXE 和同名 .sha256 传到对应的 GitHub 草稿，用包含完整 assets、digest、id 的 GitHub Release 响应保存为本机发行元数据。仅在发行进程配置了限该国内仓库代码和版本读写的 CNB_TOKEN 时，运行 node build/windows/cnb-mirror.cjs /path/to/github-release.json，同步新版本、匿名回读整包，再更新清单。脚本不会开通预算、创建密钥、修改仓库可见性或自动清理历史版本。
+- 无令牌时，在发行机运行 node build/windows/cnb-manifest.cjs sign /path/to/github-release.json。通过 CNB 网页发布同版本标签 vX.Y.Z，只上传上述两个文件。先运行 node build/windows/cnb-manifest.cjs verify-file 验证国内整包，再将 dist/latest.json 原样提交到国内仓库 main 分支根目录，执行 node build/windows/cnb-manifest.cjs verify。这两个验证使用空缓存且禁止 GitHub 回退。核对两端同一份包后，再将 GitHub 草稿标记为正式最新版本供旧版升级。
+
 ## 0.2.12 顶栏修复（已有安装）
 
 - 仅 Windows 主窗口使用无边框透明窗口。原顶栏空白处拖动，右上角最小化、最大化/还原、关闭；关闭沿用原退出流程。macOS 保留系统窗口按钮。

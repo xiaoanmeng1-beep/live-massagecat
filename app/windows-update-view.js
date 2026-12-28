@@ -10,7 +10,7 @@
     entry.classList.toggle('attention',has&&!s.skipped);
     $('wuTitle').textContent=has?'发现新版本':'软件更新';
     $('wuVersion').textContent='v'+(s.version||s.current);
-    const copy={checking:'正在检查 GitHub 正式版…',empty:'此仓库暂未发布正式版本。',current:'已是最新正式版本。',
+    const copy={checking:'正在检查更新…',empty:'暂未发布正式版本。',current:'已是最新正式版本。',
       available:s.resumable?'已保留下载进度。':'新版本已可用。',downloading:(s.resumable?'正在续传：':'正在下载：')+s.progress+'%。可以关闭弹窗，继续直播。',
       ready:'更新包已校验。重启会结束本次直播采集，请在方便时安装。',installing:'正在校验并启动安装程序…',
       'check-error':'检查失败：'+s.error,'download-error':s.resumable?'下载中断，进度已保留。'+s.error:'更新失败：'+s.error};

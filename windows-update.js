@@ -4,6 +4,12 @@ const {Readable}=require('node:stream');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
 const REPO='xiaoanmeng1-beep/live-massagecat', RELEASES='https://api.github.com/repos/'+REPO+'/releases', API=RELEASES+'/latest';
+const CNB_REPO='twocatprice/windows-updates', CNB='https://cnb.cool/'+CNB_REPO+'/-/';
+// Public raw files work without a CNB session. The CNB OpenAPI is for the
+// publisher only: it can require authentication even on a public repository.
+const CNB_FEED=CNB+'git/raw/main/latest.json',MAX_FEED_BYTES=64*1024;
+const PUBLIC_KEY=crypto.createPublicKey({type:'spki',format:'der',
+  key:Buffer.from('MCowBQYDK2VwAyEA+KZf8L2/WY1WERSF8O2GrTX7js98mn7D7loa9fWBBVU=','base64')});
 const version=/^(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})$/;
 function newer(a,b){
   if(!version.test(a)||!version.test(b))throw Error('版本号格式无效');
@@ -21,6 +27,65 @@ function offerFor(r,current){
   // Never follow an API URL supplied by a release note or an untrusted asset field.
   const apiUrl=Number.isSafeInteger(a.id)&&a.id>0?RELEASES+'/assets/'+a.id:null;
   return {version:v,notes:String(r.body||'本次发布未填写更新说明。').slice(0,40000),apiUrl,url,name,size:a.size,hash:a.digest.slice(7)};
+}
+function manifestBytes({version,size,sha256,githubAssetId,notes}){
+  return Buffer.from(JSON.stringify(['2CatPrice/windows-x64/v1',version,size,sha256,githubAssetId,notes]));
+}
+function withMirror(offer){
+  if(!offer)return null;
+  return {...offer,cnbUrl:CNB+'releases/download/v'+offer.version+'/'+offer.name};
+}
+function cnbOffer(manifest,current,key=PUBLIC_KEY){
+  // Never trust a redirect URL, hash, release note, or version taken from an
+  // unsigned mirror. The only file paths are derived from a signed stable version.
+  const {version:v,size,sha256,githubAssetId:id,notes,signature}=manifest||{};
+  if(typeof v!=='string'||!version.test(v)||!Number.isSafeInteger(size)||size<=0||size>=2**31||
+    typeof sha256!=='string'||!/^[0-9a-f]{64}$/.test(sha256)||!Number.isSafeInteger(id)||id<1||
+    typeof notes!=='string'||notes.length>40000||typeof signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(signature)||
+    Object.keys(manifest).length!==6)throw Error('国内更新清单格式无效');
+  const sig=Buffer.from(signature,'base64');
+  if(sig.toString('base64')!==signature||!crypto.verify(null,manifestBytes(manifest),key,sig))
+    throw Error('国内更新清单签名不匹配');
+  if(!newer(v,current))return null;
+  const name='2CatPrice-Update-'+v+'-win-x64.exe';
+  return withMirror({version:v,notes,name,size,hash:sha256,apiUrl:RELEASES+'/assets/'+id,
+    url:'https://github.com/'+REPO+'/releases/download/v'+v+'/'+name});
+}
+async function readManifest(res){
+  if(res.status!==200||!res.body){
+    await res.body?.cancel().catch(()=>{});
+    throw Error('国内检查失败（HTTP '+res.status+'）');
+  }
+  if(Number(res.headers.get('content-length'))>MAX_FEED_BYTES){
+    await res.body.cancel().catch(()=>{});
+    throw Error('国内更新清单过大');
+  }
+  const chunks=[];let size=0;
+  for await(const chunk of Readable.fromWeb(res.body)){
+    size+=chunk.length;
+    if(size>MAX_FEED_BYTES)throw Error('国内更新清单过大');
+    chunks.push(chunk);
+  }
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}
+  catch{throw Error('国内更新清单无效');}
+}
+async function latest(request,current,key){
+  const options=(accept,ms)=>({credentials:'omit',cache:'no-store',headers:{Accept:accept,'User-Agent':'2CatPrice-Updater'},signal:AbortSignal.timeout(ms)});
+  let primary;
+  try{
+    const res=await request(CNB_FEED,options('application/json, */*',8000));
+    primary=res.status;
+    return cnbOffer(await readManifest(res),current,key);
+  }catch(first){
+    try{
+      const res=await request(API,options('application/vnd.github+json',15000));
+      if(res.status===404&&primary===404)return undefined;
+      if(!res.ok)throw Error('GitHub 检查失败（HTTP '+res.status+'）');
+      return withMirror(offerFor(await res.json(),current));
+    }catch(second){
+      throw Error('腾讯 CNB：'+first.message+'；GitHub：'+second.message);
+    }
+  }
 }
 async function digest(file){
   const hash=crypto.createHash('sha256');for await(const chunk of fs.createReadStream(file))hash.update(chunk);
@@ -103,7 +168,8 @@ async function download(o,dir,request,progress=()=>{}){
   const file=path.join(dir,o.name),tmp=partPath(o,dir);
   if(await localSize(file)===o.size && await digest(file)===o.hash)return file;
   // Ask the API for a fresh redirect on each attempt, never persist signed URLs.
-  const urls=o.apiUrl?[o.apiUrl,o.url]:[o.url];
+  const urls=[o.cnbUrl,o.apiUrl,o.url].filter(Boolean);
+  let retriedCNB=false;
   let fromStart=false;
   for(const [i,url] of urls.entries()){
     const offset=await saved(o,dir);
@@ -118,6 +184,12 @@ async function download(o,dir,request,progress=()=>{}){
     }catch(e){
       if(!offset&&await localSize(tmp)===0)await fsp.rm(tmp,{force:true});
       if(i===urls.length-1||['ENOSPC','EDQUOT','EACCES','EPERM','EBUSY','EROFS'].includes(e.code))throw e;
+      // A single interrupted domestic transfer should not require GitHub access.
+      // Re-open the stable URL, not a temporary redirect. Retry at most once.
+      if(url===o.cnbUrl&&!retriedCNB&&(e.code==='ERANGE'||await saved(o,dir)>offset)){
+        retriedCNB=true;
+        urls.splice(i+1,0,url);
+      }
       fromStart=e.code==='ERANGE';
       continue;
     }
@@ -134,8 +206,8 @@ function launchInstaller(file,installDir){
   });
 }
 class WindowsUpdater{
-  constructor({current,dir,request,install,quit,changed=()=>{},getSkip=()=>'',setSkip=()=>{}}){
-    Object.assign(this,{dir,request,install,quit,changed,getSkip,setSkip});
+  constructor({current,dir,request,install,quit,changed=()=>{},getSkip=()=>'',setSkip=()=>{},publicKey=PUBLIC_KEY}){
+    Object.assign(this,{dir,request,install,quit,changed,getSkip,setSkip,publicKey});
     this.state={current,phase:'idle',version:'',notes:'',progress:0,error:'',skipped:false,resumable:false};
     this.offer=null;this.attemptedHash=null;
   }
@@ -144,10 +216,8 @@ class WindowsUpdater{
     if(['checking','downloading','ready','installing'].includes(this.state.phase))return this.state;
     this.offer=null;this.set({phase:'checking',version:'',notes:'',error:'',skipped:false,progress:0,resumable:false});
     try{
-      const r=await this.request(API,{credentials:'omit',cache:'no-store',headers:{Accept:'application/vnd.github+json','User-Agent':'2CatPrice-Updater'},signal:AbortSignal.timeout(15000)});
-      if(r.status===404)return this.set({phase:'empty'});
-      if(!r.ok)throw Error('GitHub 检查失败（HTTP '+r.status+'）');
-      const o=this.offer=offerFor(await r.json(),this.state.current);
+      const o=this.offer=await latest(this.request,this.state.current,this.publicKey);
+      if(o===undefined)return this.set({phase:'empty'});
       if(!o)return this.set({phase:'current'});
       const n=await saved(o,this.dir),skipped=this.getSkip()===o.version;
       const file=path.join(this.dir,o.name);
@@ -210,4 +280,4 @@ function registerWindowsUpdater({app,ipcMain,net,getWindow,store,dir}){
     });
   }
 }
-module.exports={API,offerFor,newer,download,WindowsUpdater,registerWindowsUpdater};
+module.exports={API,CNB_REPO,CNB_FEED,MAX_FEED_BYTES,manifestBytes,cnbOffer,offerFor,newer,download,WindowsUpdater,registerWindowsUpdater};
