@@ -76,7 +76,7 @@ function conversationCue(text=''){
   if(/哈{2,}|笑死|逗你|开玩笑|气死他|[😂🤣]|(?:我|咱).{0,8}(?:没|抵不上|买不起|不如|只够|比不上|不值).{0,14}(?:值钱|贵|一[个只条块])/u.test(q))return '接梗';
   return '';
 }
-function renderRequest(template,{name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false,natural=false,mood=''}={}){
+function renderRequest(template,{liveCommentId,topicNumber,name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false,natural=false,mood=''}={}){
   const value=input=>typeof input==='string'?input.trim():input==null?'':JSON.stringify(input);
   const viewer=(natural||continuation||recap)&&template===DEFAULT_REQUEST_TEMPLATE?'':spokenNickname(name);
   const fields={观众:viewer,'5个字的名称':viewer,留言:value(prompt),资料:value(facts),上下文:value(context)||'无'};
@@ -96,6 +96,13 @@ function renderRequest(template,{name='',prompt='',facts='',context='',continuat
     if(natural){
       const cue=mood==='接梗'?'这是调侃，顺着他夸张的画面逗回去，不作解释或劝告':mood==='对比'?'只挑一台，用一个日常细节说理由，别再列另一台':'顺嘴多聊半句，别用“这个吧”开场';
       template=template.replace('：{留言}','（'+cue+'；65字内说完整，不写笑声、称呼和总结）：{留言}');
+    }
+    if(liveReply&&Number.isSafeInteger(liveCommentId)){
+      const nick=spokenNickname(name);
+      const topic=Number.isSafeInteger(topicNumber)?'话题'+topicNumber:'';
+      const who=[topic,nick].filter(Boolean).join('·')||'匿名';
+      const mode=recap?'不叫名':continuation?'接着答，不叫名':natural?'直接答，不复读，不叫名':'直接答，不复读';
+      template='当前观众：'+who+'（仅用所附前文，'+mode+'）\n'+template;
     }
     if(fields.上下文.startsWith('1. 观众：'))fields.上下文='\n'+fields.上下文;
   }

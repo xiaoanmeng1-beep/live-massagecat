@@ -182,7 +182,7 @@ static void perform(yyjson_doc*d,const std::string&id,std::atomic<bool>& cancel)
  auto result=qt_synthesize(model,&p,&a);
  if(batch_limit>1)health.health_generation(false);
  if(cancel){msg(id,"cancelled");}else{
- if(result)throw std::runtime_error(qt_last_error());
+ if(result){std::string err=qt_last_error();if(err=="TC_VOICE_LOOP")err="语音异常拖长，已丢弃（重复声码）";throw std::runtime_error(err);}
  if(a.n_samples<=0||a.sample_rate<=0||!a.samples)throw std::runtime_error("语音模型未生成声音");
  if(a.n_samples/double(a.sample_rate)>=(p.max_new_tokens-1)/12.5)throw std::runtime_error("语音异常拖长，已丢弃");
  float peak=0;int last=0;

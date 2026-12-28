@@ -39,7 +39,7 @@
       if(!facts&&prior.skipSpeech)return {ok:true,skipSpeech:true};
       if((discount||purchase)&&!facts&&!prior.basis)return {ok:false,code:'QUOTE_EXPIRED'};
       // The renderer passes only a spoken nickname, never an account ID or the feed.
-      const result=await api.ask({...window.LiveVoices.replyInput(request,prior),liveReply:true,liveCommentId:id});
+      const result=await api.ask({...window.LiveVoices.replyInput(request,prior),liveReply:true,liveCommentId:id,topicNumber:ref?.topic});
       if(!enabled()||!current())return;
       if(['PREFETCH_BUSY','REPLY_EXPIRED','BEFORE_LIVE_ENABLED','LIVE_CANCELLED'].includes(result.code))return result;
       if(['CHANNEL_CLOSED','CONNECT_FIRST','LOGIN_REQUIRED','DOUBAO_CHAT_RUNTIME_MISSING'].includes(result.code)){
@@ -52,7 +52,11 @@
         el('SentText').textContent=result.requestPrompt||'';
         el('SentRequest').hidden=!el('SentText').textContent;
       }else{
-        message(messages[result.code]||'豆包回复失败',true,result.code);
+        if(/^CONVERSATION_LOOKUP_/.test(result.code)){
+          const code=result.serverCode||result.code.split('_HTTP_')[1];
+          result.failureReason='豆包对话查询失败，留言未发出'+(code?'（'+code+'）':/timeout|timed out/i.test(result.error||'')?'（超时）':'（请检查网络或登录状态）');
+        }
+        message(result.failureReason||messages[result.code]||'豆包回复失败',true,result.code);
       }
       return {...result,...(prior.basis?{basis:prior.basis}:{}),...(prior.continuation?{continuation:true}:{})};
     };

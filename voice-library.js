@@ -416,7 +416,7 @@ class VoiceLibrary{
     const cached=this.voiceProfiles.get(refId);
     const reference=refId&&cached===undefined?this.referenceAudio(refId):null;
     const worker=job.worker=new Worker(require.resolve('./app/tts/quality-worker'),
-      {workerData:{wav,reference,cached,questionLead:job.questionLead}});
+      {workerData:{wav,reference,cached,questionLead:job.questionLead,checkLoop:job.verbatim}});
     try{
       const report=await new Promise((resolve,reject)=>{
         worker.once('message',resolve);
@@ -436,6 +436,7 @@ class VoiceLibrary{
     // Keep the original deadline, voice, delivery cues and queue priority on
     // retry. A cancelled/expired job is not an acoustic failure.
     const expired=()=>job.cancelled||job.budget?.expired()||Date.now()>=input.deadline;
+    let stalled=false;
     for(let attempt=0;attempt<3;attempt++){
       if(expired())return null;
       if(attempt)job.active=randomUUID();
@@ -445,7 +446,13 @@ class VoiceLibrary{
       try{
         const delivery=input.maleProsody==='single-v1'?this.windowsProsody:null;
         delivery?.start();
-        bytes=await this.pool.run({...input,id:job.active,seed},priority,progress,job.budget);
+        const take={...input,id:job.active,seed};
+        if(stalled&&job.verbatim){
+          // Keep reference conditioning. Change prosodic boundaries only, never split a take.
+          const t=input.text.trim().replace(/[。！？!?，,；;…~～]+$/u,'');
+          take.text=(attempt===1?t:t.replace(/[；;。！？!?]+/gu,'，'))+'。';
+        }
+        bytes=await this.pool.run(take,priority,progress,job.budget);
         // Keep the final, reshaped waveform inside the existing quality/retry
         // loop and the same live quote budget, not after those checks.
         if(delivery&&bytes!=null&&!expired())bytes=await delivery.shape(job.active,input.text,bytes);
@@ -454,6 +461,7 @@ class VoiceLibrary{
         // Both native engines can reject broken audio before sending a WAV.
         // Never retry cancellations, missing sources, OOM or engine errors.
         if(e.cancelled||!/^(声音异常或无声|生成了静音|语音模型未生成声音|音频异常|(?:这句|语音)异常拖长，已丢弃)/.test(e.message))throw e;
+        if(e.message.startsWith('语音异常拖长，已丢弃'))stalled=true;
         result={ok:false,reason:e.message.split('，')[0]};
       }
       if(!result){
@@ -464,6 +472,7 @@ class VoiceLibrary{
       }
       if(expired())return null;
       if(result.ok)return {bytes,seed};
+      if(result.reason==='语音持续哼鸣')stalled=true;
       const retry=attempt<2;
       this.pool.log?.(retry?'语音异常，换种子重试':'语音连续异常，已丢弃',{seed,...result});
       if(!retry)throw Error(result.reason+'，换种子重试两次仍异常，未采用这条录音');
@@ -486,7 +495,7 @@ class VoiceLibrary{
     // The opening question must be in the actual reply, not merely in the
     // viewer's message. Keep normal prices, names and saved recordings alone.
     const questionLead=(verbatim||req.quoteDelivery==='confirm')&&male&&standard&&body&&/^[^。！？!?]+[？?]\s*\S/u.test(req.text);
-    const job={active:req.id,cancelled:false,worker:null,budget,questionLead};
+    const job={active:req.id,cancelled:false,worker:null,budget,questionLead,verbatim};
     this.splitJobs.set(req.id,job);
     try{
       // One full utterance per attempt, also for custom transcript clones.
@@ -532,7 +541,8 @@ class VoiceLibrary{
     const opts=this.options(p,true),quoteF=p.scene==='quote'&&this.supportsDirection(opts);
     const verbatim=p.verbatim===true&&(p.scene==='quote'||p.scene==='reply');
     const kind=verbatim?'doubao':p.scene==='quote'?'quote':p.scene==='comment'?'nickname':p.scene==='reply'?'reply':'salutation';
-    const {text}=speechText.generationInput(p.text,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt,true,this.store.knownVehicleNames?.());if(!text)throw Error('请填写可朗读的文字');
+    const spoken=verbatim?String(p.text??'').replace(/(?:嗯[，、。…~～\s]*){2,}/gu,'嗯，'):p.text;
+    const {text}=speechText.generationInput(spoken,kind,p.viewerName,s=>this.store.hasVehiclePrefix(s),p.nameAt,true,this.store?.knownVehicleNames?.());if(!text)throw Error('请填写可朗读的文字');
     if(opts.refId===this.reference?.id&&this.supportsDirection(opts)&&!this.isMaleB(this.reference)&&['missing','comment'].includes(p.scene))opts.refText='';
     this.transient.add(p.id);
     const fresh=p.scene==='reply'&&p.viewerReply===true&&Number.isSafeInteger(p.replyStartBy);

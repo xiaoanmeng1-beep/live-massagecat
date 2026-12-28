@@ -1,5 +1,5 @@
 'use strict';
-// Derivative sources only: preserve the pinned upstream checkout and all algorithms.
+// Derivative sources only: preserve the pinned upstream checkout and patch only build copies.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 module.exports=function prepare(root,output='qwentts-health'){
  const src=path.join(root,'qwentts'),dst=path.join(root,output);
@@ -11,6 +11,16 @@ module.exports=function prepare(root,output='qwentts-health'){
   assert.equal(s.split(from).length,count+1,'Instrumentation anchor drift: '+file);
   fs.writeFileSync(p,s.replace(from,to));
  }
+ fs.copyFileSync(path.join(__dirname,'worker/loop-guard.h'),path.join(dst,'src/loop-guard.h'));
+ patch('pipeline-tts.cpp','#include "pipeline-tts.h"','#include "pipeline-tts.h"\n#include "loop-guard.h"');
+ const sample='        float u_c0 = 0.0f;';
+ patch('pipeline-tts.cpp',sample,`        if (!tc_guard(s.logits.data(), vocab, codec_eos_id, s.talker_history.data(), (int)s.talker_history.size())) {
+            qt_set_error("TC_VOICE_LOOP");
+            s.finished = true;
+            s.fin_status = QT_STATUS_GENERATE_FAILED;
+            continue;
+        }
+`+sample);
  // Observe the real frame append, not the cooperative cancellation callback.
  // No sampling parameters, algorithms, model weights or thread counts change.
  for(const [anchor,op] of [

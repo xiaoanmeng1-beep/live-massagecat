@@ -47,9 +47,10 @@
   const chosen=()=>gender()==='female'?library?.references?.female:library?.reference;
   const profile=()=>({engine:el('Model').value,style:el('Style').value,reference:chosen()?.id,refText:el('RefText').value});
   let warmEpoch=0,warmState="";
-  function warm(){
-    const p=profile(),seq=++warmEpoch;
-    if(!library||!(p.engine==='base'?library.canClone&&chosen():library.canGenerate))return;
+  function warm(live=false){
+    const source=live&&library?.canClone&&(library.reference||library.references?.female);
+    const p=source?{engine:'base',reference:source.id,refText:source.refText}:profile(),seq=++warmEpoch;
+    if(!library||!(p.engine==='base'?library.canClone&&(source||chosen()):library.canGenerate))return;
     el('Engine').textContent=warmState='正在预热本机语音模型…';
     api.warmVoice(p).then(()=>{if(seq===warmEpoch)el('Engine').textContent=warmState='模型已预热 · 直播和试听共用'}).catch(e=>{if(seq===warmEpoch)el('Engine').textContent=warmState='预热失败：'+e.message});
   }
@@ -186,7 +187,7 @@
   const base=()=>el('Model').value==='base';
   if(['base','design'].includes(prefs.engine))el('Model').value=prefs.engine;
   el('Model').onchange=()=>{prefs.engine=el('Model').value;save();note('');render();warm()};
-  panel.addEventListener('toggle',()=>{if(panel.open)warm()});
+  panel.addEventListener('toggle',()=>{if(panel.open&&!player.auto)warm()});
   el('Gender').value=prefs.manualVoiceGender==='female'?'female':'male';
   el('Gender').onchange=()=>{prefs.manualVoiceGender=gender();save();el('RefText').value=chosen()?.refText||'';note('');warmState='';render();warm()};
   el('RefText').oninput=()=>{buttons();const src=chosen();if(src){src.refText=el('RefText').value;api.saveVoiceRefText(src.id,src.refText).catch(e=>note(e.message))}};
@@ -440,8 +441,8 @@
     if(room!==announcedRoom){announcedRoom=room;progress?.reset();api.boardVoice({type:'room',room})}}
   function setAuto(on){
     el('Auto').checked=on;
-    if(player.auto===on)return;
-    player.setAuto(on);announceRoom();if(player.auto)warm();else api.endLiveVoices();
+    if(player.auto===on){if(on)warm(true);return}
+    player.setAuto(on);announceRoom();if(player.auto)warm(true);else api.endLiveVoices();
     note(player.auto?(player.room?'自动播报已开启。':'已开启，等待直播间进入采集状态。'):'自动播报已关闭。')};
   el('Auto').onchange=()=>setAuto(el('Auto').checked);
   window.enableLiveVoice=current=>{
@@ -468,5 +469,5 @@
     }
     if(!prefs.templates&&state.quoteTemplates?.length){const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=currentTemplates().join('\n')}
     el('RefText').value=chosen()?.refText||'';
-    render();warm()}).catch(e=>note('语音库读取失败：'+e.message));
+    render();warm(true)}).catch(e=>note('语音库读取失败：'+e.message));
 })();

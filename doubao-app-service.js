@@ -293,11 +293,11 @@ class DoubaoAppService{
     const identify=input[MODEL_ONLY];
     if(identify&&!identify())return {ok:false,code:'LIVE_CANCELLED',attempted:false};
     // Count at dequeue, not enqueue. Dropped comments, failed requests and
-    // other types of work never consume one of the three eligible turns.
+    // other types of work never consume a turn.
     const natural=!identify&&input.liveReply===true&&initialPrompt===DEFAULT_INITIAL_PROMPT&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE;
     const mood=natural?conversationCue(input.prompt):'';
     const eligible=mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
-    const recap=eligible&&this.recapTurn===0;
+    const recap=eligible&&this.recapTurn===3;
     const requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
       {recap,natural,mood,plainName:this.useLegacyAddress(this.settings)});
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
@@ -317,8 +317,8 @@ class DoubaoAppService{
       if(expired())return {...skipped,initialPromptSent};
     }
     this.receipt(input,'调用发送');
-    const result=await this.send(requestPrompt,{signal});signal.throwIfAborted();
-    if(result.ok&&eligible)this.recapTurn=(this.recapTurn+1)%3;
+    const result=await this.send(requestPrompt,{signal,expired});signal.throwIfAborted();
+    if(result.ok&&eligible)this.recapTurn=(this.recapTurn+1)%8;
     // The existing "remember an uninformative trim only" rule is a playback
     // decision, never a second version of the model's answer.
     const skip=input.liveReply===true&&result.ok&&isEmptyTrimReply(input.trim,result.reply);
@@ -329,13 +329,25 @@ class DoubaoAppService{
       requestPrompt,messagePrompt:requestPrompt,initialPromptSent,questionSent:result.attempted!==false,
       endToEndMs:Math.round(performance.now()-started)};
   },{queued:true});}
-  async send(prompt,{initial=false,signal=this.session.signal}={}){
+  async send(prompt,{initial=false,expired=()=>false,signal=this.session.signal}={}){
     signal.throwIfAborted();
     const started=performance.now();
     // Persist before sending: a crash must not turn into an automatic duplicate.
     this.uncertain=true;this.save();
     let result;
-    try{result=await this.direct.ask({prompt,timeoutMs:45000,conversationId:this.settings.conversationId,isolateContext:false});}
+    try{
+      const conversationId=this.settings.conversationId;
+      const ask=()=>this.direct.ask({prompt,timeoutMs:45000,conversationId,isolateContext:false});
+      result=await ask();
+      // Only a failed read BEFORE dispatch is safe to repeat.
+      if(conversationId&&result.attempted===false&&(
+        /^CONVERSATION_LOOKUP_HTTP_(502|503|504)$/.test(result.code)||
+        result.code==='CONVERSATION_LOOKUP_FAILED'&&!result.serverCode&&
+        /fetch|timeout|timed out|network|connection|aborted|unexpected end/i.test(result.error||''))){
+        await this.wait(450);signal.throwIfAborted();
+        if(!expired()&&conversationId===this.settings.conversationId)result=await ask();
+      }
+    }
     catch(e){result={ok:false,code:e.message,attempted:true};}
     // A late receipt must never overwrite the ID or uncertainty flag of
     // a later connection, even if the external sender ignored cancellation.

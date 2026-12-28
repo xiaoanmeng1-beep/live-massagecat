@@ -931,7 +931,7 @@ class LivePlayer extends Base{
           text=req.purchase?purchaseFallback(req.name,result.basis,call):normalLine(req.name,result.basis,call);
           entry.answer=answerContext(text,req.name);
           if(result.continuation&&entry.answer)text=entry.answer;
-        }else throw Error(result?.code||'豆包未返回正文');
+        }else throw Error(result?.failureReason||result?.code||'豆包未返回正文');
         entry.text=text;
         this.replyJobs.add(entry);
         // If the previous text was already submitted but is still waiting

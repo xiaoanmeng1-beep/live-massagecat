@@ -73,7 +73,7 @@ function contour(voiced,hz){
   return {span:round(12*Math.log2(quantile(all,.9)/quantile(all,.1))),
     headHigh:head.length>=12?round(quantile(head,.9)):null};
 }
-function measure(wav,withContour=false){
+function measure(wav,withContour=false,checkLoop=false){
   const signal=decode(wav);
   if(!signal)return null;
   const {x,db,clipped}=signal,work=new Float64Array(N),ac=new Float64Array(MAX+2);
@@ -88,6 +88,7 @@ function measure(wav,withContour=false){
     frames.push({off,mean,power});
   }
   const voiced=[];
+  let loop=false;
   for(const {off,mean,power} of frames){
     if(power<Math.max(.00005,peak*.003))continue;
     for(let i=0;i<N;i++)work[i]=(x[off+i]-mean)*windowFn[i];
@@ -102,8 +103,24 @@ function measure(wav,withContour=false){
     }
     if(best)voiced.push({hz:RATE/best,score,off});
   }
+  if(checkLoop){
+    // A sustained pitched tail or four near-identical syllable envelopes.
+    const tail=frames.filter(f=>f.off>=x.length-5*RATE);
+    const v=voiced.filter(f=>f.off>=x.length-5*RATE&&f.score>.72);
+    const mid=median(v.map(f=>f.hz));
+    if(tail.length*hop>=4*RATE&&v.length>tail.length*.45&&
+       v.filter(f=>Math.abs(f.hz-mid)<mid*.075).length>v.length*.93){
+      const a=tail.map(f=>Math.sqrt(f.power/peak));
+      loop=v.length>tail.length*.95;
+      for(let lag=Math.max(3,Math.ceil(.24*RATE/hop));!loop&&lag<=a.length/4;lag++){
+        let diff=0,total=0;
+        for(let i=lag;i<a.length;i++){diff+=(a[i]-a[i-lag])**2;total+=a[i]**2}
+        loop=total>0&&diff<total*.045;
+      }
+    }
+  }
   const hz=round(median(voiced.map(v=>v.hz))),clarity=round(median(voiced.map(v=>v.score)));
-  return {hz,db,clarity,clipped,frames:frames.length,voiced:voiced.length,pitches:voiced.map(v=>v.hz),
+  return {...(loop?{loop:true}:{}),hz,db,clarity,clipped,frames:frames.length,voiced:voiced.length,pitches:voiced.map(v=>v.hz),
     ...(withContour?{contour:contour(voiced,hz)}:{})};
 }
 function profile(wav){
@@ -111,13 +128,14 @@ function profile(wav){
   if(!m||m.voiced<12||m.db<=-42||m.clipped>.02)return null;
   return {hz:m.hz,db:m.db,clarity:m.clarity,span:m.contour?.span};
 }
-function inspect(wav,ref,{questionLead=false}={}){
-  const m=measure(wav,questionLead);
+function inspect(wav,ref,{questionLead=false,checkLoop=false}={}){
+  const m=measure(wav,questionLead,checkLoop);
   if(!m)return {ok:false,reason:'录音格式异常'};
   const {pitches,...stats}=m;
   let reason='';
   if(m.db<=-42||m.voiced<3||m.voiced<m.frames*.06)reason='没有清晰人声';
   else if(m.clipped>.02)reason='声音严重过载';
+  else if(m.loop)reason='语音持续哼鸣';
   else if(ref&&m.voiced>=8){
     // A rise on a question or one relaxed syllable is not a change of voice.
     // Require a sustained shift, or a shift with weaker, less periodic audio.
