@@ -24,7 +24,7 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           node build/windows/cuda-prepare.cjs
           if errorlevel 1 exit /b 1
-          cmake -S build/windows/worker -B dist/win-tools/obj-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICE_PROFILE=cuda -DQWEN_SOURCE="%CD%/dist/win-tools/qwentts-health" -DGGML_SOURCE_DIR="%CD%/dist/win-tools/qwentts/ggml" -DBUILD_SHARED_LIBS=OFF -DQWEN_SHARED=OFF -DGGML_STATIC=ON -DGGML_CUDA=ON -DGGML_CUDA_NO_VMM=ON -DCMAKE_CUDA_ARCHITECTURES="61-real;75-virtual;86-real" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_AVX512=OFF -DGGML_OPENMP=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake -S build/windows/worker -B dist/win-tools/obj-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVOICE_PROFILE=cuda -DQWEN_SOURCE="%CD%/dist/win-tools/qwentts-cuda" -DGGML_SOURCE_DIR="%CD%/dist/win-tools/qwentts-cuda/ggml" -DBUILD_SHARED_LIBS=OFF -DQWEN_SHARED=OFF -DGGML_STATIC=ON -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON -DGGML_CUDA_NO_VMM=ON -DCMAKE_CUDA_ARCHITECTURES="61-real;70-real;75;86-real" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DGGML_AVX512=OFF -DGGML_OPENMP=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           if errorlevel 1 exit /b 1
           cmake --build dist/win-tools/obj-cuda --target voice-engine -j 2
           if errorlevel 1 exit /b 1
