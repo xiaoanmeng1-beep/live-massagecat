@@ -35,8 +35,31 @@ module.exports=function prepare(root,output='qwentts-health'){
   patch('pipeline-tts.cpp',anchor,'    qt_log(QT_LOG_INFO, "[VoiceHealth] op idle");\n'+anchor);
  patch('pipeline-tts.cpp','                    s.all_codes.push_back(codes);',
   '                    s.all_codes.push_back(codes);\n                    qt_log(QT_LOG_INFO, "[VoiceHealth] frame %zu %d %llu", s.all_codes.size(), N, reinterpret_cast<unsigned long long>(s.job->params->cancel_user_data));');
- patch('codec-chunked-decode.h','std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);',
-  'qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-start %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);\n        std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);\n        qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-end %d %d", start / chunk_frames + 1, (T + chunk_frames - 1) / chunk_frames);');
+ // Buffered ICL only. These independent calls used to materialize whole
+ // chunks of reference WAV that tts_slot_complete unconditionally erases.
+ // Keep the original codes, context, absolute chunk boundaries and trim.
+ // Never skip part of a retained chunk or change the streaming path.
+ const chunker='codec-chunked-decode.h';
+ const signature='static inline std::vector<float> codec_chunked_decode(';
+ patch(chunker,signature,'static inline int tc_discardable_frames(int seed, int total, int chunk) {\n'+
+  '    return (chunk > 0 && seed > 0 && seed < total) ? (seed / chunk) * chunk : 0;\n}\n'+signature);
+ patch(chunker,'int             left_ctx_frames) {','int             left_ctx_frames, int discard_prefix = 0) {');
+ patch(chunker,'    int start = 0;',[
+  '    const int skipped = tc_discardable_frames(discard_prefix, T, chunk_frames);',
+  '    out.resize((size_t) skipped * TOKENIZER_HOP_LENGTH, 0.0f); // trimmed by caller',
+  '    const int chunks = (T - skipped + chunk_frames - 1) / chunk_frames;',
+  '    int start = skipped;'].join('\n'));
+ const decode='std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);';
+ patch(chunker,decode,'const int index = (start - skipped) / chunk_frames + 1;\n        '+
+  'qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-start %d %d", index, chunks);\n        '+decode+
+  '\n        qt_log(QT_LOG_INFO, "[VoiceHealth] chunk-end %d %d", index, chunks);');
+ patch('pipeline-tts.cpp','num_codebooks, T_dec, chunk_frames, left_ctx_frames);',
+  'num_codebooks, T_dec, chunk_frames, left_ctx_frames, seed);');
+ const codecTimer='            s.perf.codec_ms += t_codec.ms();';
+ patch('pipeline-tts.cpp',codecTimer,codecTimer+'\n'+
+  '            qt_log(QT_LOG_INFO, "[VoiceHealth] codec-result %llu %d %d %.3f",\n'+
+  '                   reinterpret_cast<unsigned long long>(params->cancel_user_data), seed,\n'+
+  '                   tc_discardable_frames(seed, T_dec, chunk_frames), double(s.perf.codec_ms));');
  patch('pipeline-codec.cpp','ggml_backend_sched_reset(pc->sched);\n    if (!ggml_backend_sched_alloc_graph(pc->sched, graph))',
   'qt_log(QT_LOG_INFO, "[VoiceHealth] decode-allocate");\n    ggml_backend_sched_reset(pc->sched);\n    if (!ggml_backend_sched_alloc_graph(pc->sched, graph))',2);
  patch('pipeline-codec.cpp','enum ggml_status st = ggml_backend_sched_graph_compute(pc->sched, graph);',

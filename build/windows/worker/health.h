@@ -27,7 +27,8 @@ struct HealthScope {
  HealthClock::time_point health_op_at=HealthClock::now(),health_generation_at,health_frame_at;
  bool health_generating=false,health_generation_started=false;
  int health_frames=0,peak_batch=0;
- double health_generation_ms=0;
+ double health_generation_ms=0,codec_ms=-1;
+ int seed_frames=0,skipped_frames=0;
  std::map<std::string,double> health_costs;
  std::mutex mutex;std::condition_variable cv;bool done=false;std::thread sampler;
  HealthScope(const std::string&id,void* key):health_id(id),cookie(reinterpret_cast<unsigned long long>(key)){
@@ -39,6 +40,10 @@ struct HealthScope {
  ~HealthScope(){
   {std::lock_guard<std::mutex> guard(routes_mutex);routes.erase(cookie);}
   {std::lock_guard<std::mutex> lock(mutex);done=true;}cv.notify_one();sampler.join();
+ }
+ void codec_result(int seed,int skipped,double ms){
+  std::lock_guard<std::mutex> lock(health_mutex);
+  seed_frames=seed;skipped_frames=skipped;codec_ms=ms;
  }
  void frame(int n,int width){
   std::lock_guard<std::mutex> lock(health_mutex);
@@ -70,6 +75,11 @@ void health_emit(const char* phase, int chunk=0, int total=0) {
  if(hit>=0)yyjson_mut_obj_add_int(d,h,"referenceCacheHit",hit);
  yyjson_mut_obj_add_int(d,h,"batchLimit",batch_limit);
  yyjson_mut_obj_add_int(d,h,"peakBatch",peak_batch);
+ if(codec_ms>=0){
+  yyjson_mut_obj_add_real(d,h,"codecMs",codec_ms);
+  yyjson_mut_obj_add_int(d,h,"referenceFrames",seed_frames);
+  yyjson_mut_obj_add_int(d,h,"skippedFrames",skipped_frames);
+ }
  if(health_device_sample)health_device_sample(d,h);
  yyjson_mut_obj_add_int(d,h,"diagnosticVersion",1);
  yyjson_mut_obj_add_strcpy(d,h,"operation",health_operation.c_str());
@@ -134,6 +144,12 @@ static void health_log(qt_log_level,const char* text,void*) {
  if(sscanf(text,"[VoiceHealth] frame %d %d %llu",&a,&b,&cookie)==3){
   auto item=routes.find(cookie);
   if(item!=routes.end())item->second->frame(a,b);
+  return;
+ }
+ double ms=0;
+ if(sscanf(text,"[VoiceHealth] codec-result %llu %d %d %lf",&cookie,&a,&b,&ms)==4){
+  auto item=routes.find(cookie);
+  if(item!=routes.end())item->second->codec_result(a,b,ms);
   return;
  }
  const bool internal=strncmp(text,"[VoiceHealth]",13)==0;
