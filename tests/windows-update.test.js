@@ -44,6 +44,21 @@ test('没有 Release、限流、网络失败、更新包损坏分别处理，临
   }
 });
 const withId={...release,assets:[{...asset,id:421,url:'https://invalid.example/other'}]};
+test('只有发行机能把 GitHub 草稿临时路径还原成指定版本；正式地址仍严格检查',()=>{
+  const {publicationOffer}=require('../build/windows/cnb-manifest.cjs');
+  const url=asset.browser_download_url.replace('/v'+v+'/', '/untagged-b95ba7d5afd69639dd0b/');
+  const a={...withId.assets[0],browser_download_url:url};
+  const draft={...withId,draft:true,assets:[a]};
+  assert.deepEqual(publicationOffer(draft,v),publicationOffer(withId,v));
+  assert.equal(a.browser_download_url,url);
+  assert.equal(offerFor(draft,'0.1.0'),null);
+  assert.throws(()=>offerFor({...draft,draft:false},'0.1.0'));
+  for(const extra of [{draft:false},{tag_name:'v0.10.1'},{prerelease:true},{assets:[a,a]}])
+    assert.throws(()=>publicationOffer({...draft,...extra},v));
+  for(const extra of [{id:0},{digest:null},{state:'starter'},{browser_download_url:url.replace('github.com','other.example')},
+    {browser_download_url:url.replace('live-massagecat','other')},{browser_download_url:url.replace('untagged-', 'tag-')}])
+    assert.throws(()=>publicationOffer({...draft,assets:[{...a,...extra}]},v));
+});
 const assetAPI=API.replace(/latest$/,'assets/421');
 const part=name+'.'+asset.digest.slice(7)+'.part';
 const range=i=>'bytes '+i+'-'+(data.length-1)+'/'+data.length;

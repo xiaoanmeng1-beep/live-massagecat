@@ -19,12 +19,26 @@ function init(){
   }
   console.log('Public key:',crypto.createPublicKey(loadKey()).export({type:'spki',format:'der'}).toString('base64'));
 }
+function publicationOffer(githubRelease,v){
+  const {offerFor}=require('../../windows-update');
+  if(githubRelease.tag_name!=='v'+v||githubRelease.prerelease)throw Error('GitHub 版本不匹配');
+  // GitHub gives draft assets a temporary untagged-<hex> URL. Resolve only
+  // this segment for the publisher, never in the client or for public assets.
+  const matches=githubRelease.assets?.filter(a=>a.name==='2CatPrice-Update-'+v+'-win-x64.exe');
+  if(matches?.length!==1)throw Error('需要唯一的 Windows 更新附件');
+  const a={...matches[0]};
+  if(githubRelease.draft===true&&typeof a.browser_download_url==='string'){
+    a.browser_download_url=a.browser_download_url.replace(/\/releases\/download\/untagged-[a-f0-9]+\//,
+      '/releases/download/'+githubRelease.tag_name+'/');
+  }
+  const offer=offerFor({...githubRelease,assets:[a],draft:false},'0.0.0');
+  if(!offer?.apiUrl)throw Error('缺少有效的 GitHub 附件编号');
+  return offer;
+}
 async function signRelease(githubRelease,dir){
   const updater=require('../../windows-update');
   const v=require('../../package.json').version;
-  if(githubRelease.tag_name!=='v'+v||githubRelease.prerelease)throw Error('GitHub 版本不匹配');
-  // It is OK to prepare a signed manifest for a draft; publish the pointer last.
-  const offer=updater.offerFor({...githubRelease,draft:false},'0.0.0');
+  const offer=publicationOffer(githubRelease,v);
   const file=path.join(dir,offer.name),hash=crypto.createHash('sha256');
   for await(const piece of fs.createReadStream(file))hash.update(piece);
   if(fs.statSync(file).size!==offer.size||hash.digest('hex')!==offer.hash)throw Error('本机与 GitHub 更新包不一致');
@@ -75,4 +89,4 @@ if(require.main===module){
     .catch(e=>{console.error(e.message);process.exitCode=1;});
   else throw Error('Usage: node build/windows/cnb-manifest.cjs init | sign <github-release.json> | verify-file | verify');
 }
-module.exports={signRelease,verifyRelease};
+module.exports={publicationOffer,signRelease,verifyRelease};
