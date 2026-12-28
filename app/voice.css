@@ -32,7 +32,16 @@
 #voicePanel #voiceChannelHint{font-size:12px;color:var(--text)}
 #voiceComputeRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 #voiceComputeRow[hidden]{display:none}
-#voiceComputeHint{flex-basis:100%;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#voiceComputeHint,#voiceSpeedStatus{flex-basis:100%;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#voiceComputeRow label{font-size:12px}
+#voicePanel #voiceGpuEngine{width:auto;max-width:100%;padding:4px 6px;font-size:12px}
+#voicePanel #voiceSpeedTest{background:#235969;color:#fff}
+#voiceComputeRow [hidden]{display:none}
+#voiceSpeedResults{flex:1 0 100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;line-height:1.5;font-size:12px}
+#voiceSpeedResults #voiceSpeedSummary{margin:0;white-space:pre-line;overflow-wrap:anywhere;font-size:12px}
+#voiceSpeedResults details{grid-column:1/-1;min-width:0}
+#voicePanel #voiceSpeedResults summary{cursor:pointer;font-size:12px;padding:0;line-height:1.6}
+#voicePanel #voiceSpeedReport{font:12px/1.55 monospace;user-select:text;margin-top:4px}
 #voicePanel .switch-track{display:inline-flex;align-items:center;width:36px;height:21px;border-radius:20px;background:#687982;padding:3px;box-sizing:border-box}
 #voicePanel .switch-track::before{content:"";width:15px;height:15px;background:white;border-radius:100%;box-shadow:0 1px 3px #27465155}
 #voicePanel .voice-master input:checked+.switch-track{background:#14665c}

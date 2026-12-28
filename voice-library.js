@@ -210,6 +210,7 @@ class VoiceLibrary{
     return assets.size;
   }
   setChannelLimit(count){
+    if(this.speed?.current)throw Error('请等测速结束再调整通道');
     this.store.saveChannelLimit(count);
     return this.pool.setMaxChannels(count);
   }
@@ -447,6 +448,8 @@ class VoiceLibrary{
         const delivery=input.maleProsody==='single-v1'?this.windowsProsody:null;
         delivery?.start();
         const take={...input,id:job.active,seed};
+        const timing=job.timings?{id:job.active,seed,postMs:0,checkMs:0}:null;
+        if(timing)job.timings.push(timing);
         if(stalled&&job.verbatim){
           // Keep reference conditioning. Change prosodic boundaries only, never split a take.
           const t=input.text.trim().replace(/[。！？!?，,；;…~～]+$/u,'');
@@ -455,7 +458,11 @@ class VoiceLibrary{
         bytes=await this.pool.run(take,priority,progress,job.budget);
         // Keep the final, reshaped waveform inside the existing quality/retry
         // loop and the same live quote budget, not after those checks.
-        if(delivery&&bytes!=null&&!expired())bytes=await delivery.shape(job.active,input.text,bytes);
+        if(delivery&&bytes!=null&&!expired()){
+          const start=Date.now();
+          bytes=await delivery.shape(job.active,input.text,bytes);
+          if(timing)timing.postMs+=Date.now()-start;
+        }
       }
       catch(e){
         // Both native engines can reject broken audio before sending a WAV.
@@ -468,10 +475,13 @@ class VoiceLibrary{
         if(expired()||bytes==null)return null;
         progress?.('checking',0);
         if(expired())return null;
-        result=await this.inspectTake(job,bytes,input.refId);
+        const start=Date.now();
+        try{result=await this.inspectTake(job,bytes,input.refId)}
+        finally{if(job.timings?.length)job.timings.at(-1).checkMs=Date.now()-start}
       }
       if(expired())return null;
       if(result.ok)return {bytes,seed};
+      if(job.timings?.length)job.timings.at(-1).reason=require('./voice-speed').errorCode(result.reason);
       if(result.reason==='语音持续哼鸣')stalled=true;
       const retry=attempt<2;
       this.pool.log?.(retry?'语音异常，换种子重试':'语音连续异常，已丢弃',{seed,...result});
@@ -481,7 +491,7 @@ class VoiceLibrary{
   }
   // All newly synthesized speech is checked. Only the body takes get delivery
   // cues and tone adjustment; stored clips, imports and warm-ups are untouched.
-  async runSpeech(req,priority,{conversational=false,progress,question,quoteF=false,body=true,budget,verbatim=false}={}){
+  async runSpeech(req,priority,{conversational=false,progress,question,quoteF=false,body=true,budget,verbatim=false,timings}={}){
     const base=req.engine==='base';
     const female=req.refId===this.female?.id;
     // Only the conversational clone backend understands inline delivery.
@@ -495,7 +505,7 @@ class VoiceLibrary{
     // The opening question must be in the actual reply, not merely in the
     // viewer's message. Keep normal prices, names and saved recordings alone.
     const questionLead=(verbatim||req.quoteDelivery==='confirm')&&male&&standard&&body&&/^[^。！？!?]+[？?]\s*\S/u.test(req.text);
-    const job={active:req.id,cancelled:false,worker:null,budget,questionLead,verbatim};
+    const job={active:req.id,cancelled:false,worker:null,budget,questionLead,verbatim,timings};
     this.splitJobs.set(req.id,job);
     try{
       // One full utterance per attempt, also for custom transcript clones.
@@ -508,7 +518,11 @@ class VoiceLibrary{
       req.seed=take.seed;
       if(guide)req.usedGuide=true;
       let wav=Buffer.isBuffer(take.bytes)?take.bytes:Buffer.from(take.bytes);
-      if(plan.some(p=>p.lower))wav=await this.settleTone(job,wav,plan,female);
+      if(plan.some(p=>p.lower)){
+        const start=Date.now();
+        wav=await this.settleTone(job,wav,plan,female);
+        if(timings?.length)timings.at(-1).postMs+=Date.now()-start;
+      }
       if(job.cancelled)return null;
       return base&&female?levelQuietSpeech(wav):wav;
     }finally{this.splitJobs.delete(req.id)}
@@ -587,12 +601,15 @@ class VoiceLibrary{
     return this.pool.yieldWaitingReply(ids.filter(id=>this.transient.has(id)));
   }
   endLive(){for(const id of this.transient)this.cancelLive(id)}
-  close(){this.redub?.close();this.endLive();for(const id of this.splitJobs.keys())this.cancelSpeech(id);this.pool.close();this.windowsProsody?.close();this.health?.close();this.draftBytes=null;this.state.draft=null;this.store.close();this.femaleStore.close()}
+  close(){this.speed?.cancel();this.redub?.close();this.endLive();for(const id of this.splitJobs.keys())this.cancelSpeech(id);this.pool.close();this.windowsProsody?.close();this.health?.close();this.draftBytes=null;this.state.draft=null;this.store.close();this.femaleStore.close()}
+  previewInput(text){
+    return speechText.generationInput(text,'body',null,s=>this.store.hasVehiclePrefix(s),undefined,true,this.store.knownVehicleNames?.());
+  }
   async generate({text,style,engine='design',reference,refText,cleanAudio=true}={}){
     if(!['design','base'].includes(engine))throw Error('未知的生成模型');
     if(this.busy)throw Error('正在生成上一条语音');if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
     text=clean(text,300);if(!text)throw Error('请填写 300 字以内的目标话术');
-    const {text:spokenText,seed}=speechText.generationInput(text,'body',null,s=>this.store.hasVehiclePrefix(s),undefined,true,this.store.knownVehicleNames?.());if(!spokenText)throw Error('请填写可朗读的文字');
+    const {text:spokenText,seed}=this.previewInput(text);if(!spokenText)throw Error('请填写可朗读的文字');
     if(engine==='base'){
       const src=this.sourceFor(reference);
       if(!src)throw Error('请重新选择参考 WAV');
@@ -640,10 +657,21 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
     return fn(arg);
   });
-  // Keep normal generation/error records; no self-check IPC, automatic scan or test synthesis.
+  // No automatic test synthesis. The Windows speed button takes no user
+  // supplied text, commands, engine paths, job IDs or file names.
   handle('channels',()=>library.pool.channelStatus());
   if(library.compute){
     handle('compute',()=>library.compute.state());
+    if(library.compute.platform==='win32'){
+      const notify=status=>{
+        const win=window();
+        if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:speed-progress',status);
+      };
+      library.speed=new (require('./voice-speed').VoiceSpeed)(library,{notify});
+      handle('gpu-engine',choice=>library.compute.selectEngine(choice));
+      handle('speed-test',()=>library.speed.run());
+      handle('speed-cancel',()=>library.speed.cancel());
+    }
     library.compute.onChange=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:compute-changed',status)};
   }
   handle('set-channels',count=>library.setChannelLimit(count));

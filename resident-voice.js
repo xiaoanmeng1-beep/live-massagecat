@@ -169,6 +169,14 @@ class ResidentVoice{
     return this.channelStatus();
   }
   canOpen(){return !this.sharedWin&&this.maxChannels===2&&!this.needsSuccess&&Date.now()>=this.blockedUntil&&this.capacity.read().open}
+  resetWindowsWorker(){
+    if(!this.sharedWin||this.closed||this.active||this.queue.length)throw Error('请等当前语音生成结束再切换');
+    // An idle child, warm profile and both embedding IDs belong to the old DLL.
+    for(const lane of this.lanes)lane.close();
+    this.warmReq=null;
+    this.lanes=Array.from({length:this.maxChannels},()=>this.makeLane());
+    if(this.maxChannels===2)for(const lane of this.lanes)lane.peers=this.lanes;
+  }
   resizeWindows(){
     if(this.maxChannels===this.lanes.length)return true;
     // qt_init sizes KV slots once. Drain in-flight work before replacing

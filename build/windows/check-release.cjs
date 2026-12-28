@@ -26,6 +26,23 @@ module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
  const read=f=>asar.extractFile(file,f);
  assert(read('voice-library.js').includes('topicSync.merge'));
  assert(read('app/index.html').includes('卡片透明度'));
+ // Check the assembled renderer, preload, native dispatcher and BOTH DLLs,
+ // not just the JS tree. A stale selector or loader makes a comparison fake.
+ for(const id of ['voiceGpuEngine','voiceSpeedTest','voiceSpeedCopy'])
+  assert(read('app/index.html').includes('id="'+id+'"'),'缺少测速入口 '+id);
+ for(const method of ['selectVoiceGpuEngine','testVoiceSpeed','cancelVoiceSpeed','onVoiceSpeedProgress']){
+  assert(read('preload.js').includes(method)&&read('app/voice-compute-view.js').includes(method),'缺少显卡接口 '+method);
+ }
+ assert(read('voice-speed.js').includes('class VoiceSpeed'));
+ assert(read('voice-library.js').includes("handle('speed-test'"));
+ const path=require('node:path'),win=path.join(path.dirname(file),'voice-win');
+ const loader=fs.readFileSync(win+'/valuation-voice.exe');
+ assert(loader.includes('--gpu-legacy')&&loader.includes(Buffer.from('cuda\\voice-cuda-legacy.dll','utf16le')),'没有切换旧版的加载器');
+ const cuda=win+'/cuda/',kernel=fs.readFileSync(cuda+'voice-cuda.dll');
+ for(const marker of ['[VoiceHealth] codec-result','skippedFrames','TC_VOICE_LOOP'])
+  assert(kernel.includes(marker),'显卡内核不匹配 '+marker);
+ const old=fs.statSync(cuda+'voice-cuda-legacy.dll');
+ assert(old.isFile()&&old.size===645156864&&fs.statSync(cuda+'cudart64_12.dll').size===573952,'旧引擎或依赖缺失');
  const v=require('../../app/tts/voice-pack'),p=v.parse(read(pack),JSON.parse(read('app/voice-defaults/male-b-v1.json')));
  const lines=JSON.parse(read('app/voice-defaults/topic-turns.json')),hashes=JSON.parse(read('app/voice-defaults/topic-a-hashes.json'));
  assert.equal(new Set(lines.map(t=>t.id)).size,34);

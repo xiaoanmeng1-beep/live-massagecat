@@ -391,8 +391,20 @@
           </div>
         </div>
         <div id="voiceComputeRow" hidden>
-          <span>NVIDIA 显卡（自动加速）</span>
+          <label for="voiceGpuEngine">NVIDIA 显卡（自动加速）</label>
+          <select id="voiceGpuEngine" aria-label="显卡引擎" disabled>
+            <option value="optimized">新版 · 优化</option>
+            <option value="legacy">旧版 · 1.2.2</option>
+          </select>
+          <button id="voiceSpeedTest" type="button" disabled>一键测速</button>
+          <button id="voiceSpeedCancel" type="button" hidden>取消</button>
           <small id="voiceComputeHint" role="status"></small>
+          <small id="voiceSpeedStatus" role="status" hidden></small>
+          <aside id="voiceSpeedResults" hidden>
+            <p id="voiceSpeedSummary"></p>
+            <button id="voiceSpeedCopy" type="button">复制诊断</button>
+            <details><summary>耗时明细</summary><textarea id="voiceSpeedReport" readonly rows="6" aria-label="语音测速明细"></textarea></details>
+          </aside>
         </div>
         <fieldset><legend>场景话术库</legend>
           <input id="voiceSearch" type="search" placeholder="搜索话术或关键词" aria-label="搜索场景话术或关键词" aria-controls="voiceSearchResults" autocomplete="off">

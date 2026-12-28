@@ -13,6 +13,14 @@ class VoiceStore{
   // that stale value into an opt-in on upgrade. Keep macOS preferences intact.
   channelKey(){return process.platform==='win32'?'voice.windowsBatchLimit':'voice.maxChannels'}
   channelLimit(){return this.db.prepare("SELECT value FROM app_settings WHERE key=?").get(this.channelKey())?.value==='2'?2:1}
+  windowsGpuEngine(){
+    const value=this.db.prepare("SELECT value FROM app_settings WHERE key='voice.windowsGpuEngine'").get()?.value;
+    return value==='legacy'?'legacy':'optimized';
+  }
+  saveWindowsGpuEngine(value){
+    if(!['legacy','optimized'].includes(value))throw Error('未知的显卡引擎');
+    this.db.prepare("INSERT INTO app_settings(key,value) VALUES('voice.windowsGpuEngine',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(value);
+  }
   hasVehiclePrefix(text){
     const word=text.match(/^[\p{L}\p{N}·-]+/u)?.[0].toLowerCase();
     if(!word||word.length<2)return false;

@@ -194,6 +194,58 @@ test('native and packaging code fail closed instead of shipping a CPU-only GPU s
  a.match(read('build/windows/worker/dispatch.c'),/cuda\\\\voice-cuda.dll/);
  a.match(read('build/windows/stage.cjs'),/stage-cuda.cjs/);
  a.match(read('build/windows/stage-cuda.cjs'),/checksum mismatch/);
+ a.match(read('.github/workflows/windows-cuda.yml'),/CMAKE_CUDA_ARCHITECTURES="61-real;70-real;75;86-real"/);
+ a.match(read('build/windows/cuda-package.cjs'),/'70','75','75-ptx'/);
  a.ok(require('../package.json').build.files.includes('voice-compute.js'));
  a.match(read('app/index.html'),/voice-compute-view.js/);
+});
+
+test('GPU revision is independent of CPU/compat settings, persisted, probed and reversible',async t=>{
+ const {lib,compute,calls}=setup(t);lib.compute=compute;
+ let resets=0;lib.pool={queue:[],resetWindowsWorker(){resets++}};
+ lib.store.saveChannelLimit(2);
+ compute.observed({device:'CUDA0',name:'old context'});
+ for(const invalid of ['cpu','cuda-compat','../legacy',null,{},0])await a.rejects(compute.selectEngine(invalid));
+ a.equal((await compute.selectEngine('legacy')).actual,null);
+ a.equal(resets,1);a.equal(compute.mode,'cuda-legacy');
+ a.deepEqual(calls[0].args,['--gpu','--gpu-legacy','--gpu-info']);
+ const again=new VoiceCompute(lib,{platform:'win32'});
+ a.equal(again.snapshot().engine,'legacy');a.deepEqual(again.args(),['--gpu','--gpu-legacy']);
+ a.equal(require('../voice-compute').isCudaMode(again.mode),true);
+ const mac=new VoiceCompute(lib,{platform:'darwin'});a.deepEqual(mac.args(),[]);
+ await a.rejects(mac.selectEngine('legacy'));
+ await compute.selectEngine('optimized');
+ a.equal(resets,2);a.equal(lib.store.channelLimit(),2);a.equal(compute.mode,'cuda');
+ a.deepEqual(calls[1].args,['--gpu','--gpu-info']);
+ a.equal(new VoiceCompute(lib,{platform:'win32'}).mode,'cuda');
+});
+test('failed or raced switches cannot interrupt the old engine or leave stale preferences',async t=>{
+ const {lib,compute}=setup(t,{exists:f=>!f.includes('cudart')});
+ lib.pool={queue:[],resetWindowsWorker(){a.fail('must not close the old engine')}};
+ await a.rejects(compute.selectEngine('legacy'),/缺失/);
+ compute.exists=()=>true;
+ compute.probe=(e,argv,o,cb)=>cb(null,'{"devices":[]}');
+ await a.rejects(compute.selectEngine('legacy'),/CUDA/);
+ lib.pool.active={};await a.rejects(compute.selectEngine('legacy'),/生成/);lib.pool.active=null;
+ lib.isLive=()=>true;await a.rejects(compute.selectEngine('legacy'),/直播/);lib.isLive=()=>false;
+ let finish;compute.probe=(e,argv,o,cb)=>{finish=()=>cb(null,'{"devices":[{"name":"CUDA0","description":"GPU","totalMB":8192}]}')};
+ const pending=compute.selectEngine('legacy');
+ await a.rejects(compute.selectEngine('optimized'),/切换/);
+ lib.pool.queue.push({});finish();await a.rejects(pending,/生成/);
+ a.equal(compute.mode,'cuda');a.equal(compute.switching,false);
+ a.equal(new VoiceCompute(lib,{platform:'win32'}).mode,'cuda');
+});
+test('switching after a two-lane job drops old warm keys and both reference caches',async t=>{
+ const {lib,pool,run,children}=windowsPool(t);lib.pool=pool;
+ pool.setMaxChannels(2);const warm=run('warm','M',{warm:true});
+ children[0].done('warm','x');await warm;
+ const active=run('live');
+ await a.rejects(lib.compute.selectEngine('legacy'),/生成/);a.equal(children[0].killed,undefined);
+ children[0].done('live','x');await active;
+ await lib.compute.selectEngine('legacy');
+ a.equal(children[0].killed,'SIGTERM');a.equal(pool.lanes.length,2);
+ a.ok(pool.lanes.every(l=>!l.loaded&&!l.profile&&!l.child));a.equal(pool.warmReq,null);
+ const next=run('new','M',{computeMode:lib.compute.mode,warm:true});
+ a.deepEqual(children[1].args,['--gpu','--gpu-legacy','--batch=2']);a.ok(children[1].sent[0].refWav);
+ children[1].done('new','x');await next;
 });

@@ -19,8 +19,12 @@ static int fast_cpu(void){
     return tc_use_fast(features,b,xcr0);
 }
 int main(int argc,char**argv){
-    int gpu=0,kept=1;
-    for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--gpu"))gpu=1;else argv[kept++]=argv[i];}
+    int gpu=0,legacy=0,kept=1;
+    for(int i=1;i<argc;i++){
+        if(!strcmp(argv[i],"--gpu"))gpu=1;
+        else if(!strcmp(argv[i],"--gpu-legacy")){gpu=1;legacy=1;}
+        else argv[kept++]=argv[i];
+    }
     argc=kept;argv[argc]=NULL;
     int fast=fast_cpu();
     const char *profile=fast?"fast-avx2":"compat-x64";
@@ -33,7 +37,9 @@ int main(int argc,char**argv){
     if(!n||n>=32768)return 2;
     wchar_t *name=wcsrchr(file,L'\\');
     if(!name || name-file+64>=32768)return 2;
-    wcscpy(name+1,gpu?L"cuda\\voice-cuda.dll":fast?L"voice-fast.dll":L"voice-compat.dll");
+    // The legacy worker and its dynamic cudart live beside the new DLL.
+    // No path from preferences, PATH search, or fallback to another backend.
+    wcscpy(name+1,legacy?L"cuda\\voice-cuda-legacy.dll":gpu?L"cuda\\voice-cuda.dll":fast?L"voice-fast.dll":L"voice-compat.dll");
     HMODULE dll=LoadLibraryExW(file,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!dll){fprintf(stderr,"Error loading %s engine, Windows error %lu\n",gpu?"CUDA":profile,GetLastError());return 3;}
     typedef int (*voice_fn)(int,char**);

@@ -2532,6 +2532,7 @@ app.whenReady().then(async () => {
   require('./audio-driver').registerAudioDriver({ipcMain,getWindow:()=>mainWindow,net:require('electron').net,shell:require('electron').shell});
   try {
     voiceLibrary = new VoiceLibrary(path.dirname(runtimeLogFile));
+    voiceLibrary.isLive=()=>!!douyinBridgeSession?.active;
     try{
       const count=voiceLibrary.installKeywordPack();
       if(count)emitLog('已导入女声关键词回复',{录音:count});

@@ -187,6 +187,7 @@
   const base=()=>el('Model').value==='base';
   if(['base','design'].includes(prefs.engine))el('Model').value=prefs.engine;
   el('Model').onchange=()=>{prefs.engine=el('Model').value;save();note('');render();warm()};
+  window.addEventListener('voice-gpu-switched',()=>{warmState='';warm(true)});
   panel.addEventListener('toggle',()=>{if(panel.open&&!player.auto)warm()});
   el('Gender').value=prefs.manualVoiceGender==='female'?'female':'male';
   el('Gender').onchange=()=>{prefs.manualVoiceGender=gender();save();el('RefText').value=chosen()?.refText||'';note('');warmState='';render();warm()};

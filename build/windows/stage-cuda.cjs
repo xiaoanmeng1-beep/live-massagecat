@@ -21,5 +21,23 @@ module.exports=function stageCuda(root,destination){
   fs.writeFileSync(path.join(destination,f.name),data);
  }
  fs.copyFileSync(path.join(source,'manifest.json'),path.join(destination,'manifest.json'));
+ // Exact 1.2.2 binaries, NOT the new DLL with Flash Attention disabled.
+ // Reuse cuBLAS from the online installer, after checking ABI and bytes.
+ const legacy=path.join(root,'dist/win-tools/legacy-cuda');
+ const fixed=[
+  ['voice-cuda.dll','voice-cuda-legacy.dll',645156864,'06d5366e0cc225adb50416f2b3d17fdcc4f90105cba8c0186ce1785bb14c6fc8'],
+  ['cudart64_12.dll','cudart64_12.dll',573952,'c2c9a9c22a9bcba90e261825968836787b331038047a26770cffb7a583c28344']
+ ];
+ for(const lib of require('./fetch/cuda.json').files){
+  if(!manifest.files.some(f=>f.name===lib.name&&f.sha256===lib.sha256&&f.size===lib.size))
+   throw Error('Incompatible legacy CUDA dependencies: '+lib.name);
+ }
+ for(const [input,name,size,sha] of fixed){
+  const file=path.join(legacy,input);
+  if(fs.statSync(file).size!==size)throw Error('Wrong legacy CUDA size: '+input);
+  const bytes=fs.readFileSync(file);
+  if(crypto.createHash('sha256').update(bytes).digest('hex')!==sha)throw Error('Legacy CUDA checksum mismatch: '+input);
+  fs.writeFileSync(path.join(destination,name),bytes);
+ }
  return manifest;
 };

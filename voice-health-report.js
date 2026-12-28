@@ -7,7 +7,7 @@ const OPERATIONS=Object.freeze({idle:'步骤切换', 'model-load':'加载模型 
  'decode-allocate':'分配解码内存 / ggml_backend_sched_alloc_graph','decode-compute':'计算解码图 / ggml_backend_sched_graph_compute','decode-copy':'回传解码波形 / pipeline_codec_decode'});
 const NUMBERS=['gpuFreeMB','gpuTotalMB','cpuMs','freeMB','rssMB','privateMB','pageFaults','ioReadBytes','systemTotalMs','systemBusyMs','threads','commitUsedMB','commitLimitMB',
  'diagnosticVersion','operationMs','frames','frameAgeMs','generationMs','promptMs','prefillMs','talkerMs','predictorBuildMs','predictorMs','referenceMs','modelLoadMs',
- 'gpuCC','flashAttention','graphReplays','referenceCacheHit','batchLimit','peakBatch'];
+ 'gpuCC','flashAttention','graphReplays','referenceCacheHit','batchLimit','peakBatch','codecMs','referenceFrames','skippedFrames'];
 const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e15;
 function sanitize(value,secrets=[]){
  let s=String(value||'');if(s.length>65536)return '[超长日志已省略]';
