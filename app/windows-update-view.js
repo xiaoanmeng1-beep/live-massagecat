@@ -11,14 +11,14 @@
     $('wuTitle').textContent=has?'发现新版本':'软件更新';
     $('wuVersion').textContent='v'+(s.version||s.current);
     const copy={checking:'正在检查 GitHub 正式版…',empty:'此仓库暂未发布正式版本。',current:'已是最新正式版本。',
-      available:'新版本已可用。',downloading:'正在下载更新包：'+s.progress+'%。可以关闭弹窗，继续直播。',
+      available:s.resumable?'已保留下载进度。':'新版本已可用。',downloading:(s.resumable?'正在续传：':'正在下载：')+s.progress+'%。可以关闭弹窗，继续直播。',
       ready:'更新包已校验。重启会结束本次直播采集，请在方便时安装。',installing:'正在校验并启动安装程序…',
-      'check-error':'检查失败：'+s.error,'download-error':'更新失败：'+s.error};
+      'check-error':'检查失败：'+s.error,'download-error':s.resumable?'下载中断，进度已保留。'+s.error:'更新失败：'+s.error};
     $('wuStatus').textContent='当前版本 v'+s.current+'。'+(copy[p]||'');
     $('wuChanges').hidden=!notes;if($('wuNotes').textContent!==notes)$('wuNotes').textContent=notes;
-    $('wuProgress').hidden=p!=='downloading';$('wuProgress').value=s.progress;
+    $('wuProgress').hidden=p!=='downloading'&&!s.resumable;$('wuProgress').value=s.progress;
     $('wuSkip').hidden=p!=='available'||s.skipped;
-    const actions={available:['立即更新','download'],ready:['重启并安装','install'],'download-error':['重新下载','download'],
+    const actions={available:[s.resumable?'继续下载':'立即更新','download'],ready:['重启并安装','install'],'download-error':[s.resumable?'继续下载':'重新下载','download'],
       downloading:['下载中…',null],installing:['正在安装…',null],checking:['检查中…',null]};
     const [label,method]=actions[p]||['重新检查','check'];action=method;$('wuAction').textContent=label;$('wuAction').disabled=!method;
   }
@@ -34,6 +34,10 @@
   $('wuCancel').onclick=$('wuClose').onclick=window.ButtonLoading.wrap(()=>dialog.close());
   $('wuSkip').onclick=window.ButtonLoading.wrap(async()=>{await invoke('skip');dialog.close();});
   $('wuAction').onclick=window.ButtonLoading.wrap(()=>{if(action)return invoke(action);});
+  window.addEventListener('online',()=>{
+    if(state.phase==='download-error'&&state.resumable)void invoke('download');
+    else if(state.phase==='check-error')void invoke('check');
+  });
   // Background checks only update the permanent entry; never pop up over the live board.
   void invoke('check');setInterval(()=>{if(!dialog.open&&['current','empty','available','check-error'].includes(state.phase))void invoke('check');},4*3600000);
 })()
