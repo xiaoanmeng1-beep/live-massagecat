@@ -58,10 +58,14 @@ const {spokenNickname}=require('./live-voice');
 // This changes only the address line of an ordinary, standalone live question.
 // Do not treat a follow-up, a model lookup or the price of a specific car as a
 // fresh choice question just because the viewer used a question mark.
+function arrival(text){
+  return /^(?:主播|哥|姐|老铁)?(?:我|俺|咱|我们)?(?:又|也|终于|刚|刚刚)?(?:来啦|来了|来咯|来喽|回来啦|回来了|来报到|来报道|来打卡|进来了|到啦|到了)[啊呀啦哦喽哈]*$/u.test(String(text||'').replace(/[^\p{L}\p{N}]/gu,''));
+}
 function recapCandidate(input){
   if(input.liveReply!==true||input.continuation||String(input.context??'').trim()||
      input.purchase||input.comparison||input.discount||input.priceCheck||input.trim)return false;
   const q=input.prompt.replace(/\s+/gu,'');
+  if(arrival(q)||/^(?:我|俺|咱)(?:刚|刚刚)?(?:下班|到家|吃完饭|睡醒)了?[呀啦啊！!。]*$/u.test(q))return false;
   // A story has no question to recap. “劝劝我” still asks for an opinion.
   if(smallTalk(q)&&!/劝劝?我|给点建议|帮我拿主意/u.test(q))return false;
   const choice=/怎么选|咋选|二选一|[选买挑]哪[款个辆台]|(?:推荐|建议)[哪那][款个辆台]|[哪那][个款辆台]更?(?:好|适合|合适|省心|划算|值得|靠谱)|[买选].{1,18}还是|还是[买选换]/u;
@@ -93,7 +97,9 @@ function renderRequest(template,{liveCommentId,topicNumber,name='',prompt='',fac
     else if(!viewer)template=template.replace('（{观众}）','');
     else if(liveReply&&(purchase||discount||priceCheck))template=template.replace('（{观众}）','（开头叫一次昵称“{观众}”，不加称谓）');
     else if(liveReply)template=template.replace('（{观众}）','（只叫昵称“{观众}”，别加称谓）');
-    if(natural){
+    if(liveReply&&arrival(prompt)){
+      template=template.replace('：{留言}','（观众在打招呼，用主播口吻欢迎对方，像“你来啦？欢迎欢迎”，别照念留言或自称刚到）：{留言}');
+    }else if(natural){
       const cue=mood==='接梗'?'这是调侃，顺着他夸张的画面逗回去，不作解释或劝告':mood==='对比'?'只挑一台，用一个日常细节说理由，别再列另一台':'顺嘴多聊半句，别用“这个吧”开场';
       template=template.replace('：{留言}','（'+cue+'；65字内说完整，不写笑声、称呼和总结）：{留言}');
     }
@@ -101,8 +107,8 @@ function renderRequest(template,{liveCommentId,topicNumber,name='',prompt='',fac
       const nick=spokenNickname(name);
       const topic=Number.isSafeInteger(topicNumber)?'话题'+topicNumber:'';
       const who=[topic,nick].filter(Boolean).join('·')||'匿名';
-      const mode=recap?'不叫名':continuation?'接着答，不叫名':natural?'直接答，不复读，不叫名':'直接答，不复读';
-      template='当前观众：'+who+'（仅用所附前文，'+mode+'）\n'+template;
+      const mode=recap?'换成主播视角转述，观众的我指你，不叫名':continuation?'接着答，不叫名':natural?'直接答，不复读，不叫名':'直接答，不复读';
+      template='当前观众：'+who+'（仅用所附前文，留言里的我是观众，你是主播，'+mode+'）\n'+template;
     }
     if(fields.上下文.startsWith('1. 观众：'))fields.上下文='\n'+fields.上下文;
   }
