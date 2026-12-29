@@ -1,7 +1,6 @@
 'use strict';
-// Windows-only, initiated by the operator. No tests at startup, no network,
-// no export of task objects, recordings, transcripts, logs or local paths.
-const {randomUUID}=require('node:crypto');
+// Windows-only. Real preview timing never schedules an additional synthesis.
+// No export of task objects, recordings, transcripts, logs or local paths.
 const {execFile}=require('node:child_process');
 const path=require('node:path'),fs=require('node:fs');
 const {inspectWav}=require('./voice-health-audio');
@@ -11,12 +10,14 @@ const labels=Object.freeze({
  OK:'本次合成不到 3 秒',Q:'主要在等生成通道',S:'主要在启动引擎',L:'主要在加载模型',R:'主要在准备声源',
  G:'主要在语音合成阶段',G0:'主要在处理输入和参考内容',G1:'主要在逐帧计算主模型',G2:'主要在预测语音编码',
  G3:'主要在构建预测计算图',W:'主要在把编码转成音频',C:'主要在检查音色',P:'主要在音频后处理',
+ SAVE:'主要在保存试听稿',WARM:'主要在等预热',
  RETRY:'换种子重做过，已合成',OTHER:'耗时分散或阶段证据不足',
  E_BUSY:'有语音在处理，请稍后再测',E_LIVE:'请断开直播后再测',E_MODEL:'语音模型未就绪',
- E_SOURCE:'男声参考录音缺失或已更换',E_DLL:'显卡引擎或依赖加载失败',E_GPU:'显卡初始化或计算失败',
+ E_SOURCE:'参考录音缺失或已更换',E_DLL:'显卡引擎或依赖加载失败',E_GPU:'显卡初始化或计算失败',
+ E_TEXT:'请检查目标话术和参考原话',
  E_OOM:'内存或显存分配失败',E_DEVICE:'未确认实际使用 CUDA',E_LOOP:'检测到拖音或重复声码',
  E_TIMBRE:'音色检查未通过',E_SILENT:'未生成清晰人声',E_AUDIO:'音频异常',E_CHECK:'音色检查中断',
- E_TIMEOUT:'测速超时',E_CANCEL:'测速已取消',E_EXIT:'引擎异常退出',E_ENGINE:'语音生成失败',
+ E_TIMEOUT:'任务超时',E_CANCEL:'已取消',E_EXIT:'引擎异常退出',E_ENGINE:'语音生成失败',
  E_CHANGED:'测试期间声源或引擎发生变化',E_TRACE:'合成完成，但缺少计时数据'
 });
 function errorCode(err){
@@ -32,6 +33,7 @@ function errorCode(err){
  if(/音色检查意外/.test(msg))return 'E_CHECK';
  if(/音色偏离|起调|音高/.test(msg))return 'E_TIMBRE';
  if(/音频异常|录音格式|过载|有效音频/.test(msg))return 'E_AUDIO';
+ if(/目标话术|可朗读|参考原话/.test(msg))return 'E_TEXT';
  if(/参考|音色|声源/.test(msg))return 'E_SOURCE';
  if(/未安装|模型.*缺失|gguf/i.test(msg))return 'E_MODEL';
  if(/退出/.test(msg)||Number.isInteger(err?.exitCode))return 'E_EXIT';
@@ -83,6 +85,8 @@ function breakdown(row){
    '缓存'+val(n.referenceCacheHit),'FA'+val(n.flashAttention),'图回放'+val(n.graphReplays)];
  if(single)parts.push('G0/1/2/3='+Object.values(ops).join('/'));
  if(Number.isFinite(n.codecMs))parts.push('内核解码'+num(n.codecMs));
+ if(Number.isFinite(row.elapsedMs))parts.push('本轮'+num(row.elapsedMs));
+ if(Number.isFinite(row.db))parts.push('原始响度'+row.db+'dBFS');
  if(Number.isFinite(n.gpuCC))parts.push('CC'+val(n.gpuCC));
  if(Number.isFinite(n.referenceFrames))parts.push('跳过'+val(n.skippedFrames)+'/'+val(n.referenceFrames)+'帧');
  if(gpuFree.length)parts.push('最低空闲显存'+val(Math.min(...gpuFree))+'/'+val(n.gpuTotalMB)+'MiB');
@@ -97,7 +101,8 @@ function breakdown(row){
  if(j.phase&&j.status!=='complete')parts.push('停止于'+stage(j.phase));
  return {costs,ops,single,line:parts.join(' ')};
 }
-function report({engine,source,totalMs=0,warmMs=0,seconds=0,rows=[],error,smi,warmTask}){
+function report({engine,source,mode='baseline',chars,clean,totalMs=0,warmMs=0,seconds=0,rows=[],error,smi,warmTask,
+  saveMs=0,overlap=0,aligned=false}){
  const results=rows.map(breakdown),j=rows.at(-1)?.task||warmTask;
  let code=error;
  if(!code){
@@ -110,8 +115,9 @@ function report({engine,source,totalMs=0,warmMs=0,seconds=0,rows=[],error,smi,wa
   else if(totalMs<3000)code='OK';
   else{
    const {costs,ops,single}=results[0];
-   const [key,ms]=Object.entries(costs).sort((a,b)=>b[1]-a[1])[0];
+   const [key,ms]=Object.entries({...costs,SAVE:saveMs}).sort((a,b)=>b[1]-a[1])[0];
    code=ms>=totalMs*.4?key:'OTHER';
+   if(code==='Q'&&overlap>=ms*.75)code='WARM';
    if(code==='G'&&single){
     const [op,part]=Object.entries(ops).sort((a,b)=>b[1]-a[1])[0];
     if(part>=ms*.45&&part<=ms+100)code=op;
@@ -122,15 +128,35 @@ function report({engine,source,totalMs=0,warmMs=0,seconds=0,rows=[],error,smi,wa
  const summary='['+code+'] '+(code==='OK'?'合成':labels[code])+
   (rows.length?(code==='OK'?' ':' · ')+(totalMs/1000).toFixed(2)+' 秒':'')+
   (warmMs>=1000?' · 另等预热 '+(warmMs/1000).toFixed(1)+' 秒':'');
- const lines=['2CatPrice '+version+' / '+name+' / '+source+' / T24',summary,
-  '耗时单位 ms · 预热等待'+num(warmMs)+'ms（另计） 合成'+num(totalMs)+'ms 音频'+seconds.toFixed(2)+'秒 尝试'+rows.length+'次'];
+ const type=mode==='preview'?'生成试听稿':mode==='editor'?'当前稿测速':'基准句 T24';
+ const input=source+(chars?' · '+chars+'字':'');
+ const description=type+' · '+input;
+ const retries=rows.slice(0,-1),waste=retries.reduce((n,r)=>n+num(r.elapsedMs),0);
+ const cause={E_LOOP:'拖音',E_SILENT:'无声或人声过轻',E_TIMBRE:'音色异常',E_AUDIO:'音频异常'};
+ const reasons=Array.from(new Set(retries.map(r=>cause[r.reason]||'语音异常'))).join('、');
+ const retried=retries.length?reasons+'重做 '+retries.length+' 次'+(waste?'，前面用了 '+(waste/1000).toFixed(2)+' 秒':''):'';
+ const lines=['2CatPrice '+version+' / '+name+' / '+description+(clean===undefined?'':clean?' / 降噪开':' / 降噪关'),summary,
+  '耗时单位 ms · '+(mode==='preview'?'本次总耗时（含排队、重试）':'预热等待'+num(warmMs)+'ms（另计） 合成')+
+  num(totalMs)+'ms 音频'+seconds.toFixed(2)+'秒 尝试'+rows.length+'次'];
+ if(aligned)lines.push('女声 A · 已对齐参考片段');
+ if(mode==='preview')lines.push('排队中等预热'+num(overlap)+'ms（已计入） 保存试听稿'+num(saveMs)+'ms');
+ if(retried)lines.push(retried);
  // Only a graphics product name, not commands, paths or raw driver errors.
  const gpu=String(j?.deviceName||'');
  if(j?.backend==='CUDA0')lines.push('CUDA0 '+(/^NVIDIA [a-z0-9 ()_.-]{1,70}$/i.test(gpu)?gpu:'型号未确认'));
+ if(j?.backend==='CPU')lines.push('本次引擎报告 CPU');
  if(warmTask&&warmTask.status!=='complete')lines.push('预热 '+breakdown({task:warmTask,seed:'W'}).line);
  for(const r of results)lines.push(r.line);
  if(smi)lines.push('显卡瞬时采样 驱动'+smi.driver+' '+smi.power+' '+smi.mhz+'MHz '+smi.temp+'℃ 使用率'+smi.util+'%');
- return {code,ok,summary,engine,seconds,totalMs,warmMs,attempts:rows.length,text:lines.join('\n')};
+ const diagnosis=code==='OK'?'':code==='RETRY'?retried:labels[code];
+ return {code,ok,summary,input,diagnosis,description,engine,seconds,totalMs,warmMs,attempts:rows.length,text:lines.join('\n')};
+}
+function describe(lib,req){
+ const src=lib.sourceFor(req.refId);
+ const source=!src?'未识别声源':src===lib.female?(lib.isFemaleA(src)?'女声A':'自选女声'):
+  lib.isMaleB(src)?'男声B':'自选男声';
+ return {source,aligned:src===lib.female&&!!req.refWindow,
+  chars:Array.from(req.text).filter(c=>/[\p{L}\p{N}]/u.test(c)).length,clean:req.clean};
 }
 class VoiceSpeed{
  constructor(lib,{notify=()=>{},gpuSample:sample=gpuSample,timeout=90000}={}){
@@ -145,13 +171,37 @@ class VoiceSpeed{
   ctx.stopWaiting?.();
   return true;
  }
- async run(){
-  const lib=this.lib,engine=lib.compute.engine,base={engine,source:'男声',rows:[]};
+ watchPreview(rows){
+  // Same optional, non-blocking GPU snapshot as the isolated benchmark.
+  // Do not start another voice job or wait for the probe.
+  const watch={};
+  const timer=setTimeout(()=>{
+   const task=this.lib.health?.task(rows.at(-1)?.id);
+   if(!task||task.ended||task.backend!=='CUDA0'||!task.deviceName)return;
+   try{this.sample(task.deviceName,value=>{watch.smi=value})}catch{}
+  },3000);
+  watch.close=()=>clearTimeout(timer);
+  return watch;
+ }
+ previewReport(req,rows,totalMs,err,pendingWarm,saveMs,smi){
+  const lib=this.lib;
+  for(const row of rows)row.task=lib.health?.task(row.id);
+  const seconds=err?0:rows.at(-1)?.task?.outputSeconds||0;
+  const warm=pendingWarm&&lib.health?.task(pendingWarm),first=rows[0]?.task;
+  const overlap=warm?.ended&&first?Math.min(num(first.spans?.queued),num(warm.ended-first.created)):0;
+  return report({engine:lib.compute.engine,...describe(lib,req),mode:'preview',rows,totalMs,seconds,overlap,saveMs,smi,
+   error:err?errorCode(err):!seconds?'E_TRACE':undefined});
+ }
+ async run(input){
+  const lib=this.lib,engine=lib.compute.engine,editor=input?.engine==='base'?input:null;
+  const custom=!!(typeof editor?.text==='string'&&editor.text.trim());
+  const base={engine,source:'未选声源',mode:custom?'editor':'baseline',rows:[]};
   const fail=error=>report({...base,error});
   if(lib.isLive?.())return fail('E_LIVE');
   if(this.current||lib.busy||lib.compute.switching||lib.replyEditor?.session?.active||
      lib.pool.active&&!lib.pool.active.req?.warm||lib.pool.queue.some(j=>!j.req?.warm)||lib.splitJobs.size)return fail('E_BUSY');
-  if(!lib.reference)return fail('E_SOURCE');
+  const source=editor?lib.sourceFor(editor.reference):lib.reference;
+  if(!source)return fail('E_SOURCE');
   const ctx=this.current={stage:'预热',start:Date.now()};ctx.begin=ctx.start;
   lib.busy=true;
   const rows=base.rows;
@@ -170,9 +220,13 @@ class VoiceSpeed{
   try{
    if(!lib.installed('base'))
     return fail(lib.compute.platform==='win32'&&!lib.compute.exists(lib.windowsWorker())?'E_DLL':'E_MODEL');
-   const source=lib.reference;
-   base.source=lib.isMaleB(source)?'男声B':'自选男声';
-   const profile={engine:'base',reference:source.id,refText:source.refText};
+   const profile={engine:'base',reference:source.id,refText:editor?.refText??source.refText};
+   // Pass only validated fields through the same normalisation as the editor.
+   // IDs, paths, device, seed and priority are always chosen by the main process.
+   const {req,conversational}=lib.preparePreview({...profile,text:custom?editor.text:TEST_LINE,
+     cleanAudio:editor?.cleanAudio!==false});
+   const changed=()=>lib.compute.engine!==engine||lib.sourceFor(source.id)?.refText!==source.refText;
+   Object.assign(base,describe(lib,req));
    tick();
    const stopped=new Promise(resolve=>{ctx.stopWaiting=resolve});
    // Join an already scheduled startup warm-up. Never cancel it on behalf
@@ -188,19 +242,18 @@ class VoiceSpeed{
    await Promise.race([warm,stopped]);
    if(ctx.stop)throw Error(ctx.stop);
    if(lib.isLive?.()){ctx.stop='E_LIVE';throw Error(ctx.stop)}
-   if(lib.reference?.id!==source.id||lib.reference.refText!==source.refText){ctx.stop='E_CHANGED';throw Error(ctx.stop)}
-   const {text,seed}=lib.previewInput(TEST_LINE);
-   ctx.jobId=randomUUID();
-   const req={...lib.options(profile),text,seed,clean:true,id:ctx.jobId,healthTest:true};
+   if(changed()){ctx.stop='E_CHANGED';throw Error(ctx.stop)}
+   ctx.jobId=req.id;
+   req.healthTest=true;
    started=Date.now();ctx.start=started;ctx.stage='排队';
    sampleTimer=setTimeout(()=>{
     const name=lib.health.task(rows.at(-1)?.id)?.deviceName;
     if(name)this.sample(name,data=>{if(this.current===ctx)base.smi=data});
    },3000);
-   const audio=await lib.runSpeech(req,1,{timings:rows,progress:s=>{ctx.stage=stage(s);tick()}});
+   const audio=await lib.runSpeech(req,1,{conversational,timings:rows,progress:s=>{ctx.stage=stage(s);tick()}});
    const finished=Date.now();
    if(ctx.stop)error=ctx.stop;
-   else if(lib.compute.engine!==engine||lib.reference?.id!==source.id||lib.reference.refText!==source.refText)error='E_CHANGED';
+   else if(changed())error='E_CHANGED';
    else{
     const info=inspectWav(audio);
     if(!info.valid)error=info.reason==='silent'?'E_SILENT':'E_AUDIO';else seconds=info.seconds;

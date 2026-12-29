@@ -90,7 +90,7 @@ contextBridge.exposeInMainWorld('desktop', {
   getVoiceChannels: ()=>ipcRenderer.invoke('voice:channels'),
   getVoiceCompute: ()=>ipcRenderer.invoke('voice:compute'),
   selectVoiceGpuEngine: choice=>ipcRenderer.invoke('voice:gpu-engine',choice),
-  testVoiceSpeed: ()=>ipcRenderer.invoke('voice:speed-test'),
+  testVoiceSpeed: profile=>ipcRenderer.invoke('voice:speed-test',profile),
   cancelVoiceSpeed: ()=>ipcRenderer.invoke('voice:speed-cancel'),
   onVoiceSpeedProgress: cb=>ipcRenderer.on('voice:speed-progress',(_event,status)=>cb(status)),
   onVoiceCompute: cb=>ipcRenderer.on('voice:compute-changed',(_event,status)=>cb(status)),

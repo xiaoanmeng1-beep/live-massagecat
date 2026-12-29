@@ -5,6 +5,8 @@ const {VoiceLibrary,registerVoiceIpc}=require('../voice-library');
 const {VoiceHealth}=require('../voice-health');
 const {VoiceSpeed,report,errorCode,readSmi,TEST_LINE}=require('../voice-speed');
 const {VoiceCompute}=require('../voice-compute');
+const preset=require('../app/voice-defaults/female-A.json');
+const {femaleA,nativeReferenceId,excerpt}=require('../app/tts/windows-reference');
 function fixture(t){
  const root=wav.installedFolder('tc-speed-'),lib=new VoiceLibrary(root);
  lib.setReference(wav(root,'reference',4,152));lib.setReferenceText(lib.reference.id,'PRIVATE_REFERENCE_TEXT。');
@@ -46,6 +48,76 @@ test('one click follows the real preview path, including inspection; does not co
  const control=seen[1];seen.length=0;
  await lib.generate({text:TEST_LINE,engine:'base',reference:lib.reference.id});
  for(const field of ['text','refId','seed','refText','engine','computeMode','clean'])a.equal(control[field],seen[0][field],field);
+});
+test('Windows A: only the exact factory pair uses the calibrated context, shared by warm-up, editor and speed check',async t=>{
+ const {lib,seen,speed,bytes}=fixture(t);
+ // No production recording is required in the public tests.
+ const fake=wav(lib.root,'not-a',4,152);
+ lib.setReference(fake,'female');lib.setReferenceText(lib.female.id,preset.refText);
+ const p={engine:'base',text:'小可爱',reference:lib.female.id,refText:preset.refText,cleanAudio:false};
+ a.equal(lib.isFemaleA(lib.female),false);
+ a.equal(lib.options(p).refWindow,undefined);
+ a.throws(()=>excerpt(fs.readFileSync(fake),femaleA.refWindow),/不匹配/);
+ a.equal(femaleA.refWindow[0],preset.sha256);
+ lib.isFemaleA=src=>src===lib.female; // emulate that fingerprint only
+ const raw=lib.options({...p,refText:'自定义参考'});
+ a.equal(raw.refWindow,undefined);
+ a.equal(lib.options({...p,refText:''}).refWindow,undefined);
+ a.notEqual(nativeReferenceId(raw),nativeReferenceId(lib.options(p)));
+ a.equal(lib.options({engine:'base',reference:lib.reference.id}).refWindow,undefined);
+ lib.compute.platform='darwin';
+ a.equal(lib.options(p).refWindow,undefined);
+ lib.compute.platform='win32';
+ let event;lib.onProgress=r=>{if(r.measurement)event=r.measurement};
+ await lib.generate(p);
+ a.equal(seen.length,1,'profiling must not make a second take');
+ a.equal(seen[0].refText,femaleA.refText);
+ a.doesNotMatch(seen[0].refText,/你呢/);
+ a.equal(lib.femaleStore.source().refText,preset.refText);
+ a.equal(lib.state.draft.text,p.text);a.equal(lib.state.draft.voiceGender,'female');
+ a.equal(event.seconds,5.52);a.equal(event.attempts,1);
+ a.match(event.text,/生成试听稿.*女声A.*3字.*降噪关/);a.match(event.text,/已对齐参考/);
+ a.doesNotMatch(event.text,/小可爱|数学|PRIVATE|\.sqlite|RIFF/);
+ const original=lib.draftBytes;
+ const result=await speed.run({...p,seed:666,refId:'other',refDb:'SECRET',refWindow:[],computeMode:'cpu'});
+ a.ok(result.ok,result.text);a.equal(lib.draftBytes,original);
+ a.equal(seen.length,3);a.ok(seen[1].warm);a.equal(seen[1].refText,seen[0].refText);
+ for(const key of ['seed','text','refText','refId','refDb','refWindow','computeMode','clean'])
+  a.deepEqual(seen[0][key],seen[2][key],key);
+ a.notEqual(seen[0].id,seen[2].id);a.match(result.text,/当前稿测速.*女声A.*3字/);
+ a.doesNotMatch(result.text,/小可爱|数学|SECRET|PRIVATE/);
+ a.equal((await speed.run({...p,reference:'stale'})).code,'E_SOURCE');
+ a.equal((await speed.run({...p,text:'字'.repeat(301)})).code,'E_TEXT');
+ a.equal(seen.length,3);
+ lib.setReferenceText(lib.female.id,'改过的原话');
+ a.equal(lib.options(p).refWindow,undefined);
+});
+test('actual draft reports unplayed attempts including a native loop, quiet take and final success; failure keeps the previous draft',async t=>{
+ const {lib,seen}=fixture(t),p={engine:'base',reference:lib.reference.id,text:'我的测试昵称'};
+ const events=[];lib.onProgress=v=>events.push(v);
+ const run=lib.pool.run;
+ let n=0;
+ lib.pool.run=(req,...args)=>{
+  if(n++===0)throw Error('语音异常拖长，已丢弃（重复声码）');
+  return run(req,...args);
+ };
+ lib.inspectTake=async()=>n===2?{ok:false,reason:'没有清晰人声',db:-48.5}:{ok:true,db:-26};
+ await lib.generate(p);
+ const {measurement:m,stage}=events.at(-1);
+ a.equal(stage,'complete');a.equal(m.code,'RETRY');a.equal(m.attempts,3);
+ a.match(m.text,/#42 E_LOOP/);a.match(m.text,/#43 E_SILENT/);a.match(m.text,/原始响度-48.5/);
+ a.doesNotMatch(m.text,/PRIVATE|我的测试昵称|\.sqlite/);
+ a.match(m.diagnosis,/拖音.*过轻.*2 次/);
+ a.equal(seen.length,2);a.equal(lib.state.draft.seed,44);
+ const old=lib.draftBytes;
+ lib.pool.run=()=>{throw Error('语音异常拖长，已丢弃')};
+ await a.rejects(lib.generate(p),/重试两次/);
+ const failed=events.at(-1);
+ a.equal(failed.stage,'failed');a.equal(failed.measurement.code,'E_LOOP');a.equal(failed.measurement.attempts,3);
+ a.equal(failed.measurement.seconds,0);a.equal(lib.draftBytes,old);
+ lib.pool.run=run;lib.speed.previewReport=()=>{throw Error('diagnostic incident')};
+ await lib.generate(p);
+ a.equal(events.at(-1).stage,'complete');a.equal(lib.busy,false);
 });
 test('a retry is a new attempt, never the next viewer or a replay of old history',async t=>{
  const {lib,speed,seen}=fixture(t);
@@ -93,6 +165,18 @@ const sample={engine:'legacy',source:'男B',totalMs:12000,warmMs:2120,seconds:5.
  backend:'CUDA0',status:'complete',deviceName:'NVIDIA GeForce RTX 2070',spans:{queued:10,preparing:7,generating:11100,'chunk-start':31,'decode-compute':769},
  native:{diagnosticVersion:1,frames:69,batchLimit:1,talkerMs:1690,predictorMs:8350,flashAttention:1,gpuFreeMB:1511,gpuTotalMB:8192,referenceCacheHit:1}
 }}]};
+test('actual elapsed: warm-up overlap is part of queueing; saving, retry cost and warm-only benchmark are separate',()=>{
+ const s={...sample,mode:'preview',warmMs:0,overlap:5500,totalMs:6000,rows:[{seed:42,task:{
+  backend:'CUDA0',status:'complete',spans:{queued:5520,generating:450},native:{frames:11}}}]};
+ a.equal(report(s).code,'WARM');a.match(report(s).text,/已计入/);
+ a.equal(report({...s,overlap:0}).code,'Q');
+ const fast={seed:42,task:{backend:'CUDA0',status:'complete',native:{frames:12},spans:{generating:100}}};
+ a.equal(report({...s,rows:[fast],saveMs:5500}).code,'SAVE');
+ const retry=report({...s,rows:[{...fast,elapsedMs:2460,reason:'E_LOOP'},
+    {...fast,elapsedMs:1710,reason:'E_SILENT'},fast]});
+ a.match(retry.text,/拖音、无声或人声过轻重做 2 次，前面用了 4.17 秒/);
+ a.equal(retry.totalMs,6000);
+});
 test('old engine: sum chunk phase timings; batch=2 never makes up an attribution',()=>{
  const a1=report(sample);a.equal(a1.code,'G2');a.match(a1.text,/解码800/);a.match(a1.text,/旧版/);a.match(a1.text,/预热.*2120/);
  const b=structuredClone(sample);b.rows[0].task.native.batchLimit=2;b.rows[0].task.spans={generating:11900};

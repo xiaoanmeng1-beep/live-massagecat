@@ -356,8 +356,13 @@ class VoiceLibrary{
     const src=p.reference?this.sourceFor(p.reference):this.reference;
     if(p.reference&&!src)throw Error('参考录音已更换');
     if(!src)throw Error('请先在声音来源选择参考 WAV');
-    return {engine,refDb:src===this.female?this.femaleStore.file:this.store.file,refId:src.id,
-      refText:clean(p.refText??src.refText,400)||(this.isMaleB(src)?src.refText:''),
+    const refText=clean(p.refText??src.refText,400)||(this.isMaleB(src)?src.refText:'');
+    // Warm-up, manual drafts, tests and live speech must condition on the
+    // same waveform/text pair. Leave edited transcripts and custom WAVs alone.
+    const align=this.compute?.platform==='win32'&&src===this.female&&
+      src.refText===femalePreset.refText&&refText===femalePreset.refText&&this.isFemaleA(src);
+    return {engine,refDb:src===this.female?this.femaleStore.file:this.store.file,refId:src.id,refText,
+      ...(align?require('./app/tts/windows-reference').femaleA:{}),
       ...(process.platform==='win32'?{computeMode:this.compute.mode}:{})};
   }
   // VoxCPM2 supports inline delivery cues. Native Qwen reads them aloud.
@@ -377,6 +382,11 @@ class VoiceLibrary{
     if(!src||src!==this.reference||digest(src.refText||'')!==maleB.text)return false;
     if(this.guideSource?.id!==src.id)this.guideSource={id:src.id,sha:digest(this.referenceAudio(src.id))};
     return this.guideSource.sha===maleB.source;
+  }
+  isFemaleA(src){
+    if(!src||src!==this.female)return false;
+    if(this.femaleFingerprint?.id!==src.id)this.femaleFingerprint={id:src.id,sha:digest(this.referenceAudio(src.id))};
+    return this.femaleFingerprint.sha===femalePreset.sha256;
   }
   maleGuideFor(req,body=true){
     const src=this.reference;
@@ -448,7 +458,7 @@ class VoiceLibrary{
         const delivery=input.maleProsody==='single-v1'?this.windowsProsody:null;
         delivery?.start();
         const take={...input,id:job.active,seed};
-        const timing=job.timings?{id:job.active,seed,postMs:0,checkMs:0}:null;
+        const timing=job.timings?{id:job.active,seed,started:Date.now(),postMs:0,checkMs:0}:null;
         if(timing)job.timings.push(timing);
         if(stalled&&job.verbatim){
           // Keep reference conditioning. Change prosodic boundaries only, never split a take.
@@ -480,8 +490,13 @@ class VoiceLibrary{
         finally{if(job.timings?.length)job.timings.at(-1).checkMs=Date.now()-start}
       }
       if(expired())return null;
+      if(job.timings?.length){
+        const row=job.timings.at(-1);
+        row.elapsedMs=Date.now()-row.started;
+        if(Number.isFinite(result.db))row.db=result.db;
+        if(!result.ok)row.reason=require('./voice-speed').errorCode(result.reason);
+      }
       if(result.ok)return {bytes,seed};
-      if(job.timings?.length)job.timings.at(-1).reason=require('./voice-speed').errorCode(result.reason);
       if(result.reason==='语音持续哼鸣')stalled=true;
       const retry=attempt<2;
       this.pool.log?.(retry?'语音异常，换种子重试':'语音连续异常，已丢弃',{seed,...result});
@@ -605,9 +620,9 @@ class VoiceLibrary{
   previewInput(text){
     return speechText.generationInput(text,'body',null,s=>this.store.hasVehiclePrefix(s),undefined,true,this.store.knownVehicleNames?.());
   }
-  async generate({text,style,engine='design',reference,refText,cleanAudio=true}={}){
+  preparePreview({text,style,engine='design',reference,refText,cleanAudio=true}={}){
     if(!['design','base'].includes(engine))throw Error('未知的生成模型');
-    if(this.busy)throw Error('正在生成上一条语音');if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
+    if(!this.installed(engine))throw Error('此机未安装所选的生成引擎，可直接播放已有话术或导入 WAV');
     text=clean(text,300);if(!text)throw Error('请填写 300 字以内的目标话术');
     const {text:spokenText,seed}=this.previewInput(text);if(!spokenText)throw Error('请填写可朗读的文字');
     if(engine==='base'){
@@ -620,23 +635,47 @@ class VoiceLibrary{
     }else{
       style=clean(style,400);if(!style)throw Error('请填写 400 字以内的语气提示词');
     }
-    const clip=randomUUID();
+    const req={...this.options({engine,style,reference,refText}),id:randomUUID(),text:spokenText,seed,clean:!!cleanAudio};
+    return {text,style,refText,req,conversational:engine==='base'&&reference===this.female?.id};
+  }
+  async generate(p){
+    if(this.busy)throw Error('正在生成上一条语音');
+    const started=Date.now();
+    const {text,style,refText,req,conversational}=this.preparePreview(p);
+    const {id:clip,text:spokenText,engine,refId:reference}=req;
+    const timings=this.speed?[]:undefined;
+    const pendingWarm=this.warming?.id;
+    let saveStarted,watch;
+    const finish=(stage,error)=>{
+      // Measure this take, including queueing, retries and saving. Diagnostics
+      // must never turn a valid draft into an error, or obscure a real error.
+      if(timings&&stage!=='cancelled'){
+        const end=Date.now();
+        try{this.job.measurement=this.speed.previewReport(req,timings,end-started,error,pendingWarm,
+          saveStarted?end-saveStarted:0,watch?.smi)}catch{}
+      }
+      this.publish(stage);
+    };
     this.redub?.interrupt();
     this.busy=true;
-    this.job={id:clip,stage:'queued',started:Date.now(),tokens:0};this.publish('queued');
+    this.job={id:clip,stage:'queued',started,tokens:0};this.publish('queued');
     try{
-      const req={...this.options({engine,style,reference,refText}),id:clip,text:spokenText,seed,clean:!!cleanAudio};
-      const bytes=await this.runSpeech(req,1,{conversational:engine==='base'&&reference===this.female?.id,
-        progress:(s,n)=>this.publish(s,n)});
+      watch=this.speed?.watchPreview?.(timings);
+      const bytes=await this.runSpeech(req,1,{conversational,timings,progress:(s,n)=>{
+        if(timings?.length)this.job.attempt=timings.length;
+        this.publish(s,n);
+      }});
       if(this.job.stage==='cancelling')throw Error('已取消');
       if(!bytes||bytes.length<=44)throw Error('引擎未返回有效音频');
       const mode=engine==='base'?(req.usedGuide||refText&&!this.useF(req)?'transcript':'audio-only'):'design';
+      saveStarted=Date.now();
       this.commit({...this.state,draft:{clip,text,spokenText,style,seed:req.seed,engine,voiceGender:reference===this.female?.id?'female':'male',mode}});
       this.draftBytes=bytes;
-      this.publish('complete');
-      return this.snapshot();
-    }catch(e){if(this.job.stage==='cancelling'){this.publish('cancelled');return {cancelled:true}}this.publish('failed');throw e}
-    finally{this.job=null;this.busy=false}
+      const next=this.snapshot();
+      finish('complete');
+      return next;
+    }catch(e){if(this.job.stage==='cancelling'){finish('cancelled');return {cancelled:true}}finish('failed',e);throw e}
+    finally{watch?.close();this.job=null;this.busy=false}
   }
   import(file,scene,reason){
     if(this.busy)throw Error('请等当前生成完成');
@@ -657,8 +696,8 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
     if(!window()||event.sender!==window().webContents||event.senderFrame!==event.sender.mainFrame)throw Error('仅支持主窗口');
     return fn(arg);
   });
-  // No automatic test synthesis. The Windows speed button takes no user
-  // supplied text, commands, engine paths, job IDs or file names.
+  // No automatic test synthesis. A manual test uses the same validated
+  // editor fields as generate(), never raw worker requests or paths.
   handle('channels',()=>library.pool.channelStatus());
   if(library.compute){
     handle('compute',()=>library.compute.state());
@@ -669,7 +708,7 @@ function registerVoiceIpc(ipc,library,window,dialog,log=()=>{},onQuoteTrace=()=>
       };
       library.speed=new (require('./voice-speed').VoiceSpeed)(library,{notify});
       handle('gpu-engine',choice=>library.compute.selectEngine(choice));
-      handle('speed-test',()=>library.speed.run());
+      handle('speed-test',p=>library.speed.run(p));
       handle('speed-cancel',()=>library.speed.cancel());
     }
     library.compute.onChange=status=>{const win=window();if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('voice:compute-changed',status)};

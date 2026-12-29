@@ -154,14 +154,14 @@
   }
   const note=s=>{el('Note').textContent=s};
   let job=null,progressEvents=0;
-  const stages={queued:'排队等待（含模型预热）',waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',checking:'检查音色',retrying:'音色异常，正在重新生成',cancelling:'正在取消'};
+  const stages={queued:'排队等待（含模型预热）',waiting:'先生成直播报价，随后继续试听',loading:'加载模型',preparing:'准备声音',generating:'正在合成',finishing:'整理试听音频',checking:'检查音色',retrying:'语音异常，正在重新生成',cancelling:'正在取消'};
   function drawJob(){
     el('Job').hidden=!job;if(!job)return;
     const stage=job.stage,secs=Math.max(0,Math.floor((Date.now()-job.started)/1000));
     const n={loading:1,preparing:2,generating:3,finishing:4}[stage];
     if(n)el('JobBar').value=n;else el('JobBar').removeAttribute('value');
     const step=n?n+'/4 · ':'';
-    el('JobText').textContent=step+(stages[stage]||'处理中')+
+    el('JobText').textContent=(job.attempt>1?'第 '+job.attempt+' 次 · ':'')+step+(stages[stage]||'处理中')+
       (stage==='generating'?' · 已合成约 '+(job.tokens/12.5).toFixed(1)+' 秒音频':'')+' · 已用 '+secs+' 秒';
     el('Cancel').disabled=stage==='cancelling';
   }
@@ -187,7 +187,10 @@
   const base=()=>el('Model').value==='base';
   if(['base','design'].includes(prefs.engine))el('Model').value=prefs.engine;
   el('Model').onchange=()=>{prefs.engine=el('Model').value;save();note('');render();warm()};
-  window.addEventListener('voice-gpu-switched',()=>{warmState='';warm(true)});
+  // When not live, preheat what the Windows operator is going to audition.
+  // The automatic broadcast still preheats the male quote profile.
+  function warmSelected(){warm(player.auto||!base()||api.audioDriver?.platform!=='win32'||!chosen())}
+  window.addEventListener('voice-gpu-switched',()=>{warmState='';warmSelected()});
   panel.addEventListener('toggle',()=>{if(panel.open&&!player.auto)warm()});
   el('Gender').value=prefs.manualVoiceGender==='female'?'female':'male';
   el('Gender').onchange=()=>{prefs.manualVoiceGender=gender();save();el('RefText').value=chosen()?.refText||'';note('');warmState='';render();warm()};
@@ -424,11 +427,12 @@
     try{library=await api.editVoice({scene,op,row,[op]:value});return true}
     finally{busy=false;render()}
   }
-  el('Generate').onclick=window.ButtonLoading.wrap(()=>{const p=base()
-    ?{engine:'base',text:el('Text').value,refText:el('RefText').value,reference:chosen()?.id}
-    :{engine:'design',style:el('Style').value,text:el('Text').value};
-    p.cleanAudio=el('Clean').checked;
-    return work('generate',()=>api.generateVoice(p),'新试听稿已就绪，尚未加入任何场景。')});
+  const previewInput=()=>({...(base()
+    ?{engine:'base',refText:el('RefText').value,reference:chosen()?.id}
+    :{engine:'design',style:el('Style').value}),text:el('Text').value,cleanAudio:el('Clean').checked});
+  window.getVoicePreviewInput=previewInput;
+  el('Generate').onclick=window.ButtonLoading.wrap(()=>
+    work('generate',()=>api.generateVoice(previewInput()),'新试听稿已就绪，尚未加入任何场景。'));
   el('Import').onclick=window.ButtonLoading.wrap(()=>work('import',()=>api.importVoice(),'录音已导入试听区。'));
   el('Export').onclick=window.ButtonLoading.wrap(async()=>{
     if(busy||!library?.draft)return;
@@ -470,5 +474,5 @@
     }
     if(!prefs.templates&&state.quoteTemplates?.length){const ed=panel.querySelector('[data-bank=quote] textarea');if(ed)ed.value=currentTemplates().join('\n')}
     el('RefText').value=chosen()?.refText||'';
-    render();warm(true)}).catch(e=>note('语音库读取失败：'+e.message));
+    render();warmSelected()}).catch(e=>note('语音库读取失败：'+e.message));
 })();

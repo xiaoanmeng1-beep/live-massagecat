@@ -438,6 +438,13 @@
           <label><input id="voiceClean" type="checkbox" checked> 减轻底噪和高频刺耳声</label>
           <div class="voice-actions"><button id="voiceGenerate" type="button" disabled>生成试听稿</button><button id="voiceImport" type="button">导入 WAV</button><button id="voiceExport" type="button" title="将当前试听稿另存为 WAV 文件" disabled>导出 WAV</button></div>
           <div id="voiceJob" hidden><progress id="voiceJobBar" aria-label="语音生成阶段" max="4"></progress><span id="voiceJobText" role="status"></span><button type="button" id="voiceCancel">取消生成</button></div>
+          <aside id="voicePreviewTiming" hidden>
+            <span id="voicePreviewSummary" role="status"></span>
+            <button id="voicePreviewCopy" type="button">复制诊断</button>
+            <details><summary>最近生成记录</summary>
+              <textarea id="voicePreviewReport" readonly rows="6" aria-label="试听稿生成记录"></textarea>
+            </details>
+          </aside>
           <div id="voiceEngine"></div>
           <div id="voiceDraft" hidden><strong>当前试听稿</strong><p id="voiceDraftText"></p><div id="voiceDraftSlot"></div><div class="voice-file-to"><span>把这条加入</span><div class="voice-actions" id="voiceDraftTargets"></div></div></div>
         </fieldset>

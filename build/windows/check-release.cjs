@@ -28,12 +28,15 @@ module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
  assert(read('app/index.html').includes('卡片透明度'));
  // Check the assembled renderer, preload, native dispatcher and BOTH DLLs,
  // not just the JS tree. A stale selector or loader makes a comparison fake.
- for(const id of ['voiceGpuEngine','voiceSpeedTest','voiceSpeedCopy'])
+ for(const id of ['voiceGpuEngine','voiceSpeedTest','voiceSpeedCopy','voicePreviewTiming','voicePreviewCopy','voicePreviewReport'])
   assert(read('app/index.html').includes('id="'+id+'"'),'缺少测速入口 '+id);
  for(const method of ['selectVoiceGpuEngine','testVoiceSpeed','cancelVoiceSpeed','onVoiceSpeedProgress']){
   assert(read('preload.js').includes(method)&&read('app/voice-compute-view.js').includes(method),'缺少显卡接口 '+method);
  }
  assert(read('voice-speed.js').includes('class VoiceSpeed'));
+ assert(read('voice-library.js').includes('this.speed.previewReport('));
+ assert(read('app/voice-compute-view.js').includes('voice-preview-timings-v1'));
+ assert(read('app/tts/windows-reference.js').includes(JSON.parse(read('app/voice-defaults/female-A.json')).sha256));
  assert(read('voice-library.js').includes("handle('speed-test'"));
  const path=require('node:path'),win=path.join(path.dirname(file),'voice-win');
  const loader=fs.readFileSync(win+'/valuation-voice.exe');
