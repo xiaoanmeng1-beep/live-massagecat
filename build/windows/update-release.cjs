@@ -1,6 +1,6 @@
 'use strict';
 // Build a public program-only payload, never from the private bootstrap installer.
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{execFileSync}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../..'),dist=path.join(root,'dist'),work=path.join(dist,'windows-work');
 const run=(cmd,args,env={})=>execFileSync(cmd,args,{cwd:root,stdio:'inherit',env:{...process.env,...env}});
 run(process.execPath,[path.join(__dirname,'build-voice.cjs')]);
@@ -31,5 +31,6 @@ run(process.env.MAKENSIS||path.join(nsis,'bin/makensis'),['-V2','-INPUTCHARSET',
   '-DPROGRAM='+program,'-DICON='+path.join(root,'build/icon.ico'),'-DMOVES='+list,...defines,path.join(__dirname,'update.nsi')],
   {NSISDIR:process.env.NSISDIR||path.join(nsis,'share/nsis')});
 verify(setup);
-(async()=>{const h=crypto.createHash('sha256');for await(const b of fs.createReadStream(setup))h.update(b);
-fs.writeFileSync(setup+'.sha256',h.digest('hex')+'  '+path.basename(setup)+'\n');console.log('更新包：',setup);})().catch(e=>{console.error(e);process.exitCode=1;});
+require('./update-index.cjs').writeIndex(setup).then(()=>{
+  console.log('发布附件：',setup,setup+'.sha256',setup+'.blockmap');
+}).catch(e=>{console.error(e);process.exitCode=1});

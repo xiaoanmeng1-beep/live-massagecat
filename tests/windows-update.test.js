@@ -94,20 +94,21 @@ test('GitHub 完全断开：国内清单、下载、同源续传、核验和显�
     calls.push([url,o.headers.Range]);
     assert.equal(o.credentials,'omit');assert.equal(o.cache,'no-store');assert.ok(o.signal);
     if(url===CNB_FEED)return Response.json(signed());
+    if(url===API)throw Error('GitHub 离线');
     assert.equal(url,cnbFile);
     return o.headers.Range?tail(8):cut(8);
   };
-  await u.check();assert.equal(u.state.phase,'available');assert.deepEqual(calls,[[CNB_FEED,undefined]]);
+  await u.check();assert.equal(u.state.phase,'available');assert.deepEqual(calls,[[CNB_FEED,undefined],[API,undefined]]);
   await u.fetchPackage();
-  assert.deepEqual(calls,[[CNB_FEED,undefined],[cnbFile,undefined],[cnbFile,'bytes=8-']]);
+  assert.deepEqual(calls,[[CNB_FEED,undefined],[API,undefined],[cnbFile,undefined],[cnbFile,'bytes=8-']]);
   assert.equal(u.state.phase,'ready');assert.deepEqual(await fs.readFile(u.file),data);
   assert(!events.includes('spawn'));assert(!events.includes('quit'));
   await u.apply();assert.deepEqual(events.slice(-2),['spawn','quit']);
 });
-test('国内已是当前版本、不降级、手动跳过和重启续传都不访问 GitHub',async t=>{
+test('独立国内源验收：已是当前版本、不降级、手动跳过和重启续传都不访问 GitHub',async t=>{
   const {dir}=await fixture(t),calls=[];
   await fs.writeFile(path.join(dir,part),data.subarray(0,7));
-  const get=(current,skip='')=>new WindowsUpdater({dir,publicKey:pair.publicKey,current,getSkip:()=>skip,request:async(url,{headers})=>{
+  const get=(current,skip='')=>new WindowsUpdater({dir,domesticOnly:true,publicKey:pair.publicKey,current,getSkip:()=>skip,request:async(url,{headers})=>{
     calls.push(url);
     if(url===CNB_FEED)return Response.json(signed());
     assert.equal(url,cnbFile);assert.equal(headers.Range,'bytes=7-');return tail(7);
@@ -124,12 +125,13 @@ test('国内下载中断且第二次请求不可达，GitHub 使用同一清单�
   u.request=async(url,{headers})=>{
     calls.push([url,headers.Range]);
     if(url===CNB_FEED)return Response.json(signed());
+    if(url===API)return missing();
     if(url===cnbFile&&headers.Range)throw Error('网络中断');
     if(url===cnbFile)return cut(5);
     assert.equal(url,assetAPI);return tail(5);
   };
   await u.check();await u.fetchPackage();assert.equal(u.state.phase,'ready');
-  assert.deepEqual(calls,[[CNB_FEED,undefined],[cnbFile,undefined],[cnbFile,'bytes=5-'],[assetAPI,'bytes=5-']]);
+  assert.deepEqual(calls,[[CNB_FEED,undefined],[API,undefined],[cnbFile,undefined],[cnbFile,'bytes=5-'],[assetAPI,'bytes=5-']]);
 });
 test('签名篡改、登录页、超时、超长清单均走已有独立 GitHub 路径，双路失败不误报最新版',async t=>{
   const {u,events}=await fixture(t);

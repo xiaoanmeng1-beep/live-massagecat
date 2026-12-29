@@ -1,6 +1,6 @@
 {
   "name": "used-car-valuation",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "private": true,
   "description": "macOS used-car purchase price estimator",
   "main": "main.js",
@@ -39,6 +39,8 @@
       "feishu-worker.js",
       "windows-quit.js",
       "windows-update.js",
+      "windows-blockmap.js",
+      "windows-transfer.js",
       "audio-driver.js",
       "data-store.js",
       "failure-export.js",

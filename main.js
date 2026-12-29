@@ -209,9 +209,12 @@ function quoteProgress(event,stage,reason){
 function quoteMiss(event,result,lookupUnresolved=false){
   if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
   const {id,name,room,userId}=event;
-  if(result.technicalFailure){
-    quoteProgress(event,'估价失败',result.code);
-    emitLog('直播认车未完成，不播补资料',{id,code:result.code});
+  // Never treat an unstarted model lookup as a request for viewer details.
+  // A known series with an incompatible explicit trim is handled locally.
+  if(result.technicalFailure||(event.autoAtReceipt&&canIdentify(result)&&!result.trimMismatch&&!lookupUnresolved)){
+    const code=result.technicalFailure?result.code:'MODEL_LOOKUP_UNAVAILABLE';
+    quoteProgress(event,'估价失败',code);
+    emitLog('直播认车未完成，不播补资料',{id,code});
     return;
   }
   if(result.ignored){
@@ -250,8 +253,12 @@ async function providerMiss(job,code,retry){
   const result=await modelRecovery.resolve(event,miss,retry);
   if(result.ok)return;
   douyinDM?.quoteFailed(job);
-  if(result.modelConfirmed)quoteProgress(event,'估价失败',code);
-  else quoteMiss(event,result,true);
+  // This comment already had a verified local SKU. A provider miss (even
+  // if the second lookup is inconclusive) isn't missing viewer information.
+  liveCommentContext?.clearDetail(event.intent?.ref,event.id);
+  if(result.cancelled)return;
+  if(result.ignored||result.technicalFailure)quoteMiss(event,result);
+  else quoteProgress(event,'估价失败',code);
 }
 
 function handleDouyinComment(comment) {
@@ -321,8 +328,11 @@ function handleDouyinComment(comment) {
       quoteMiss(event,parsed);
     }else if(canIdentify(parsed)&&modelRecovery&&audioActive){
       void modelRecovery.resolve(event,parsed,job=>attemptLiveMatch(()=>({ok:true,job}),board,event,admitted))
-        .then(result=>quoteMiss(event,result,true))
-        .catch(e=>emitLog('处理未识别车型失败',{id,message:e.message}));
+        .then(result=>{if(!result.ok)quoteMiss(event,result,true);})
+        .catch(e=>{
+          emitLog('处理未识别车型失败',{id,message:e.message});
+          quoteProgress(event,'估价失败','MODEL_LOOKUP_FAILED');
+        });
     }else quoteMiss(event,parsed);
   } catch (e) { voiceCue('quoteState',comment.room,{id,stage:'估价失败'});emitLog('处理直播评论或写入未入队记录失败', { id, message:e.message }); }
   emitLog('收到抖音直播评论', {

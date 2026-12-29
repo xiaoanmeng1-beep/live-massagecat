@@ -81,6 +81,6 @@ test('同一豆包会话：面板和已答保存原文，合成时才补一次�
   }
   assert.equal(f.sent.length,samples.length+1);
   assert.equal(f.sent.filter(r=>r.prompt===DEFAULT_INITIAL_PROMPT).length,1);
-  assert.equal(results.filter(r=>r.requestPrompt.includes(recapLabel)).length,2);
+  assert.equal(results.filter(r=>r.requestPrompt.includes(recapLabel)).length,1);
   assert.equal(jobs.length,samples.length);
 });

@@ -66,7 +66,9 @@ test('原文允许多余空格，东风580须由目录确认，拒绝其他车�
       .then(result=>{finished=true;return result});
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(finished,false);
-    complete({ok,hint});
+    // identifyModel returns MODEL_UNKNOWN for a verified empty {} reply.
+    // A failed request with no status is a technical error, not that reply.
+    complete(ok?{ok,hint}:{ok,code:'MODEL_UNKNOWN'});
     const result=await pending;
     assert.equal(result.ok,ok);
     if(!ok)assert.equal(result.code,failure.code);

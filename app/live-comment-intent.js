@@ -111,7 +111,7 @@ function classify(r){
  const strongBackref=/刚才|上(?:一)?条|我说的是|不是.{0,12}(?:是|而是)|说错|打错|听错|看错|没听清|没听到|再说(?:一|说|下)|重新说|你说的|你说.*吗|刚刚.*(?:说|问|报|那台)/u.test(t);
  if(r.parserMatched&&comparesScrap(t))return {...answer(1,'卖车与报废比较，先估收车价'),saleVsScrap:true};
  if(r.vehicleComparison)return {...answer(2,'多车比较，直接回答选择问题，不单报其中一辆'),vehicleComparison:true};
- if(r.familyIncomplete&&!consult&&(price||y||m))return answer(1,'有车型代号，车系待核对');
+ if(r.familyIncomplete&&!consult&&(price||y||m||r.badgeOnly))return answer(1,'有车型代号，车系待核对');
  // "刚才没听见" is a courtesy aside when a self-contained valuation
  // precedes it. A bare repeat request or a correction still needs context.
  const missedPrice=r.parserMatched&&(y||m)&&price&&!consult&&/没听(?:清|到|见)|没听上/u.test(t);
@@ -199,7 +199,7 @@ return (event,parsed={})=>{
    ||/(?:推荐|建议|应该)(?:买|选)?哪[辆个台款]|(?:和|跟|与|还是|对比|或者|都是).{1,32}[哪那][个台辆款]更?(?:好|合适|值得|划算|靠谱)/u.test(norm(text))
    ||/(?:万|w)(?:左右|以内|以下)?(?:二手)?买.{1,20}还是(?!卖|报废|收|贵|便宜)/u.test(norm(text));
  const intent=classify({id:event.id,text,series:parsed.job?.seriesName||'',parserMatched:parsed.ok===true,
-  vehicleComparison,familyIncomplete:parsed.familyIncomplete,parserCode:parsed.code||(parsed.ok?'MATCHED':''),parserReason:parsed.reason||''});
+  vehicleComparison,familyIncomplete:parsed.familyIncomplete,badgeOnly:parsed.badgeOnly,parserCode:parsed.code||(parsed.ok?'MATCHED':''),parserReason:parsed.reason||''});
  const q=norm(text);
  if(/上门|可以收(?:车)?吗|能收(?:车)?吗|能不能收|收不收|收车吗/u.test(q)&&(/外地|外省|省外|异地|跨省|全国|周边|本地|省内/u.test(q)||regions.some(s=>q.includes(s))))
    return {...intent,areaVisit:true};

@@ -14,7 +14,7 @@ function powerOf(row,family=row){
   if(size?.[2]==='l'&&/gtdi\s*\d{3}(?!\d)/.test(text))boost='t';
   // e.g. 330TSI, 35 TFSI, 220TURBO, xDrive28i and C 200 L. Match
   // the trim before considering a plain number (NX 260, RX 450h).
-  const badge=text.match(/(?<![\d.])(\d{2,3})\s*(?:tfsi|tsi|thp|turbo|tdi|t)(?![a-z\d])/i)?.[1]
+  const badge=text.match(/(?<![\d.])(\d{2,3})\s*(?:tfsi|tsi|thp|turbo|tgdi|tdi|t)(?![a-z\d])/i)?.[1]
     ||text.match(/(?:[xs]drive|ecoboost|gtdi)\s*(\d{2,3})(?!\d)/)?.[1]
     ||text.match(/(?<![a-z\d])([tb]\d)(?![a-z\d])/i)?.[1]
     ||Array.from(text.matchAll(/(?<![\d.])(\d{3})(?:\s*(?:li|il|hi|ie|[ldieh]))?(?![a-z\d.]|\s*(?:座|万|公里|马力|周年|牛米|伏))/g)).at(-1)?.[1];

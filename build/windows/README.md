@@ -1,12 +1,14 @@
 # 自用 Windows x64 安装包
 
-## 1.2.5 国内应用内更新
+## Windows 增量更新（腾讯 CNB + GitHub）
 
-- 正式版先匿名读取腾讯 CNB 的 twocatprice/windows-updates 仓库 main 分支 latest.json。客户端内置 Ed25519 公钥，只使用验签后的版本、长度、SHA-256、发行说明和 GitHub 附件号；地址由固定仓库和版本号拼出。CNB 清单出错时回退原 GitHub Releases API。下载先走国内，断流自动重试一次，再回退 GitHub。新旧线路共用按版本和 SHA-256 隔离的断点。验证完成后仍需手动确认安装。
-- 1.2.4 及更早的客户端还不认识 CNB，首次可在国内 Release 下载 Update EXE，退出程序后运行一次。**只发 Update、校验文件及签名清单，不发 Setup、源码、个人库或私钥。** 国内仓库保持公开以便免登录下载，不绑定预算或付费服务，不在云端打包。
+- 并行检查腾讯 CNB 的 twocatprice/windows-updates 仓库 main 分支 latest.json（Ed25519 验签）及 GitHub 正式 Release，取可验证的较新版本。同版本大小或 SHA-256 冲突则停止。两个源同步时优先国内，断流可换源。下载按版本和完整包 SHA-256 隔离，支持旧 .part 连续断点及新的多段断点。只有用户已开始且未跳过的下载会自动续传，验证完仍需手动确认安装。
+- 首次装新版更新器仍由旧程序下载完整包。之后 data/updates 保留当前版本的一个 Update EXE，更新时只下载变动块；没有缓存、索引不可用或复用不足则下载整包。支持 Range 时最多 4 路并行，否则单路下载。速度和剩余时间只计算网络传输，不含本地拼接、校验与安装。索引只作提示，最终文件及启动安装前都要校验完整 SHA-256。
+- 两端用同一个构建，上传 **Update EXE、同名 .exe.sha256 和 .exe.blockmap** 三个附件。CNB 另有向下兼容的签名清单。不要向更新仓库上传 Setup、源码、个人库或私钥。国内仓库保持公开以便免登录下载，不绑定预算或付费服务，不在云端打包。
 - 发行机签名私钥只留在本机应用支持目录的 2CatPrice Release 下，单独妥善备份。首次使用 init 生成的公钥需与已嵌入客户端的一致；换机应迁移原签名密钥，不能直接换一把新密钥。任何发布命令均在已核实的干净发行提交中运行。
-- 先构建并检查 Windows Update，将 EXE 和同名 .sha256 传到对应的 GitHub 草稿，用包含完整 assets、digest、id 的 GitHub Release 响应保存为本机发行元数据。仅在发行进程配置了限该国内仓库代码和版本读写的 CNB_TOKEN 时，运行 node build/windows/cnb-mirror.cjs /path/to/github-release.json，同步新版本、匿名回读整包，再更新清单。脚本不会开通预算、创建密钥、修改仓库可见性或自动清理历史版本。
-- 无令牌时，在发行机运行 node build/windows/cnb-manifest.cjs sign /path/to/github-release.json。通过 CNB 网页发布同版本标签 vX.Y.Z，只上传上述两个文件。先运行 node build/windows/cnb-manifest.cjs verify-file 验证国内整包，再将 dist/latest.json 原样提交到国内仓库 main 分支根目录，执行 node build/windows/cnb-manifest.cjs verify。这两个验证使用空缓存且禁止 GitHub 回退。核对两端同一份包后，再将 GitHub 草稿标记为正式最新版本供旧版升级。
+- 先构建并检查 Windows Update，将三个附件传到对应的 GitHub 草稿，用包含完整 assets、digest、id 的 GitHub Release 响应保存为本机发行元数据。仅在发行进程配置了限该国内仓库代码和版本读写的 CNB_TOKEN 时，运行 `node build/windows/cnb-mirror.cjs /path/to/github-release.json`。同步后匿名回读一次整包和索引，成功才更新清单，然后只复核公开清单。脚本不会开通预算、创建密钥、修改仓库可见性或自动清理历史版本。
+- 无令牌时，在发行机运行 `node build/windows/cnb-manifest.cjs sign /path/to/github-release.json`。通过 CNB 网页发布同版本标签 vX.Y.Z，只上传上述三个文件。先运行 `node build/windows/cnb-manifest.cjs verify-file` 验证国内整包和索引，再将 dist/latest.json 原样提交到国内仓库 main 分支根目录，执行 `node build/windows/cnb-manifest.cjs verify`。这两个验证使用空缓存且禁止 GitHub 回退。正常流程核对两端后发布 GitHub latest；也支持 GitHub 先发布再同步，但仅查国内清单的旧版可能要等清单更新。
+- 离线复测：`node scripts/check-windows-delta.cjs <旧版Update.exe> <新版Update.exe>`，使用两个标准文件名的公用更新包和本机 HTTP 服务，输出实际请求字节、峰值并发和整包摘要。不安装、不发布、不访问真实账户。
 
 ## 0.2.12 顶栏修复（已有安装）
 
@@ -96,9 +98,9 @@ G6400 等旧 CPU：退出旧安装器，运行 **0.2.3 或更新的完整 Setup*
 ## Windows 应用内更新（从 0.2.2 开始）
 
 - 直播机首次升级：退出旧程序，运行个人完整包 `2CatPrice-Setup-0.2.3-win-x64.exe`，安装到原目录。以后启动时和运行中每 4 小时检查 GitHub 正式 Release，只提示按钮，不自动退出。右下角可随时手动检查；跳过仅隐藏该版本提醒，不影响手动安装。
-- 发布下一版：同步修改 package.json 和 package-lock.json 的版本（例如 0.2.3）。在已准备好的 Windows 交叉构建环境运行 `npm run build:win:update`。用对应标签（如 v0.2.3）在 xiaoanmeng1-beep/live-massagecat 建立草稿 Release，填写更新说明，上传 **2CatPrice-Update-0.2.3-win-x64.exe**（可同时附 .sha256），最后发布为 latest 正式版。推送源码或只打 tag 不触发客户端更新。不要上传个人 Setup 安装包。
+- 发布下一版：同步修改 package.json 和 package-lock.json 的版本。在已准备好的 Windows 交叉构建环境运行 `npm run build:win:update`。用对应标签 vX.Y.Z 在 xiaoanmeng1-beep/live-massagecat 建立草稿 Release，填写更新说明，按顶部说明上传三个附件并同步国内源。推送源码或只打 tag 不触发客户端更新。不要上传个人 Setup 安装包。
 - 更新包保留旧安装目录中 data 和 resources/defaults，不带个人安装数据，不重新下载语音模型。更新器先将已验证的 cuBLAS 复制到新版临时目录；文件缺失或校验不符才下载。全部就绪后才替换原程序，下载失败可重试或取消。它面向已安装的 Windows x64 实例，不是首次安装包。若未来版本变更模型或初始数据库格式，需要另加兼容迁移。
-- 版本、说明、精确文件名、大小和 SHA-256 都取自固定仓库的 GitHub Release API。缺少摘要或校验不一致时不运行安装器；说明只按文本展示。此 SHA-256 校验不是 Windows Authenticode 签名。当前项目分发未作代码签名。
+- 版本、说明、精确文件名、大小和 SHA-256 由固定仓库的 GitHub Release API 或验签后的国内清单确定。缺少摘要或校验不一致时不运行安装器；说明只按文本展示。此 SHA-256 校验不是 Windows Authenticode 签名。当前项目分发未作代码签名。
 - 应用只在“重启并安装”后退出。更新器等旧进程退出，在原目录暂存程序并替换，文件占用等常规替换错误会尝试回滚，安装成功后重开应用。建议在 Windows 普通用户、含空格/中文路径下，用两个不同版本实际验证下载、退出、替换、重启及数据保留后再正式发布。
 
 ## 0.2.4 语音健康检查

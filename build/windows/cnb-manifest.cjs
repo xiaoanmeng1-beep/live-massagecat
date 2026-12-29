@@ -2,6 +2,8 @@
 // Release workstation only. The application contains the public key, never the
 // signing key, an API token, a Git credential or a publisher's account data.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {verifyIndex}=require('./update-index.cjs');
+const {MAX_INDEX}=require('../../windows-blockmap');
 const privateDir=path.join(os.homedir(),'Library','Application Support','2CatPrice Release');
 const keyFile=path.join(privateDir,'windows-update-ed25519.pem');
 function loadKey(){
@@ -35,14 +37,23 @@ function publicationOffer(githubRelease,v){
   if(!offer?.apiUrl)throw Error('缺少有效的 GitHub 附件编号');
   return offer;
 }
+async function verifyAttachments(githubRelease,dir,v){
+  const offer=publicationOffer(githubRelease,v);
+  const file=path.join(dir,offer.name),index=await verifyIndex(file,offer);
+  const checksum=fs.readFileSync(file+'.sha256');
+  if(checksum.toString('utf8').trim()!==offer.hash+'  '+offer.name)throw Error('本地校验文件不匹配');
+  for(const [ext,data] of [['.blockmap',index],['.sha256',checksum]]){
+    const found=githubRelease.assets.filter(a=>a.name===offer.name+ext);
+    if(found.length!==1||found[0].state!=='uploaded'||found[0].size!==data.length||
+       found[0].digest!=='sha256:'+crypto.createHash('sha256').update(data).digest('hex'))
+      throw Error('GitHub 缺少匹配的 '+ext+' 附件');
+  }
+  return offer;
+}
 async function signRelease(githubRelease,dir){
   const updater=require('../../windows-update');
   const v=require('../../package.json').version;
-  const offer=publicationOffer(githubRelease,v);
-  const file=path.join(dir,offer.name),hash=crypto.createHash('sha256');
-  for await(const piece of fs.createReadStream(file))hash.update(piece);
-  if(fs.statSync(file).size!==offer.size||hash.digest('hex')!==offer.hash)throw Error('本机与 GitHub 更新包不一致');
-  if(fs.readFileSync(file+'.sha256','utf8').trim()!==offer.hash+'  '+offer.name)throw Error('本地校验文件不匹配');
+  const offer=await verifyAttachments(githubRelease,dir,v);
   const githubAssetId=githubRelease.assets.find(a=>a.name===offer.name).id;
   const manifest={version:v,size:offer.size,sha256:offer.hash,githubAssetId,notes:offer.notes};
   manifest.signature=crypto.sign(null,updater.manifestBytes(manifest),loadKey()).toString('base64');
@@ -56,24 +67,37 @@ async function signRelease(githubRelease,dir){
 }
 // This probe must succeed anonymously with GitHub unavailable. It runs the real
 // updater in a clean cache instead of letting a local installer mask a bad URL.
-async function verifyRelease(dir,checkFeed=true,request=fetch){
+async function verifyRelease(dir,checkFeed=true,request=fetch,{pointerOnly=false}={}){
   const {WindowsUpdater,cnbOffer,CNB_FEED}=require('../../windows-update');
   const local=JSON.parse(fs.readFileSync(path.join(dir,'latest.json'),'utf8'));
   const expected=cnbOffer(local,'0.0.0');
   if(!expected||expected.version!==require('../../package.json').version)throw Error('本地清单与项目版本不一致');
   const cache=fs.mkdtempSync(path.join(os.tmpdir(),'twocat-cnb-'));
   try{
-    const u=new WindowsUpdater({current:'0.0.0',dir:cache,request:async(url,options)=>{
+    const domestic=async(url,options)=>{
       if(url===CNB_FEED&&!checkFeed)return Response.json(local);
-      if(url!==CNB_FEED&&url!==expected.cnbUrl)throw Error('国内源验证失败，不允许借用 GitHub');
+      if(url!==CNB_FEED&&url!==expected.cnbUrl&&url!==expected.cnbUrl+'.blockmap')throw Error('国内源验证失败，不允许借用 GitHub');
       const response=await request(url,options);
       const last=new URL(response.url||url);
       if(last.protocol!=='https:'||!(last.hostname==='cnb.cool'||last.hostname.endsWith('.cnb.cool')))throw Error('意外的下载域名');
-      console.log('CNB',last.hostname,response.status);
       return response;
-    }});
+    };
+    const u=new WindowsUpdater({current:'0.0.0',dir:cache,domesticOnly:true,request:domestic});
     await u.check();
     if(u.state.phase!=='available'||JSON.stringify(u.offer)!==JSON.stringify(expected))throw Error('国内清单尚未同步 '+u.state.error);
+    if(pointerOnly&&checkFeed){
+      console.log('Verified CNB signed pointer',expected.version);
+      return;
+    }
+    const r=await domestic(expected.cnbUrl+'.blockmap',{signal:AbortSignal.timeout(30000),cache:'no-store',credentials:'omit'});
+    const index=await verifyIndex(path.join(dir,expected.name),expected);
+    if(r.status!==200||!r.body||Number(r.headers.get('content-length'))>MAX_INDEX)throw Error('国内增量索引不可用');
+    let offset=0;
+    for await(const b of r.body){
+      if(!index.subarray(offset,offset+b.length).equals(b))throw Error('国内增量索引不一致');
+      offset+=b.length;
+    }
+    if(offset!==index.length)throw Error('国内增量索引未下载完整');
     await u.fetchPackage();
     if(u.state.phase!=='ready')throw Error('匿名整包校验失败 '+u.state.error);
     console.log('Verified',expected.name,expected.size,expected.hash);
@@ -89,4 +113,4 @@ if(require.main===module){
     .catch(e=>{console.error(e.message);process.exitCode=1;});
   else throw Error('Usage: node build/windows/cnb-manifest.cjs init | sign <github-release.json> | verify-file | verify');
 }
-module.exports={publicationOffer,signRelease,verifyRelease};
+module.exports={publicationOffer,verifyAttachments,signRelease,verifyRelease};

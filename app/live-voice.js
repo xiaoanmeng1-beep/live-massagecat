@@ -302,7 +302,7 @@ class LivePlayer extends Base{
     this.wakeIn=opts.wakeIn||((ms,fn)=>{const t=setTimeout(fn,ms);t.unref?.();return ()=>clearTimeout(t)});
     this.settings=opts.settings||(()=>({}));this.trace=opts.trace||(()=>{});this.slots=new Map();this.release=opts.release||(()=>{});this.featured=null;
     this.welcomeDue=null;this.idle=this.now();this.lastMissing=-Infinity;
-    this.commentQueue=[];this.commentEvents=new Set();this.modelLookups=new Set();this.quoteRun=0;
+    this.commentQueue=[];this.commentEvents=new Set();this.modelLookups=new Map();this.quoteRun=0;
     this.afterCount=0;this.afterDue=false;this.quoteTail=null;
     this.replyJobs=new Set();
     this.recentTakes=[];
@@ -1150,11 +1150,19 @@ class LivePlayer extends Base{
       }
       this.drain();return;
     }
-    if(event.id!=null&&(scene==='admitted'||scene==='quoteState'&&['豆包识别车型','等待估价','估价失败'].includes(event.stage))){
-      this.modelLookups.add(event.id);
-      if(this.modelLookups.size>4096)this.modelLookups.delete(this.modelLookups.values().next().value);
+    // A negative lookup can authorize one clarification, never override an
+    // admission, a price or a terminal error for the same live comment.
+    if(event.id!=null){
+      const state=this.modelLookups.get(event.id);
+      if(scene==='missing'&&state&&(state!=='looking'||!event.lookupUnresolved))return;
+      if(scene==='quoteState'&&event.stage==='豆包识别车型'){
+        if(!state)this.modelLookups.set(event.id,'looking');
+      }else if(scene==='admitted'||scene==='quote'||scene==='missing'&&event.lookupUnresolved||
+          scene==='quoteState'&&['等待估价','估价失败','取消','重复询价'].includes(event.stage)){
+        this.modelLookups.set(event.id,'closed');
+      }
+      if(this.modelLookups.size>4096)this.modelLookups.delete(this.modelLookups.keys().next().value);
     }
-    if(scene==='missing'&&this.modelLookups.has(event.id)&&!event.lookupUnresolved)return;
     if(scene==='quoteState'&&event.stage!=='豆包识别车型'){
       if(event.stage==='重复询价'&&this.repeatAction(event.id,this.guard.noPrice(event.id)))return;
       this.viewer(event.id,event.stage,{reason:event.reason});return;

@@ -24,6 +24,9 @@ module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
  }
  for(const f of ['app/index.html','app/prompt-styles.js','app/doubao-settings-view.js','app/voice-view.js','app/tts/topic-sync.js','app/voice-defaults/topic-turns.json','app/voice-defaults/topic-a-hashes.json'])assert(files.has(f),f);
  const read=f=>asar.extractFile(file,f);
+ for(const f of ['windows-update.js','windows-transfer.js','windows-blockmap.js'])
+   assert(files.has(f)&&read(f).length,'缺少 Windows 更新模块 '+f);
+ assert(read('app/index.html').includes('id="wuTransfer"')&&read('app/windows-update-view.js').includes('remainingSeconds'),'缺少下载速度和剩余时间');
  assert(read('voice-library.js').includes('topicSync.merge'));
  assert(read('app/index.html').includes('卡片透明度'));
  // Check the assembled renderer, preload, native dispatcher and BOTH DLLs,

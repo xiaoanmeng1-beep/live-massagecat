@@ -49,6 +49,11 @@
       }
       if(this.issue?.stage==='估价失败'){
         reason=reason==='PROVIDER_TRIM_CONFLICT'?'瓜子没有匹配的车型、年款或动力，已跳过':
+          reason==='DOUBAO_INACTIVE'?'豆包未连接，未能识别车型':
+          reason==='MODEL_LOOKUP_UNAVAILABLE'?'车型识别尚未就绪':
+          reason==='MODEL_INVALID_REPLY'?'豆包返回的车型信息格式有误':
+          reason==='MODEL_LOOKUP_FAILED'?'车型识别请求失败':
+          reason==='MODEL_REMATCH_FAILED'?'已认出车系，车型库未匹配到对应车款，未送估价':
           '平台没返回有效价格'+(reason?'（'+String(reason).slice(0,32)+'）':'');
       }
       this.render({

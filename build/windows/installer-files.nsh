@@ -12,7 +12,18 @@
     !ifdef COMPACT_SEED
       File /r /x cublas64_12.dll /x cublasLt64_12.dll /x catalog-seed.sqlite "${PROGRAM}/*"
     !else
+      !ifdef UPDATE_PAYLOAD
+      ; app.asar contains a large, already compressed voice pack. LZMA over
+      ; changing JS + that pack makes every code edit invalidate all 55 MB.
+      File /r /x cublas64_12.dll /x cublasLt64_12.dll /x app.asar "${PROGRAM}/*"
+      SetOutPath "$Work\new\resources"
+      SetCompress off
+      File "${PROGRAM}/resources/app.asar"
+      SetCompress auto
+      SetOutPath "$Work\new"
+      !else
       File /r /x cublas64_12.dll /x cublasLt64_12.dll "${PROGRAM}/*"
+      !endif
     !endif
   !else
     File /r "${PROGRAM}/*"

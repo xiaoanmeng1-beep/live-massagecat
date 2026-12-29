@@ -2,6 +2,10 @@
 
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase();
 const compact = value => normalize(value).replace(/[\s·・-]/g, '');
+const {numberedBadges,gradePattern}=require('./app/series-badge');
+// A bare number may be the root of a real trim (528 → 528i). Use the
+// same constraint for candidate discovery and final trim selection.
+const badgeVariant = code => (/^\d+$/.test(code)?'model-root:':'model-code:')+code;
 const {describe:describeTitle,makeTitleLookup,literalScore,titleBody,startsOdometerField}=require('./title-characters');
 const distinct = values => [...new Set(values)];
 const skip = (code, reason) => ({ ok: false, code, reason });
@@ -23,6 +27,8 @@ function maskPaint(text){
 function vehicleText(value,aionCodes){
   const text=maskPaint(normalize(value))
     .replace(/[双三多]联屏/g,' ')
+    .replace(/(?<![a-z])bmw(?=\s*(?:gt|[1-9]))/g,'宝马')
+    .replace(/(\d{3}(?:li|[ildeh]))(?=\d{1,2}(?:\.\d+)?\s*(?:万|w|年|款))/g,'$1 ')
     // Normalise only the parser's copy, not the chat message, TTS or
     // a model-recognition request. Keep neighbouring numbers separate.
     .replace(/([百千万]多?)(?:工里|公理)/g,'$1公里')
@@ -130,7 +136,7 @@ function gearboxType(value){
   if(/(?<![a-z])at(?![a-z])|液力自动/.test(s))return 'at';
   return null;
 }
-const powerBadgeSuffix = 'tfsi|tsi|thp|turbo';
+const powerBadgeSuffix = 'tfsi|tsi|thp|turbo|tgdi';
 const catalogNumberBadgeSuffix = powerBadgeSuffix+'|t';
 const electricFamilySuffix=/(?:新能源|phev|插电混动|插混|混动|双擎)$/;
 const hybridCue=/(?<!非|不是|并非|不要)(?:油电混合?|混动|插混|插电式混合动力|(?:phev|(?:e[ -]?)?hybrid)(?![a-z]))/g;
@@ -343,7 +349,7 @@ function matchTrimVariant(model, v, allowLong=false) {
       .test(normalize(model.name));
   }
   if(v.startsWith('model-root:'))
-    return new RegExp('(?<![a-z0-9.])'+v.slice(11)+'(?:li|i|l|d|e|h)?(?![a-z0-9.])').test(normalize(model.name));
+    return gradePattern(v.slice(11))?.test(normalize(model.name))===true;
   if(gearboxHint.test(v))return gearboxType(model.name)===gearboxType(v);
   if(v.startsWith('badge:')){
     const [,stem,grade]=v.split(':');
@@ -377,7 +383,8 @@ function readbackModel({comment,series,model,identity,engine,dates,trims,matched
         stem.toLowerCase()===a?stem+b.toUpperCase():s);
       if(label!==base)result.label=label;
     }else if((type==='model-root'||type==='model-code')&&/^\d{3}(?:li|i|l|d|e|h)?$/u.test(a)&&mentioned(a)){
-      const label=base.replace(/\d系(?=(?:\(进口\))?$)/u,a.replace('li','Li'));
+      const label=base.replace(/\d系([a-z]{2,})?(?=(?:\(进口\))?$)/iu,(family,division)=>
+        (division?family+' ':'')+a.replace('li','Li'));
       if(label!==base)result.label=label;
     }else if(type==='number-badge'&&/^\d{3}$/u.test(a)&&mentioned(a)&&!base.includes(a)){
       // Keep the model number and power grade distinct (GL8 653, not GL8653).
@@ -735,7 +742,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
   const suffixPeers=new Map();
   const latinSeriesByBrand = new Map();
   const numberedFamilyAliases = new Map();
-  const labelMakes=new Map();
+  const labelMakes=new Map(), numberedDivisions=new Map();
   const abbreviatedFamilies = new Map();
   const titleLookup=makeTitleLookup(db);
   const hanByDeletion = new Map();
@@ -823,7 +830,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     if (next === version) return;
     version = next;
     byFirst.clear();spacedLatinFamilies.length=0;badgeStems.clear();seriesRows.clear();codeCache.clear();latinSeriesByBrand.clear();hanByDeletion.clear();familyByName.clear();numberedFamilyAliases.clear();trimIndex=null;
-    labelMakes.clear();preferredBareCodes.clear();abbreviatedFamilies.clear();titleLookup.clear();aionCodes.clear();
+    labelMakes.clear();numberedDivisions.clear();preferredBareCodes.clear();abbreviatedFamilies.clear();titleLookup.clear();aionCodes.clear();
     brands=distinct(db.prepare('select distinct name from brands').all().map(r=>removeSeparators(r.name)).filter(b=>b.length>=2))
       .sort((a,b)=>b.length-a.length);
     brandKeys=new Set(brands);
@@ -831,6 +838,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     for (const row of series.iterate()) {
       const b = compact(row.brandName), key = compact(row.name);
       if(row.category!=='commercial'){
+        const division=catalogFamilyName(row).match(/(\d+系)([a-z]{2,})$/);
+        if(division){
+          if(!numberedDivisions.has(division[2]))numberedDivisions.set(division[2],[]);
+          numberedDivisions.get(division[2]).push({row,family:division[1]});
+        }
         for(const label of normalize(row.name).match(/[a-z]{2,}/g)||[]){
           if(!labelMakes.has(label))labelMakes.set(label,new Set());
           labelMakes.get(label).add(b);
@@ -1063,7 +1075,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     const sqlTitle=spaced?"replace(replace(lower(name),' ',''),char(9),'')":"lower(name)";
     const query=db.prepare("select category,brand_id brand,series_id id,name from models where category in ('passenger','energy') and "+sqlTitle+" like ?");
     const found=new Set();
-    const variant=(/^\d+$/.test(code)?'model-root:':'model-code:')+code;
+    const variant=badgeVariant(code);
     for(const r of query.iterate('%'+code+'%')){
       const key=seriesKey(r);
       const series=seriesRows.get(key);
@@ -1098,7 +1110,9 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // A dangling decimal before an engine unit is a spoken 2.0T-style
     // displacement, not punctuation connecting T to the following odometer.
     refresh();
-    const splitEngine=vehicleText(source,aionCodes).replace(/(?<![a-z0-9])([a-z]{1,8}\d{1,3})([1-6]\.\d)(?=\s*(?:[tl](?![a-z])|排量|手动|自动|自吸|涡轮|值多少|多少钱|[，,。！？!?]|$))/g,
+    const fields=vehicleText(source,aionCodes).replace(/(?<![a-z])([a-z]{2,12})\s*\d{3}(?=(?:19|20)?\d{2}[年款]|\d{1,2}(?:\.\d+)?万公里)/g,
+      (word,division)=>numberedDivisions.has(division)?word+' ':word);
+    const splitEngine=fields.replace(/(?<![a-z0-9])([a-z]{1,8}\d{1,3})([1-6]\.\d)(?=\s*(?:[tl](?![a-z])|排量|手动|自动|自吸|涡轮|值多少|多少钱|[，,。！？!?]|$))/g,
       (all,code,engine,index,text)=>{
         // 起亚K21.4手动 → K2 + 1.4, only with a matching written make and catalog series.
         const prefix=text.slice(0,index).trimEnd();
@@ -1725,6 +1739,10 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       const m=/^[ \t,，:：]*([a-z]{1,7})[ \t]*(\d{3,4}[a-z]{0,2})(?![a-z0-9.]|\s*(?:万|公里|km|年|款|元))/.exec(s.slice(brand.end));
       if(!m)continue;
       const end=brand.end+m[0].length,code=m[1]+m[2];
+      // Numbered families have a much smaller, exact index below. Avoid
+      // scanning the entire model table for both GT528 and 528 first.
+      if(numberedDivisions.get(m[1])?.some(({row})=>compact(row.brandName)===brand.key)&&
+          /^\d{3}(?:li|[ildeh])?$/.test(m[2]))continue;
       const sameMake=row=>catalogMake(row.brandName)===catalogMake(brand.key) ||
         (/^[\u3400-\u9fff]{2,}$/.test(brand.key) && compact(row.brandName).startsWith(brand.key));
       // Do not lose unrelated full model mentions elsewhere in a comparison.
@@ -1735,7 +1753,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       let verified=lookupModelCode(code).filter(sameMake),variant='model-code:'+code;
       if(!verified.length && labelMakes.has(m[1])){
         // “GT535i” can be catalogued as series …GT, trim 535i.
-        variant='model-code:'+m[2];
+        variant=badgeVariant(m[2]);
         verified=lookupModelCode(m[2]).filter(row=>sameMake(row)&&new RegExp('(?<![a-z])'+m[1]+'(?![a-z])').test(normalize(row.name)));
       }
       if(verified.length){
@@ -1743,6 +1761,35 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         for(let n=hits.length-1;n>=0;n--)if(inside(hits[n])&&!parents.has(seriesKey(hits[n].row)))hits.splice(n,1);
       }
       for(const row of verified)hits.push({row,key:s.slice(brand.i,end),i:brand.i,end,variant});
+    }
+    // The badge can be on either side of a division, or after a full
+    // series ("528 GT", "5系GT 528i"). A lone GT hit must not win for
+    // another manufacturer, nor may the grade be lost when picking a year.
+    for(const pair of numberedBadges(s)){
+      const {i,end,division,grade,family}=pair;
+      const make=brandSpans.find(b=>b.end<=i&&/^[ \t,，]*$/.test(s.slice(b.end,i)))||
+        brandSpans.find(b=>b.i>=end&&/^[ \t]*$/.test(s.slice(end,b.i)));
+      const rows=numberedDivisions.get(division);
+      if(!rows||make&&!rows.some(({row})=>compact(row.brandName)===make.key))continue;
+      const start=Math.min(make?.i??i,i),stop=Math.max(make?.end??end,end);
+      if(!make&&brandSpans.length)continue;
+      if(!make&&!family&&hits.some(h=>h.i<=i&&h.end>=end&&exactSeriesSpelling(h)))continue;
+      const variant=badgeVariant(grade);
+      const candidates=rows.filter(({row,family:f})=>(!make||compact(row.brandName)===make.key)&&
+        (!family||f===family)&&rowsFor(row).some(m=>matchTrimVariant(m,variant)));
+      if(!candidates.length){
+        if(!make&&!family)continue;
+        return skip('MODEL_CONFLICT','车系和数字尾标不对应');
+      }
+      if(!make&&!family){
+        return {...skip('AMBIGUOUS_SERIES','系列标识和尾标需要确认品牌'),familyIncomplete:true,
+          badgeOnly:s.trim()===s.slice(i,end)};
+      }
+      // Replace only shorter hits within this span. Keep other vehicles,
+      // kilometre readings and all other trim constraints intact.
+      for(let n=hits.length-1;n>=0;n--)if(hits[n].i>=start&&hits[n].end<=stop)hits.splice(n,1);
+      for(const {row} of candidates)
+        hits.push({row,key:s.slice(start,stop),i:start,end:stop,variant,divisionBadge:grade});
     }
     // When no family was named, compare body class, make, year, engine and
     // transmission on the SAME real row. A missing body classification in a
@@ -2120,6 +2167,16 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     const hasCatalogYear=group=>catalogYear && group.some(h=>rowsFor(h.row).some(m=>+m.year===catalogYear));
     const rescueImportYear=(g,other)=>rescue &&
       catalogFamilyName(g[0].row)===catalogFamilyName(other[0].row) && hasCatalogYear(g) && !hasCatalogYear(other);
+    // An explicit grade can be a domestic trim in one generation and an
+    // import in another. Check the registration window of THAT trim before
+    // applying the domestic preference, not just the year of the series.
+    if(catalogYear&&!mentionsImport&&!/国产|合资/.test(raw)&&candidates.length>1){
+      const fits=h=>rowsFor(h.row).some(m=>+m.lo<=catalogYear&&catalogYear<=+m.hi&&matchTrimVariant(m,h.variant));
+      candidates=candidates.filter(group=>!group.some(h=>/^model-code:\d{3}(?:li|[ildeh])$/.test(h.variant)&&!fits(h)&&
+        candidates.some(other=>other!==group&&other.some(x=>x.row.brand===h.row.brand&&
+          catalogFamilyName(x.row)===catalogFamilyName(h.row)&&x.variant===h.variant&&
+          x.i===h.i&&x.end===h.end&&fits(x)))));
+    }
     if(mentionsImport && candidates.some(g=>isImport(g[0])))candidates=candidates.filter(g=>isImport(g[0]));
     else if(!mentionsImport)candidates=candidates.filter(g=>!isImport(g[0]) || !candidates.some(other=>
       !isImport(other[0]) && other[0].row.brand===g[0].row.brand && !fullNameBeatsAbbreviation(g,other)
@@ -2914,7 +2971,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // Hand the description to the same catalogue-confirmation path as
     // all other ambiguous vehicle descriptions, never a generic chat price.
     const family=raw.match(/^(?:主播|老板|帮我看看)?(?:[12]\d{3}|\d{2})?[年款的,，\s]*(?:(?:奔驰\s*)?amg(?:\s*(?:35|43|45|53|63)s?)?|(?:宝马|bmw)\s*gt)/);
-    if(family&&/^[，,。!?\s]*(?:\d+(?:\.\d+)?(?:万|公里)|能卖|值|多少|什么价|还|$)/.test(raw.slice(family[0].length)))
+    if(family&&/^[，,。!?\s]*(?:\d+(?:\.\d+)?\s*(?:万|公里|千米|km|w|元|块)|能卖|值|多少|什么价|还|$)/.test(raw.slice(family[0].length)))
       return {...skip('AMBIGUOUS_SERIES','性能系列缺具体车系，需确认车型'),familyIncomplete:true};
     // Don't let “传奇” win as a trim of 宝来 when followed by a
     // conflicting model code. The original spelling is kept for lookup.

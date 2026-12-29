@@ -56,7 +56,7 @@ async function mirror(release,dir,token){
     }
     if(!r||r.tag_name!==tag||r.draft||r.prerelease||!/^\d+$/.test(String(r.id))||
        (typeof r.id==='number'&&!Number.isSafeInteger(r.id)))throw Error('CNB 发布信息异常');
-    for(const name of [offer.name,offer.name+'.sha256']){
+    for(const name of [offer.name,offer.name+'.sha256',offer.name+'.blockmap']){
       const file=path.join(dir,name),stat=fs.lstatSync(file);
       if(!stat.isFile())throw Error('只允许上传常规文件');
       const found=r.assets?.find(a=>a.name===name);
@@ -82,7 +82,9 @@ async function mirror(release,dir,token){
       git('-c','user.name=2CatPrice','-c','user.email=release@2catprice.invalid','commit','-qm',tag+' Windows x64');
       git('push','origin','HEAD:refs/heads/main');
     }
-    await verifyRelease(dir,true);
+    // The exact EXE and its block map were verified before publishing.
+    // Re-read the signed public pointer, not another 360 MB of identical data.
+    await verifyRelease(dir,true,fetch,{pointerOnly:true});
   }finally{fs.rmSync(tmp,{recursive:true,force:true});}
 }
 if(require.main===module){

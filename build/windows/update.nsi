@@ -5,12 +5,14 @@ RequestExecutionLevel user
 Name "2CatPrice 程序更新"
 OutFile "${SETUP}"
 Icon "${ICON}"
+!define UPDATE_PAYLOAD
 !include "${__FILEDIR__}/installer-files.nsh"
 ShowInstDetails show
 AutoCloseWindow true
 Page instfiles
 Var Work
 Var Touched
+Var Manual
 Function .onInit
   ReadEnvStr $INSTDIR TWOCAT_UPDATE_DIR
   ReadEnvStr $1 TWOCAT_UPDATE_PID
@@ -21,6 +23,7 @@ Function .onInit
   Goto validate
   manual:
     StrCmp $1 "" 0 bad
+    StrCpy $Manual 1
     ClearErrors
     ReadRegStr $INSTDIR HKCU "Software\2CatPrice" "InstallDir"
     IfErrors bad
@@ -84,6 +87,13 @@ Section
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\2CatPrice" "DisplayVersion" "${VERSION}"
   RMDir /r "$Work"
   SetOutPath "$INSTDIR"
+  ; In-app updates already live here. A manually launched public Update
+  ; keeps a best-effort base too. Never overwrite a file or cache a Setup.
+  ${If} $Manual == 1
+    CreateDirectory "$INSTDIR\data\updates"
+    System::Call 'kernel32::CopyFileW(w "$EXEPATH", w "$INSTDIR\data\updates\2CatPrice-Update-${VERSION}-win-x64.exe", i 1)i.r0'
+  ${EndIf}
+  ClearErrors
   Exec '"$INSTDIR\2CatPrice.exe"'
   IfErrors relaunchFailed
   Goto done
