@@ -177,6 +177,20 @@ function answerContext(text,name){
 function spokenResponse(raw){
   return typeof raw==='string'&&raw.trim()?broadcast.plain(raw):'';
 }
+// An identification and a spoken answer use the same conversation.
+// Never read the previous JSON, or a made-up quote, as the chat response.
+// Do not rewrite what the model said or loop back to it for another turn.
+function unpricedIssue(raw){
+  const text=raw.normalize('NFKC').replace(/\s+/gu,'');
+  if(/[{}]|^~~~|["“]?(?:车系|上牌年月|原文|里程|品牌|配置)["”]?:/u.test(text))
+    return '认车返回的字段不是口播';
+  if(/(?:补充|补一下|说一下|发一下|发下|再发|告诉我|发到评论|打在公屏).{0,10}(?:车名|车型|哪款|品牌|车系|配置|年款|年份|上牌|里程|公里数|车辆信息)|(?:什么车|哪款车|哪一款|什么品牌|什么车型|哪年上牌)(?:[啊呀呢吗]?[?？]|[啊呀呢吗]?$)/u.test(text))
+    return '未核实车型的回复仍在追问资料';
+  const withoutDistance=text.replace(/[\d零一二两三四五六七八九十百千万w点.]+(?:多|整|左右|出头)?(?:公里|千米|km)/giu,'')
+    .replace(/(?:跑了?|里程|公里数|行驶了?)(?:有|是|大概|才)?[\d零一二两三四五六七八九十百千万w点.]+/giu,'');
+  if(/[0-9零一二两三四五六七八九十百千](?:万|[wW]|元(?!催化)|块钱)|(?:收车|能卖|值|买价|卖价|报价|开价).{0,6}\d{4,}(?![\d年款公里])/u.test(withoutDistance))
+    return '未核实车型的回复含具体金额';
+}
 // The live UI and offline review feed the exact same request to make-live.
 function liveSpeechRequest(library,profile,text,id,scene,deadline,quoteTimeoutSeconds,quoteId,voice){
   if(voice?.verbatim&&['quote','reply'].includes(scene)&&typeof text==='string'){
@@ -301,6 +315,7 @@ class LivePlayer extends Base{
     this.settings=opts.settings||(()=>({}));this.trace=opts.trace||(()=>{});this.slots=new Map();this.release=opts.release||(()=>{});this.featured=null;
     this.welcomeDue=null;this.idle=this.now();
     this.commentQueue=[];this.commentEvents=new Set();this.quoteRun=0;
+    this.matching=new Map();
     this.afterCount=0;this.afterDue=false;this.quoteTail=null;
     this.replyJobs=new Set();
     this.recentTakes=[];
@@ -345,7 +360,7 @@ class LivePlayer extends Base{
   viewer(id,stage,data={}){
     if(!Number.isSafeInteger(id)||id<=0)return;
     // Only playbackFinished can confirm that the viewer heard an answer.
-    if(Progress.finished(stage))this.guard.finish(id,false);
+    if(Progress.finished(stage)){this.matching.delete(id);this.guard.finish(id,false)}
     this.onViewer({id,stage,...data});
   }
   playing(tag){
@@ -575,7 +590,7 @@ class LivePlayer extends Base{
       this.fanTimes?.clear();this.afterCount=0;this.afterDue=false;this.quoteTail=null;
       this.quoteRun=0;this.names.clear();this.cancelConsults();
       for(const entry of this.commentQueue)this.kill(entry);
-      this.commentQueue=[];this.commentEvents.clear();this.guard.reset();
+      this.commentQueue=[];this.commentEvents.clear();this.matching.clear();this.guard.reset();
     }
     else if(this.current?.comment&&this.commentQueue.includes(this.current.comment)){
       this.kill(this.current.comment);this.commentQueue=this.commentQueue.filter(r=>r!==this.current.comment);
@@ -802,16 +817,21 @@ class LivePlayer extends Base{
       if(!this.repeatAction(event.id,this.guard.begin(event,'repeat')))this.viewer(event.id,'重复询价');
       return;
     }
+    const request={id:event.id,name,ref:event.intent?.ref,question:event.text,receivedAt:event.receivedAt??this.now(),
+      linked:event.intent?.relation==='linked'};
     if(event.intent?.route==='quote'||(!event.intent?.route&&event.intent?.category===1)){
+      if(event.intent?.replacesUnpriced)this.retireUnpriced(event.intent.replacesUnpriced);
       this.guard.begin(event,'quote');
+      // A single-use handoff, not another comment. Retain the original
+      // question (never the recognition JSON or a rewritten search term).
+      if(Number.isSafeInteger(event.id)&&event.id>0)this.matching.set(event.id,request);
       this.viewer(event.id,'等待估价');return;
     }
     if(isFollowOnly(event.text)){this.thankFan(event);return}
     if(keywords.justThanks(event.text||'')){this.viewer(event.id,'道谢收尾');return}
     const priced=event.intent?.purchaseFollowup||event.intent?.conditionFollowup;
     if(this.repeatAction(event.id,this.guard.begin(event,priced?'supplement':'reply')))return;
-    const request={id:event.id,name,ref:event.intent?.ref,question:event.text,receivedAt:event.receivedAt,previous:event.intent?.previous,
-      linked:event.intent?.relation==='linked'};
+    if(event.intent?.previous)request.previous=event.intent.previous;
     if(event.intent?.vehicleComparison){this.consult(request);return}
     if(event.intent?.purchaseFollowup){
       this.consult({...request,purchase:true});return;
@@ -836,6 +856,16 @@ class LivePlayer extends Base{
     const pending=!ask&&this.readReplyContext&&this.askingReply?.request;
     this.cancelConsults();this.askReply=ask;
     if(pending?.purchase)this.consult(pending);
+  }
+  // The same viewer supplied the missing field. Retire only that turn's
+  // unspoken mismatch response, not an actual quote or audio in progress.
+  retireUnpriced(id){
+    const obsolete=req=>req?.unpriced&&req.id===id;
+    this.replyQueue?.discard(obsolete,'QUEUE_CLOSED');
+    for(const r of [this.askingReply,...this.replyJobs,...this.commentQueue]){
+      if(!r?.started&&obsolete(r?.request))this.kill(r,'观众已更新车辆信息');
+    }
+    this.commentQueue=this.commentQueue.filter(r=>!r.dead);
   }
   cancelConsults(){
     this.prefetching=null;
@@ -904,8 +934,12 @@ class LivePlayer extends Base{
           result={...result,basis:prior?.basis,continuation:prior?.continuation};
         }
         if(entry.dead)return;
-        if(result?.ok)this.viewer(req.id,'豆包已回复',{gender});
         let text=result?.ok?spokenResponse(result.reply):'';
+        if(text&&req.unpriced){
+          const issue=unpricedIssue(text);
+          if(issue)throw Error(issue);
+        }
+        if(result?.ok)this.viewer(req.id,'豆包已回复',{gender});
         if(text){
           entry.answer=text;
           entry.liveOpening=result.liveOpening;
@@ -1141,9 +1175,23 @@ class LivePlayer extends Base{
     // the speech queue, even if a delayed cue arrives from an older main.
     if(scene==='missing')return;
     if(scene==='quoteState'){
+      if(event.stage==='转豆包回复'){
+        const request=this.matching.get(event.id);
+        if(!request)return;
+        this.matching.delete(event.id);
+        if(!this.askReply){this.viewer(event.id,'豆包未启用',{operatorDetail:event.operatorDetail});return}
+        if(this.repeatAction(event.id,this.guard.noPrice(event.id,'reply')))return;
+        this.viewer(event.id,event.stage,{operatorDetail:event.operatorDetail});
+        // No keyword clip, stale price or price-check mode. Use the same
+        // reply queue, receipt clock, voice, nickname and playback as chat.
+        const detail=['NO_TRIM','NO_YEAR_MATCH'].includes(event.reason)?event.operatorDetail:'';
+        this.consult({...request,unpriced:true,facts:'本次未核实到价格。'+(detail||'具体车款未确认。')});
+        return;
+      }
       if(event.stage==='重复询价'&&this.repeatAction(event.id,this.guard.noPrice(event.id)))return;
       this.viewer(event.id,event.stage,{reason:event.reason,...(event.operatorDetail?{operatorDetail:event.operatorDetail}:{})});return;
     }
+    if(scene==='admitted'||scene==='quote')this.matching.delete(event.id);
     if(scene==='admitted'){this.prepareComment();return}
     if(!this.library.scenes[scene]){if(scene==='quote')this.release({id:event.id,room});return}
     if(scene!=='quote'||event.id==null||(!revising&&this.slots.has(event.id)))return;
@@ -1518,8 +1566,9 @@ class LivePlayer extends Base{
   }
 }
 // One boundary for live and replay. Never forward internal or account IDs.
-function replyInput({name,question,facts,discount,comparison,purchase,expiresAt,ifIdle,startBy},prior={}){
+function replyInput({name,question,facts,discount,comparison,purchase,expiresAt,ifIdle,startBy,unpriced},prior={}){
   return {name,prompt:question,facts:facts||prior.facts||'',context:prior.context||'',
+    ...(unpriced?{unpriced:true}:{}),
     ...(Number.isSafeInteger(startBy)?{replyStartBy:startBy}:{}),
     ...(ifIdle?{ifIdle:true}:{}),
     ...(prior.continuation?{continuation:true}:{}),

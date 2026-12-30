@@ -39,6 +39,26 @@ function repeatsSeries(text,series){
   return !!key&&s.includes(key)&&/^(?:我这|我说|我的|这台|这辆|这个|不是|你报错|你看错|说错|搞错)/.test(s)&&
     trimCues.test(s.replace(key,''))&&!/(?:\d|[零一二三四五六七八九])(?:年|款)|公里|里程|上牌/.test(s);
 }
+// No catalogue selection exists yet. Only edit one explicit specification
+// on the viewer's own unsuccessful request. Never turn a price, question,
+// or another car with a similar badge into a correction.
+function correctedDetail(need,text){
+  if(need?.code!=='NO_TRIM'||!need.text||need.seriesOptions)return;
+  const typed=text.normalize('NFKC'),next=normal(typed),original=need.text.normalize('NFKC');
+  const same=s=>normal(s).replace(/(?<=[a-z])-(?=\d)/g,'');
+  const fragment=next.replace(/^(?:说错了|打错了|更正一下)?[，,]?(?:我说的是|我的是|排量是|是)?/u,'')
+    .replace(/(?:的|啊|呀|呢|。|!)+$/u,'');
+  for(const axis of [engine,gear,drive,range,grade]){
+    const old=[...original.matchAll(axis)],now=[...typed.matchAll(axis)];
+    if(old.length!==1||now.length!==1)continue;
+    const updated=now[0][0],token=normal(updated);
+    if(token===normal(old[0][0]))continue;
+    if(axis===engine&&!/[tl]/i.test(token))continue;
+    const description=original.replace(axis,updated);
+    if(fragment===token)return description;
+    if(same(description)===same(typed))return text;
+  }
+}
 function makeReselect(db,parse,{trimLabels,matchTrimVariant,gearboxType,matchesEngine,extractMileage}){
   let byId,editions;
   return function reselect(event,topic){
@@ -132,4 +152,4 @@ function makeReselect(db,parse,{trimLabels,matchTrimVariant,gearboxType,matchesE
     return {...parsed,corrected:{label,description:text}};
   };
 }
-module.exports={makeReselect,repeatsSeries};
+module.exports={makeReselect,repeatsSeries,correctedDetail};

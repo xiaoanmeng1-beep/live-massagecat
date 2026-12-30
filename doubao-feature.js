@@ -65,6 +65,10 @@ function registerDoubao({ipcMain,getWindow,directory,app,choosePath,log,latestCo
       return session===modelSession&&!closing?result:{ok:false,code:'LIVE_CANCELLED'};
     };
   }
-  return {close,recognizer,resetLive:()=>{live=null;modelSession=null}};
+  // The model channel may be connected with automatic conversation off.
+  // A delayed lookup must not revive a comment from before switch-on.
+  const canReply=id=>!!live&&!closing&&!!client?.connected&&live.frame===getWindow()?.webContents?.mainFrame&&
+    Number.isSafeInteger(id)&&id>live.through;
+  return {close,recognizer,canReply,resetLive:()=>{live=null;modelSession=null}};
 }
 module.exports={registerDoubao};

@@ -1,7 +1,7 @@
 'use strict';
 const {powerOf,writtenPowerTrims,matchesPowerTrims}=require('./provider-power');
 const {requestedGearbox}=require('./vehicle-gearbox');
-const {rangeEditionPattern}=require('./valuation-facts');
+const {rangeEditionPattern,maskIncidentDates}=require('./valuation-facts');
 
 function oneYear(text,pattern){
   const years=[...new Set([...text.matchAll(pattern)].map(m=>m[1]))];
@@ -27,7 +27,7 @@ function catalogIssue(db,text,lookup,code,state){
   const start=prefix+title+' · ';
   if(!rows.length)return start+'已识别车系，尚无可核实的车款';
   const model=oneYear(text,/(?<![\d.])((?:19|20)?\d{2})\s*年?款/gu);
-  const plate=oneYear(text,/(?<![\d.])((?:19|20)?\d{2})\s*年(?!款)/gu);
+  const plate=oneYear(maskIncidentDates(text),/(?<![\d.])((?:19|20)?\d{2})\s*年(?!款)/gu);
   const supports=(r,y)=>+r.lo<=y&&y<=+r.hi;
   const dated=model?rows.filter(r=>+r.year===model):rows;
   if(model&&!dated.length){
@@ -53,6 +53,10 @@ function catalogIssue(db,text,lookup,code,state){
         (sizes.length?'，已核实'+sizes.slice(0,5).join('、'):'');
       return start+year+'未匹配排量'+size+'，目录有'+sizes.slice(0,5).join('、');
     }
+    const boost=engine?.[2].toLowerCase().replace('丅','t').replace('自吸','l');
+    const sameSize=powers.filter(p=>p.litres===size);
+    if(size&&/^[tl]$/.test(boost)&&sameSize.length&&!unknown&&sameSize.every(p=>p.boost&&p.boost!==boost))
+      return start+year+'未匹配'+size+boost.toUpperCase()+'，同排量只核实到'+size+sameSize[0].boost.toUpperCase();
     const trims=size&&writtenPowerTrims(text,relevant);
     if(trims?.length&&!relevant.some((r,i)=>powers[i].litres===size&&
         matchesPowerTrims(r.name,trims)))

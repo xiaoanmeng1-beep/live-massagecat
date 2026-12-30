@@ -6,7 +6,7 @@ const {canIdentify}=require('./live-model-match');
 const {spokenSeries}=require('./quote-amount');
 const {focusOf}=require('./quote-conversation');
 const {offerOf,priceDetail,trimInfo}=require('./live-price-dialog');
-const {repeatsSeries}=require('./live-trim-correction');
+const {repeatsSeries,correctedDetail}=require('./live-trim-correction');
 const clone=value=>value==null?null:structuredClone(value);
 const questionKey=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[\s,。!?]/gu,'');
 function seriesChoice(text,options){
@@ -35,6 +35,7 @@ const conditionPatterns=[
   ['accident','事故',/事故|碰撞|撞过|撞到过|撞坏|撞了|追尾|撞(?:上|到)?(?:什么)?(?:政府|道路|路边|高速)?(?:防?护栏|隔离带|电线杆)/u],
   ['structure','结构件',/大梁|纵梁|[abcABC]柱|梁柱|切割|一大套/u],
   ['water-fire','水泡火烧',/水泡|泡水|火烧|自燃/u],
+  ['water-ingress','进水',/进(?:了|过)?水(?!管|口|阀)|水淹|被淹/u],
   ['insurance','出险维修',/出险|维修记录|维修费|修车费|理赔/u],
   ['door','车门维修',repairOf('车门|前门|后门|门')],
   ['engine','发动机维修',repairOf('发动机')],
@@ -53,6 +54,7 @@ function repairOf(parts){
 }
 function affirmative(mention){
   const text=stripZeroClaims(mention.text)
+    .replace(/(?:从来没有|从未|没有|没|无|未|不曾|不是)(?:发生过?|有过|有|过)?(?:进(?:过|了)?水|被淹|水淹)/gu,'')
     .replace(/(?:没有|没|无|未|从未|零|0)(?:发生过?|有过|有|过|什么|任何|明显|大|小)*(?:[剐刮]蹭|擦碰|划痕|划伤|刮伤)(?:过)?/gu,'')
     .replace(/(?:从来没有|从未|没有|没|无|未|不曾|不是)(?:发生过?|出过|出|做过)?(?:重大?|大小|大|严重)?(?:事故|出险|理赔|追尾|碰撞|撞过|撞到过|撞坏|撞了|撞|改装|泡水|水泡|火烧|[噴喷](?:过|了)?漆|补(?:过|了)?漆|钣金|维修|大修|更换|换过|换|修过|修)(?:车|过|记录)?/gu,'')
     .replace(/(?:安全)?气囊(?:都|也)?(?:没有|没|未)(?:爆过?|弹出过?|弹过?|开过?)/gu,'');
@@ -127,11 +129,12 @@ class LiveCommentContext {
     const background=intent.background&&previous?.topic.category===2;
     const need=previous?.need;
     const chosen=seriesChoice(event.text,need?.seriesOptions);
+    const corrected=correctedDetail(need,event.text);
     const revision=!need&&!separate&&!intent.vehicleComparison&&seriesChoice(event.text,previous?.topic.seriesOptions);
     const yearOnly=need&&/^(?:我说的|说错了|改成|上牌(?:年份)?|年份)?[，, ]*[是在]?(?:19|20)?[0-9一二三四五六七八九零〇]{2}[年款](?:\d{1,2}月)?(?:上牌)?[的啊呀哈，,。！! ]*$/u.test(event.text.trim());
     // A bare "朗逸" after asking for the missing model belongs to the
     // existing mileage/year, not a new car with today's default year.
-    const completing=need&&!separate&&!intent.vehicleComparison&&!intent.serviceOnly&&(chosen||
+    const completing=need&&!separate&&!intent.vehicleComparison&&!intent.serviceOnly&&(chosen||corrected||
       (['DATE','NO_YEAR_MATCH'].includes(need.code)&&yearOnly)||
       (!need.seriesOptions&&parsed?.ok&&intent.category!==2&&!intent.evidence?.hasWrittenYear&&!intent.evidence?.hasWrittenMileage)||
       (need.code==='NO_TRIM'&&intent.vehicleDetail&&!intent.evidence?.hasWrittenYear));
@@ -180,7 +183,7 @@ class LiveCommentContext {
       ...(intent.category===1&&parsed?.ok?{input:clone(parsed.job.input),car:parsed.job.car,
         ...(parsed.job.seriesOptions?{seriesOptions:clone(parsed.job.seriesOptions)}:{}),
         city:parsed.job.city,province:parsed.job.province}:{})};
-    const analysis={...intent,...(completing?{fillDetail:need,chosen}:{}),samePrice:!!samePrice,knownVehicle:follows&&hasCar,
+    const analysis={...intent,...(completing?{fillDetail:need,chosen,corrected}:{}),samePrice:!!samePrice,knownVehicle:follows&&hasCar,
       relation:follows?'linked':intent.category===3?'missing-context':'new-question',
       contextStatus:!viewer?'missing-viewer-id':previous?'available':'none',
       interveningOtherComments:previous?.otherComments??null,
@@ -434,11 +437,16 @@ function routeComment(event,analysis,parsed,parse){
     }else revision=parse.reselectTrim?.(event,prior.topic);
     if(revision){
       const ref=analysis.contextRef;
+      const previousId=prior.lastQuote?.id??prior.topic.selectionId??prior.topic.id;
+      if(revision.trimMismatch){
+        // The original correction is a constraint on any new catalogue row.
+        // Keep it on the local parse result, never in a prompt or public card.
+        revision.correction={topic:prior.topic,previousId,continuation:prior.answered};
+      }
       if(revision.ok){
         const job=revision.job;
         job.commentContextRef=ref;
-        job.reprice={...revision.corrected,previousId:prior.lastQuote?.id??prior.topic.selectionId??prior.topic.id,
-          continuation:prior.answered};
+        job.reprice={...revision.corrected,previousId,continuation:prior.answered};
         const buying=analysis.purchase||prior.buyer&&!asksToSell(text)&&!text.includes('能收');
         const damage=analysis.conditions.some(affirmative);
         const offer=offerOf(text,buying?'buy':'sell');
@@ -453,7 +461,7 @@ function routeComment(event,analysis,parsed,parse){
     const {code,text:original}=analysis.fillDetail;
     const base=['DATE','NO_YEAR_MATCH'].includes(code)?
       original.replace(/(?:19|20)?[0-9一二三四五六七八九零〇]{2}[年款](?:\d{1,2}月)?/gu,' '):original;
-    question=analysis.chosen?withSeries(base,analysis.fillDetail.seriesOptions,analysis.chosen):base+'，'+text;
+    question=analysis.corrected||(analysis.chosen?withSeries(base,analysis.fillDetail.seriesOptions,analysis.chosen):base+'，'+text);
     const filled=parse({...event,text:question});
     if(filled?.ok){
       filled.job.recoveredModel=true;
@@ -472,7 +480,7 @@ function routeComment(event,analysis,parsed,parse){
   // A concrete valuation can be filtered as chat before catalogue lookup:
   // e.g. a numeric badge with a year, or a price question missing the car.
   // Don't route those to unconstrained chat or infer the car from a name.
-  if(analysis.unclearYear)parsed={ok:false,code:'DATE',reason:'具体年款不明确'};
+  if(analysis.unclearYear)parsed={ok:false,code:'DATE',unclearYear:true,reason:'具体年款不明确'};
   if(quote&&parsed?.code==='CHAT'&&analysis.unresolvedVehicle)
     parsed={ok:false,code:'NO_SERIES',reason:'有疑似车名，需识别后由车型库确认'};
   if(quote&&parsed?.code==='CHAT'&&!analysis.knownVehicle&&analysis.evidence?.hasWrittenYear&&

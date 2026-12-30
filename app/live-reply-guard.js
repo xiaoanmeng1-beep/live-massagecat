@@ -81,11 +81,13 @@ class LiveReplyGuard{
     }
     if(kind!=='repeat')this.active.set(id,item);
   }
-  noPrice(id){
+  noPrice(id,kind='repeat'){
     const item=this.active.get(id);
     if(!item||item.kind!=='quote')return;
     this.active.delete(id);
-    return this.claim({...item,kind:'repeat'});
+    // Move the existing claim, including any late account-ID receipt.
+    // Calling begin again would suppress the viewer's own first answer.
+    return this.claim({...item,kind});
   }
   muted(id){
     const item=this.active.get(id);

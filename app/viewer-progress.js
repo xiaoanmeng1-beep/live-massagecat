@@ -22,10 +22,14 @@
       if(prev?.stage===stage)return;
       const job={since:now,...prev,...event};
       this.jobs.set(id,job);
+      // This is a change of route, not the end of the viewer's turn.
+      if(stage==='转豆包回复'&&job.operatorDetail)this.issue={...job,at:now};
       if(finished.has(stage)){
         this.jobs.delete(id);this.last=job;
         if(stage==='新留言替换')this.replaced++;
-        if(stage==='已并入报价'){
+        if(stage==='播完'&&this.issue?.id===id&&this.issue.stage==='转豆包回复'){
+          this.issue={...this.issue,stage:'豆包已接话',at:now};
+        }else if(stage==='已并入报价'){
           const parent=this.jobs.get(job.mergedInto);
           if(parent)parent.text=job.text;
         }else if(!['播完','道谢收尾','重复询价','仅记录补充','回复过期','重复留言','刷屏暂停'].includes(stage))this.issue={...job,at:now};
@@ -60,7 +64,7 @@
           reason==='MODEL_REMATCH_FAILED'?'已认出车系，车型库未匹配到对应车款，未送估价':
           '平台没返回有效价格'+(reason?'（'+String(reason).slice(0,32)+'）':'');
       }
-      if(this.issue?.operatorDetail&&['估价失败','未入队'].includes(this.issue.stage))
+      if(this.issue?.operatorDetail&&['估价失败','未入队','转豆包回复','豆包已接话','豆包未启用'].includes(this.issue.stage))
         reason=this.issue.reason==='MODEL_REMATCH_FAILED'?'已认出车系，'+this.issue.operatorDetail+'，未送估价':this.issue.operatorDetail;
       this.render({
         title:label(focus)+(active.length?' · '+Math.floor((this.clock()-focus.since)/1000)+' 秒':''),

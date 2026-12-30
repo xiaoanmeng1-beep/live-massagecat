@@ -209,9 +209,22 @@ function quoteProgress(event,stage,reason,operatorDetail){
 function quoteMiss(event,result,lookupAttempted=false){
   if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
   const {id}=event;
+  // Only a completed, inconclusive *pre-admission* lookup may hand this
+  // comment to chat. A priced card, provider error or cancelled request
+  // must never race a second answer. Keep the original operator diagnosis.
+  const multiple=result.separateVehicles||result.code==='MULTIPLE_CARS';
+  if(!result.ignored&&((lookupAttempted&&result.unresolved)||multiple)&&event.intent?.route==='quote'&&
+     boardSpeech.eligible(id,event.room)&&doubaoFeature?.canReply(id)){
+    const detail=multiple?'有多处车型信息，未合并报价':result.operatorDetail||result.reason||'车型或配置没有核实';
+    if(canIdentify(result))liveCommentContext?.awaitDetail(event.intent.ref,id,result.code,result.detailText,result.seriesOptions);
+    quoteProgress(event,'转豆包回复',result.code,detail);
+    emitLog('车型未核实，转口播处理',{id,code:result.code,reason:detail});
+    if(dataStore.recordMatchFailure(id,result.code,'转口播处理 · '+detail)&&mainWindow&&!mainWindow.isDestroyed())
+      mainWindow.webContents.send('live:failures-changed');
+    return;
+  }
   // An unstarted lookup isn't a negative match.
-  // A known series with an incompatible explicit trim is handled locally.
-  if(result.technicalFailure||(event.autoAtReceipt&&canIdentify(result)&&!result.trimMismatch&&!lookupAttempted)){
+  if(result.technicalFailure||(event.autoAtReceipt&&canIdentify(result)&&!lookupAttempted)){
     const code=result.technicalFailure?result.code:'MODEL_LOOKUP_UNAVAILABLE';
     quoteProgress(event,'估价失败',code,result.operatorDetail);
     emitLog('直播认车未完成，不播补资料',{id,code});
@@ -225,9 +238,9 @@ function quoteMiss(event,result,lookupAttempted=false){
     return;
   }
   const code=result.separateVehicles?'MULTIPLE_CARS':result.code==='NO_MODEL'?'NO_TRIM':result.code;
-  // Keep a short-lived link for voluntary corrections. A failed quote
-  // terminates on the operator panel; it never schedules a voice reply.
-  if(code==='DATE'||canIdentify(result))
+  // Keep a short-lived link for voluntary corrections, never a prompt
+  // asking the viewer for more details.
+  if(canIdentify(result))
     liveCommentContext?.awaitDetail(event.intent?.ref,id,code,result.detailText,result.seriesOptions);
   quoteProgress(event,'未入队',code,result.operatorDetail);
   emitLog('直播评论未入队',{id,code:result.code,reason:result.reason});
@@ -293,6 +306,7 @@ function handleDouyinComment(comment) {
       if(route==='merged')liveCommentContext.amended(result.update,amended.id);
       prepared=parsed;
       event.intent={category,categoryName,reason,certainty,relation,contextStatus,interveningOtherComments,route,ref,previous,conditionFollowup,purchaseFollowup,
+        ...(route==='quote'&&analysis.fillDetail?.id?{replacesUnpriced:analysis.fillDetail.id}:{}),
         ...(route==='merged'?{mergedInto:amended.id}:{}),
         specialConditions:analysis.specialConditions,needsConditionExplanation,mode,knownVehicle:analysis.knownVehicle,
         ...(analysis.vehicleComparison?{vehicleComparison:true}:{}),...(analysis.areaVisit?{areaVisit:true}:{})};
@@ -323,16 +337,12 @@ function handleDouyinComment(comment) {
       } catch{emitLog('直播头像',{id,阶段:'发送入队回执异常'});}
     };
     const parsed = attemptLiveMatch(()=>{if(parseError)throw parseError;return prepared;},board,event,admitted);
+    if(parsed.trimMismatch)liveCommentContext?.invalidTrim(event.intent?.ref,id);
     if(parsed.ok){
       if(prepared.job.reprice)liveCommentContext?.correcting(prepared.job);
       else modelRecovery?.track(prepared.job,event);
     }
-    else if(parsed.trimMismatch){
-      // The series is known. Re-identifying its spelling cannot validate an
-      // incompatible trim, and would allow the initial default trim back in.
-      liveCommentContext?.invalidTrim(event.intent?.ref,id);
-      quoteMiss(event,parsed);
-    }else if(canIdentify(parsed)&&modelRecovery&&audioActive){
+    else if(canIdentify(parsed)&&modelRecovery&&audioActive){
       void modelRecovery.resolve(event,parsed,job=>attemptLiveMatch(()=>({ok:true,job}),board,event,admitted))
         .then(result=>{if(!result.ok)quoteMiss(event,result,true);})
         .catch(e=>{

@@ -7,7 +7,7 @@ const {makeParser,QuoteBoard,boardVoiceLink,attemptLiveMatch}=require('../live-b
 const {LiveModelRecovery,canIdentify,makeModelMatch,readHint}=require('../app/live-model-match');
 const {LiveCommentContext,routeComment}=require('../app/live-comment-context');
 const {createCommentClassifier}=require('../app/live-comment-intent');
-const {LivePlayer}=require('../app/live-voice');
+const {LivePlayer,replyInput}=require('../app/live-voice');
 const {DoubaoAppService}=require('../doubao-app-service');
 const {registerDoubao}=require('../doubao-feature');
 const db=new DatabaseSync(path.resolve(__dirname,'../app/catalog-seed.sqlite'),{readOnly:true});
@@ -274,7 +274,8 @@ test('车型识别必须手动连接，独立于回复开关，仅限当前主�
   assert.equal(await on(e,true),true);assert.equal(f.recognizer(),null);
   await handlers.get('doubao:open')(e,{confirmed:true});
   assert.deepEqual(await f.recognizer()(mazda,()=>true,1),{ok:true,hint});
-  await on(e,false);assert.ok(f.recognizer());
+  assert.equal(f.canReply(1),true);
+  await on(e,false);assert.ok(f.recognizer());assert.equal(f.canReply(1),false);
   wc.mainFrame={};assert.equal(f.recognizer(),null);wc.mainFrame=frame;
   await on(e,true);client.connected=false;assert.equal(f.recognizer(),null);
   client.connected=true;f.resetLive();assert.equal(f.recognizer(),null);
@@ -295,11 +296,13 @@ test('豆包开启只接新留言：迟到的平台未命中和买价/车况不�
   await on(true);
   const model=f.recognizer();
   assert.equal((await model('车型',()=>true,47)).code,'BEFORE_LIVE_ENABLED');
+  assert.equal(f.canReply(48),false);assert.equal(f.canReply(49),true);
   assert.equal((await ask(48,{purchase:true})).questionSent,false);
   latest=49;await on(true);
   assert.equal((await ask(49,{discount:true})).ok,true);
   assert.equal((await model('车型',()=>true,49)).ok,true);
   await on(false);latest=55;
+  assert.equal(f.canReply(55),false);
   assert.equal((await model('车型',()=>true,55)).ok,true);
   await handlers.get('doubao:open')(e,{confirmed:true});await on(true);
   assert.equal((await model('车型',()=>true,56)).code,'LIVE_CANCELLED');
@@ -486,7 +489,7 @@ test('只有年份、没给动力时保留歧义，按同一观众的补充估�
     let queries=0,admitted=0;
     const lookup=recovery(ctx,async()=>{queries++;return {ok:true,hint:{source:'途观',brand:'大众',series:'途观(进口)'}}});
     const result=await lookup.resolve(e,r,()=>{admitted++});
-    assert.equal(queries,1);assert.equal(admitted,0);assert.equal(result,r);
+    assert.equal(queries,1);assert.equal(admitted,0);assert.deepEqual(result,{...r,unresolved:true});
     const {p,jobs,played}=player();
     ctx.awaitDetail(e.intent.ref,e.id,r.code,r.detailText,r.seriesOptions);
     p.cue('missing','room',{...e,code:r.code,ref:e.intent.ref,clarify:true,choices:r.seriesOptions.choices});
@@ -573,7 +576,9 @@ test('平台换车型后仍然 NO_MODEL，保留原留言用于关联状态，�
 // Exercise the actual intake, lookup, provider and renderer dispatch, not
 // just resolve(). External chat, pricing and sound devices are test doubles.
 function liveHarness(t,provide=()=>price,initialParse=parse,mode='connected',catalogRuntime={}){
-  const {ctx}=session(),{p,jobs,played}=player(),cards=[],requests=[],sent=[],messages=[],issues=[],log=[];
+  const {ctx}=session(),{p,jobs,played,answers}=player(),cards=[],requests=[],sent=[],messages=[],issues=[],log=[],stages=[];
+  p.onViewer=e=>stages.push(e);
+  p.answered=r=>{ctx.answered(r);answers.push(r)};
   const mainFile=path.resolve(__dirname,'../main.js'),main=fs.readFileSync(mainFile,'utf8');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'live-car-rematch-'));
   t.after(()=>{p.stop();fs.rmSync(directory,{recursive:true,force:true})});
@@ -593,6 +598,7 @@ function liveHarness(t,provide=()=>price,initialParse=parse,mode='connected',cat
   }}};
   const env={require:require('node:module').createRequire(mainFile),mainWindow,
     douyinBridgeSession:{active:true},idleQuotes:null,avatarDelivery:null,douyinBridgeProcess:null,douyinDM:null,
+    doubaoFeature:{canReply:()=>!!p.askReply},
     dataStore:{saveLiveComment:c=>c.id,recordMatchFailure:(id,code)=>{issues.push({id,code});return false}},
     parseComment:initialParse,liveCommentContext:ctx,attemptLiveMatch,canIdentify,
     publishInteraction(){},emitLog:(msg,info)=>log.push({msg,info}),
@@ -609,7 +615,7 @@ function liveHarness(t,provide=()=>price,initialParse=parse,mode='connected',cat
   env.board=new QuoteBoard({holdMs:0,quote:env.requestLiveQuote,prepareVoice:link.prepare,priced:c=>ctx.quote(c),
     completed:(c,all,held)=>{cards.push(c);link.feature(c,held)},quoteFailed:env.providerMiss});
   link.receive({type:'room',room:'room'});
-  return {receive:env.handleDouyinComment,ctx,cards,requests,sent,messages,issues,log,jobs,played};
+  return {receive:env.handleDouyinComment,ctx,cards,requests,sent,messages,issues,log,jobs,played,p,answers,stages,service,recovery:env.modelRecovery};
 }
 test('主进程到播报：观众有年份里程、豆包只回车名，仍按原评论估价，只报一次',async t=>{
   const text='宝马GT528 16年开了8万公里';
@@ -715,7 +721,7 @@ test('未写品牌时确实走豆包；用认出的目录车型换瓜子ID，8�
   assert.ok(!room.messages.some(e=>e.scene==='missing'));
   assert.equal(room.played.length,1);
 });
-test('已识别车系但本地车款核对失败，只给右侧明确原因，不用旧的缺信息提醒',async t=>{
+test('自动回复关闭：已识别车系但本地车款核对失败，只给右侧明确原因，不用旧的缺信息提醒',async t=>{
   const room=liveHarness(t),id=216;
   room.receive(event('GT528 16年开了8万公里',id));await tick();
   room.sent[0].finish('{"原文":"GT528","品牌":"宝马","车系":"宝马5系GT 528Li"}');await tick();
@@ -761,7 +767,7 @@ test('主进程：观众在识别返回前重复原话，不抢播，不重复�
   assert.deepEqual(room.jobs.map(j=>j.scene),['quote']);
   assert.ok(!room.messages.some(e=>e.scene==='missing'));
 });
-test('主进程：缺车型、平台未出价只在右侧显示原因，豆包答空也不向观众追问',async t=>{
+test('自动回复关闭：缺车型、平台未出价只在右侧显示原因，豆包答空也不向观众追问',async t=>{
   for(const [id,text,need] of [[203,'16年，手动挡，1.6排量，十万公里：多少钱能买',true],
     [204,'15年宝马GT528，12万公里多少钱',false]]){
     const room=liveHarness(t,()=>({ok:false,code:'NO_MODEL'}));
@@ -1097,7 +1103,7 @@ test('本地反查只撞上配置、车型或年款却不对时，不把错车�
   assert.match(parse(event('特斯拉进口'+plain.replace('24年','19年'))).job?.car,/Model 3\(进口\)/);
   assert.match(parse(event('特斯拉标续3 18年上牌')).job?.car,/Model 3\(进口\)/);
 });
-test('资料未确认后只显示未入队的具体原因，同一人后来主动补齐仍能上卡一次',async t=>{
+test('自动回复关闭：资料未确认显示未入队的具体原因，同一人后来主动补齐仍能上卡一次',async t=>{
   const room=liveHarness(t),id=4500;
   room.receive(event('16年，手动挡，1.6排量，十万公里：多少钱能买',id));await tick();
   assert.equal(room.sent.length,1);room.sent[0].finish('{}');await tick();
@@ -1661,4 +1667,197 @@ test('检测等级不是新车名，补漆追问只关联同一位观众已报�
     assert.equal(!!next.intent.conditionFollowup,damage,who+': '+text);
     if(damage)assert.equal(next.intent.ref.topic,start.intent.ref.topic);
   }
+});
+
+// Same service and the same conversation for recognition and speech.
+// Only the external replies, provider prices, TTS and speaker are fakes.
+const cx5Text='21年马自达cx5 2.0t黑骑士两驱，八万多公里';
+const cx5Reply=JSON.stringify({原文:'马自达cx5',品牌:'马自达',车系:'马自达CX-5',上牌年月:'21年',里程:'八万多公里',配置:['2.0t','黑骑士','两驱']});
+const e300Text='18年19款奔驰e300豪华 18w公里 有喷漆 21年发动机进过水 平台s 能卖多少钱';
+const e300Reply=JSON.stringify({原文:'奔驰e300',品牌:'奔驰',车系:'奔驰E级',上牌年月:'18年',年款:'19款',里程:'18w公里',配置:['e300','豪华']});
+function withChat(room){
+  room.p.setReplyHandler(async request=>{
+    const prior=room.ctx.replyContext(request);
+    if(!request.facts&&prior.skipSpeech)return {ok:true,skipSpeech:true};
+    const result=await room.service.ask({...replyInput(request,prior),liveReply:true,
+      liveCommentId:request.id,topicNumber:request.ref?.topic});
+    return {...result,...(prior.continuation?{continuation:true}:{})};
+  });
+  return room;
+}
+async function settle(){await tick();await tick()}
+test('认车转接：CX-5 保留原话等复查，不能拿 2.0L 冒充 2.0T，核不上只交给豆包口播一次',async t=>{
+  let finishLookup,confirmed;
+  const room=withChat(liveHarness(t,undefined,parse,'connected',{catalog:{async lookup(_, {confirm}){
+    await new Promise(r=>{finishLookup=r});confirmed=confirm();return {che300:true};
+  }}}));
+  room.receive(event(cx5Text,701,'viewer-never-forward'));await settle();
+  assert.equal(room.sent.length,1);
+  assert.match(room.sent[0].prompt,/只做车型识别.*上牌年月.*里程.*配置/);
+  assert.ok(room.sent[0].prompt.includes(cx5Text));
+  room.sent[0].finish(cx5Reply);await settle();
+  assert.equal(room.stages.at(-1).stage,'平台复查车型');
+  assert.deepEqual([room.requests.length,room.sent.length,room.played.length],[0,1,0]);
+  finishLookup();await settle();
+  assert.equal(confirmed,false);assert.equal(room.sent.length,2);
+  const question=room.sent[1].prompt;
+  assert.ok(question.includes(cx5Text));assert.match(question,/未匹配2\.0T.*2\.0L/);
+  assert.match(question,/直播口播.*不报金额.*不追问/);
+  assert.doesNotMatch(question,/viewer-never-forward|本条只做车型识别|"配置"|modelId/);
+  assert.ok(room.stages.some(e=>e.stage==='转豆包回复'&&/2\.0T/.test(e.operatorDetail)));
+  assert.ok(!room.stages.some(e=>e.stage==='未入队'));
+  assert.deepEqual([room.jobs.length,room.cards.length,room.p.matching.size],[0,0,0]);
+  room.p.cue('quoteState','room',{id:701,stage:'转豆包回复'});
+  room.sent[1].finish('这款两驱黑骑士查到的是两升自然吸气，跟你说的涡轮版对不上。');await settle();
+  assert.deepEqual(room.jobs.map(j=>[j.scene,j.gender]),[['reply','female']]);
+  assert.match(room.jobs[0].text,/两驱黑骑士/);
+  assert.equal(room.answers.length,0);assert.equal(room.played.length,1);
+  room.played[0].done();await settle();
+  assert.equal(room.answers.length,1);assert.equal(room.stages.at(-1).stage,'播完');
+  const ViewerProgress=require('../app/viewer-progress');let status;
+  const progress=new ViewerProgress(info=>{status=info},()=>{});
+  room.stages.forEach(s=>progress.change(s));
+  assert.match(status.issue,/#701 豆包已接话.*2\.0T.*2\.0L/);
+  assert.equal(progress.jobs.size,0);
+  assert.deepEqual([room.requests.length,room.cards.length,room.sent.length],[0,0,2]);
+  assert.ok(!room.messages.some(m=>m.scene==='missing'));
+  const valid=withChat(liveHarness(t));
+  valid.receive(event(cx5Text.replace('2.0t','2.0L'),702));await settle();
+  assert.deepEqual(valid.requests.map(j=>[j.modelId,j.registration,j.mileage]),[['1765195','2021-01',8]]);
+  assert.deepEqual(valid.jobs.map(j=>j.scene),['quote']);assert.equal(valid.sent.length,0);
+});
+test('认车转接：奔驰车辆年份、年款、里程和进水年份各自独立，直接估价和豆包补字段后都只上一次卡',async t=>{
+  for(const forceMiss of [false,true]){
+    const room=withChat(liveHarness(t,undefined,forceMiss?()=>({ok:false,code:'DATE',reason:'日期冲突'}):parse));
+    room.receive(event(e300Text,703));await settle();
+    assert.equal(room.sent.length,1);assert.ok(room.sent[0].prompt.includes(e300Text));
+    if(forceMiss){
+      assert.match(room.sent[0].prompt,/只做车型识别.*事故、维修、出险/);
+      assert.equal(room.requests.length,0);room.sent[0].finish(e300Reply);
+    }else{
+      assert.match(room.sent[0].prompt,/正常收车/);assert.match(room.sent[0].prompt,/总共少收/);
+      assert.doesNotMatch(room.sent[0].prompt,/只做车型识别|换回直播口播/);
+      room.sent[0].finish('正常收车两万多，发动机进过水的话，估计得再少个三千到五千。');
+    }
+    await settle();
+    assert.deepEqual(room.requests.map(j=>[j.modelId,j.registration,j.requiredModelYear,j.mileage]),
+      [['1157914','2018-01',2019,18]]);
+    assert.equal(room.cards.length,1);assert.match(room.cards[0].car,/2019款.*E 300 L 豪华型/);
+    assert.equal(room.sent.length,1);assert.deepEqual(room.jobs.map(j=>[j.scene,j.gender]),[['quote','male']]);
+    assert.equal(room.played.length,1);assert.equal(room.p.matching.size,0);
+    assert.ok(!room.messages.some(m=>m.scene==='missing'||m.stage==='未入队'||m.stage==='转豆包回复'));
+  }
+});
+test('认车转接：识别为空或不可解析时，普通回复走原留言，不直接念识别结果、不叠加固定语音',async t=>{
+  const text='16年，手动挡，1.6排量，十万公里：多少钱能买';
+  for(const reply of ['{}','这个我没认出来','{"品牌":"大众","车系":"朗逸","估价":"九万"}']){
+    const room=withChat(liveHarness(t));
+    room.receive(event(text,704));await settle();
+    assert.equal(room.sent.length,1);room.sent[0].finish(reply);await settle();
+    assert.equal(room.sent.length,2);assert.ok(room.sent[1].prompt.includes(text));
+    assert.doesNotMatch(room.sent[1].prompt,/没认出来|九万|朗逸|估算口径/);
+    room.sent[1].finish('同样是手动挡，不同车系二手行情也能差挺多的。');await settle();
+    assert.deepEqual(room.jobs.map(j=>j.scene),['reply']);assert.equal(room.played.length,1);
+    assert.equal(room.requests.length+room.cards.length,0);
+    assert.doesNotMatch(room.jobs[0].text,/补充|没认出来|九万|朗逸/);
+  }
+});
+test('认车转接：收到识别结果后的目录异常仍可接话，入队之后即使异常也不抢答',async t=>{
+  const room=withChat(liveHarness(t));
+  room.recovery.match=()=>{throw Error('模拟临时目录错误')};
+  room.receive(event(cx5Text,708));await settle();
+  room.sent[0].finish(cx5Reply);await settle();
+  assert.equal(room.sent.length,2);assert.match(room.sent[1].prompt,/车款没核准/);
+  room.sent[1].finish('这台车跑了八万多，两驱和四驱得分开来看。');await settle();
+  assert.deepEqual(room.jobs.map(j=>j.scene),['reply']);
+  const {ctx,receive}=session(),e=event(mazda),r=receive(e);
+  let admitted=0;
+  const result=await recovery(ctx,async()=>({ok:true,hint})).resolve(e,r,()=>{
+    admitted++;throw Error('模拟入队后异常');
+  });
+  assert.equal(admitted,1);assert.equal(result.technicalFailure,true);assert.ok(!result.unresolved);
+});
+test('认车转接：失联、发送结果不明、停止直播和真实估价服务失败均不会再发一遍，也不播补资料',async t=>{
+  for(const mode of ['timeout','offline','stopped','provider','noModel','expired']){
+    const provider=['provider','noModel'].includes(mode);
+    const room=withChat(liveHarness(t,()=>({ok:false,code:mode==='noModel'?'NO_MODEL':'20012'}),parse,mode));
+    room.receive({...event(provider?'15年宝马GT528，12万公里多少钱':cx5Text,705),
+      ...(mode==='expired'?{receivedAt:Date.now()-65000}:{})});await settle();
+    if(mode==='stopped')room.p.setAuto(false);
+    if(mode==='timeout')room.sent[0].fail('TIMEOUT');
+    else room.sent[0]?.finish('{}');
+    await settle();
+    assert.equal(room.sent.length,['offline','provider'].includes(mode)?0:1,mode);
+    assert.equal(room.requests.length,provider?1:0,mode);
+    assert.equal(room.jobs.length+room.played.length+room.cards.length,0,mode);
+    assert.equal(room.p.matching.size,0,mode);
+    assert.ok(!room.messages.some(m=>m.scene==='missing'),mode);
+    if(mode==='expired')assert.equal(room.stages.at(-1).stage,'回复过期');
+  }
+});
+test('年份和重复车型：事故日期不是上牌日期，口述回声不等于两台车，真正两车不合并',()=>{
+  for(const [text,plate] of [
+    ['21年朗逸 8万公里 23年5月出险','2021-01'],
+    ['19年凯美瑞2.5 21年出了事故 10万公里','2019-01'],
+    ['17年12月上牌的奥迪A4 19年换过灯 10万公里','2017-12'],
+    [e300Text.replace('平台s','平台S级'),'2018-01']
+  ])assert.equal(parse(event(text)).job?.input.registration,plate,text);
+  assert.equal(parse(event('奔驰E300 豪华 18万公里 21年发动机进过水')).code,'DATE');
+  const echoed=parse(event('福建泉州，21 年 1.2t 运动版雷凌，3.5w 雷凌，原版原漆'));
+  assert.deepEqual([echoed.job?.input.registration,echoed.job?.input.mileage,echoed.job?.input.modelId],['2021-01',3.5,'1414722']);
+  assert.equal(parse(event('21年雷凌 3.5w 雅阁')).ok,false);
+  assert.equal(parse(event('21年雷凌和19年雷凌 3.5w 雷凌')).ok,false);
+});
+test('认车转接：同一观众补充或更正成功，尚未播的旧接话退出，只报最新的车',async t=>{
+  for(const [first,second,hint,expected] of [
+    ['16年手动挡1.6排量十万公里多少钱能卖','大众朗逸','{}',['27712','2016-01',10]],
+    [cx5Text,'是2.0L的',cx5Reply,['1765195','2021-01',8]],
+    [cx5Text,cx5Text.replace('2.0t','2.0L'),cx5Reply,['1765195','2021-01',8]]
+  ]){
+    const room=withChat(liveHarness(t));
+    room.receive(event(first,801));await settle();
+    room.sent[0].finish(hint);await settle();
+    assert.equal(room.sent.length,2);assert.match(room.sent[1].prompt,/换回直播口播/);
+    room.receive(event(second,802));await settle();
+    room.sent[1].finish('这两款的价格还真不一样。');await settle();
+    assert.deepEqual(room.requests.map(x=>[x.modelId,x.registration,x.mileage]),[expected],second);
+    assert.ok(room.stages.some(s=>s.id===801&&s.stage==='取消'));
+    assert.deepEqual(room.jobs.map(x=>x.scene),['quote']);assert.equal(room.played.length,1);
+    assert.equal(room.cards.length,1);
+  }
+});
+test('认车转接：别人的车不撤掉原观众接话；已经开口的原回复也不突然截断',async t=>{
+  for(const started of [false,true]){
+    const room=withChat(liveHarness(t));
+    room.receive(event(cx5Text,803));await settle();room.sent[0].finish(cx5Reply);await settle();
+    if(started){room.sent[1].finish('八万多公里的车，两种动力版本要分开来算。');await settle()}
+    room.receive(event(cx5Text.replace('2.0t','2.0L'),804,started?'u1':'u2'));await settle();
+    if(!started){room.sent[1].finish('八万多公里的车，两种动力版本要分开来算。');await settle()}
+    assert.equal(room.played.length,1);room.played[0].done();await settle();
+    assert.deepEqual(room.jobs.map(x=>x.scene).sort(),['quote','reply']);assert.equal(room.played.length,2);
+    assert.equal(room.cards.length,1);assert.ok(!room.stages.some(s=>s.stage==='取消'));
+  }
+});
+test('认车转接：无价接话不带旧的价格判断、配置核验；JSON、凭空报价或追问资料都不进语音',async t=>{
+  const input=replyInput({unpriced:true,question:cx5Text,facts:'本次未核实到价格。'},
+    {priceCheck:{low:2,high:3},trim:{conflict:true},facts:'上辆车报价'});
+  assert.equal(input.unpriced,true);assert.equal(input.facts,'本次未核实到价格。');
+  assert.equal(input.priceCheck??input.trim,undefined);
+  for(const reply of [cx5Reply,'这车能卖个八万到九万左右。','你先发一下车型和年份吧。']){
+    const room=withChat(liveHarness(t));
+    room.receive(event(cx5Text,805));await settle();
+    room.sent[0].finish(cx5Reply);await settle();room.sent[1].finish(reply);await settle();
+    assert.equal(room.sent.length,2);assert.equal(room.stages.at(-1).stage,'豆包失败');
+    assert.equal(room.requests.length+room.jobs.length+room.played.length,0);
+  }
+});
+test('认车转接：进水和其他车况分开判断，否定或提及进水管不触发折价',()=>{
+  const observe=text=>{
+    const ctx=new LiveCommentContext({classify});ctx.session('room');
+    const e=event('18年奔驰E300 18万公里 '+text+' 能卖多少钱');
+    return ctx.observe(e,parse(e)).specialConditions;
+  };
+  assert.ok(observe('21年发动机进过水').includes('进水'));
+  for(const text of ['发动机没有进过水','水箱进水管换了','发动机未进水','没被淹'])
+    assert.ok(!observe(text).includes('进水'),text);
 });

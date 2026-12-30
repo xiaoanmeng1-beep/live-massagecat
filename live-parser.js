@@ -3,7 +3,7 @@
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase();
 const compact = value => normalize(value).replace(/[\s·・-]/g, '');
 const {numberedBadges,gradePattern}=require('./app/series-badge');
-const {verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern,maskInspectionGrades}=require('./app/valuation-facts');
+const {verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern,maskInspectionGrades,maskIncidentDates}=require('./app/valuation-facts');
 const {editionOnModel}=require('./app/catalog-identity');
 const {isNative:isGuaziModel}=require('./app/guazi-native');
 // A bare number may be the root of a real trim (528 → 528i). Use the
@@ -1114,7 +1114,8 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // A dangling decimal before an engine unit is a spoken 2.0T-style
     // displacement, not punctuation connecting T to the following odometer.
     refresh();
-    const fields=vehicleText(source,aionCodes).replace(/(?<![a-z])([a-z]{2,12})\s*\d{3}(?=(?:19|20)?\d{2}[年款]|\d{1,2}(?:\.\d+)?万公里)/g,
+    const vehicleDates=maskIncidentDates(source);
+    const fields=vehicleText(vehicleDates,aionCodes).replace(/(?<![a-z])([a-z]{2,12})\s*\d{3}(?=(?:19|20)?\d{2}[年款]|\d{1,2}(?:\.\d+)?万公里)/g,
       (word,division)=>numberedDivisions.has(division)?word+' ':word);
     const splitEngine=fields.replace(/(?<![a-z0-9])([a-z]{1,8}\d{1,3})([1-6]\.\d)(?=\s*(?:[tl](?![a-z])|排量|手动|自动|自吸|涡轮|值多少|多少钱|[，,。！？!?]|$))/g,
       (all,code,engine,index,text)=>{
@@ -2544,6 +2545,8 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         if(bare&&!/^\s*\d{2}月/.test(rest)) registrations.push(bare[1]);
         else if(conversationalYear)registrations.push(conversationalYear);
       }
+      if(vehicleDates!==source&&!registrations.length&&!trims.length)
+        return skip('DATE','只有车况事件时间，未核实上牌年份或年款');
       // Preserve numeric month shorthand. Chinese months need a date/registration
       // anchor: “21年上牌，四月脱保” does not make April its registration month.
       const monthPattern=/(?<!\d)\d{1,2}\s*月|(?<=\d\s*年\s*|上牌\s*[:：]?\s*)[零〇一二两三四五六七八九十]{1,3}\s*月|(?<![零〇一二两三四五六七八九十])[零〇一二两三四五六七八九十]{1,3}\s*月(?=份?\s*(?:上牌|落户))/g;
@@ -3191,6 +3194,19 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     if(paste&&description(paste[1])===description(paste[3])&&paste[1].search(vehicleYear)>=0)
       return parse({...comment,text:paste[1]+paste[2]});
     const original=parseOnce(comment);
+    if(original.code==='MULTIPLE_CARS'){
+      // A dictated description can repeat the exact family immediately
+      // after the odometer. Remove only this echo, never a second spec.
+      const echo=raw.match(/\d+(?:\.\d+)?\s*(?:万?(?:公里|千米)|km|w)\s+([\p{Script=Han}a-z0-9-]{2,16})(?=[,，。\s]*(?:原版原漆|原车原漆|全车原漆|一手车)?[，,。！？?!\s]*$)/u);
+      if(echo&&!/(?:另外|另一|还有一|两[辆台]|[和与跟或比]|还是|分别)/u.test(raw)){
+        const end=echo.index+echo[0].length,start=end-echo[1].length;
+        const before=raw.slice(0,start);
+        if(before.includes(echo[1])&&before.split(echo[1]).length===2){
+          const retry=parseOnce({...comment,text:before+raw.slice(end)});
+          if(retry.ok&&compact(retry.job.seriesName)===compact(echo[1]))return retry;
+        }
+      }
+    }
     if(original.code==='NO_SERIES'&&!comment[verifiedFields]?.scope&&
        (raw.search(vehicleYear)>=0||raw.search(vehicleDistance)>=0)){
       for(const [title,row] of makeFamilyCollisions){

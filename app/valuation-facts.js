@@ -3,8 +3,20 @@
 // Inspection grades can look like an entire model name (S级, A级).
 // Use exactly the same exclusion in the parser and the conversation index.
 function maskInspectionGrades(text){
-  return text.replace(/(?:查博士(?:检测报告)?|平台检测报告|(?:第?三方)?检测(?:报告|结果)|车况(?:评定|评级|等级|评分)|检测(?:评级|等级)|评级)\s*(?:[,，、]?\s*(?:显示|评定|评级|等级|过了|通过了?))?\s*[:：为是]?\s*[sabcd](?:[+-])?\s*级(?=$|[\s，,。;；:：!！?？、]|车况|精品|原版|无事故)/giu,
+  return text.replace(/(?:查博士(?:检测报告)?|平台(?:检测报告)?|(?:第?三方)?检测(?:报告|结果)|车况(?:评定|评级|等级|评分)|检测(?:评级|等级)|评级)\s*(?:[,，、]?\s*(?:显示|评定|评级|等级|过了|通过了?))?\s*[:：为是]?\s*[sabcd](?:[+-])?\s*级(?=$|[\s，,。;；:：!！?？、]|车况|精品|原版|无事故)/giu,
     m=>' '.repeat(m.length));
+}
+
+// Work on the uncut sentence: removing the car name first can put its
+// registration year next to an unrelated repair. Leave the event itself
+// in the viewer's question, and preserve offsets for catalogue matching.
+function maskIncidentDates(text){
+  const incident=/^\s*(?:曾经?|曾于|有过|发生过?|做过?|出现过?|出了?|被)?\s*(?:发动机|变速箱|车厢|车内|整车|底盘|前后|[左右]?[前后]?(?:车门|大灯|门|杠|翼子板|叶子板)|气囊)?\s*(?:进(?:过|了)?水|水淹|泡(?:过|了)?水|被淹|涉水|事故|出(?:过|了)?险|追尾|碰撞|撞了|撞过|理赔|大修|维修|换过|更换|换了|喷(?:了|过)?漆|补(?:了|过)?漆|钣金|爆过|弹出)/u;
+  const masked=text.replace(/(?<![\d.])(?:19|20)?\d{2}\s*年(?!\s*款)(?:\s*\d{1,2}\s*月份?)?/gu,(date,i)=>{
+    if(/(?:上牌|注册|登记|落户|出厂|生产|提车)(?:时间|日期)?\s*[:：是为]?\s*$/u.test(text.slice(0,i)))return date;
+    return incident.test(text.slice(i+date.length))?' '.repeat(date.length):date;
+  });
+  return masked;
 }
 
 // The service may recognise a family the catalogue missed. All other
@@ -133,4 +145,4 @@ function shortFamilySpan(text,series,brand){
   return null;
 }
 
-module.exports={maskInspectionGrades,readFields,vehicleParts,verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern};
+module.exports={maskInspectionGrades,maskIncidentDates,readFields,vehicleParts,verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern};

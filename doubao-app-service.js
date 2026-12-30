@@ -265,7 +265,7 @@ class DoubaoAppService{
   receipt(input,stage,code){
     const id=input.liveCommentId;
     if(!this.log||!Number.isSafeInteger(id)||id<=0||(!input.liveReply&&!input[MODEL_ONLY]))return;
-    const kind=input[MODEL_ONLY]?'识别车型':input.purchase?'买价':input.discount?'车况':input.comparison?'对比':'咨询';
+    const kind=input[MODEL_ONLY]?'识别车型':input.unpriced?'未匹配接话':input.purchase?'买价':input.discount?'车况':input.comparison?'对比':'咨询';
     try{this.log('直播豆包请求',{id,kind,stage,...(/^[A-Z0-9_]{2,48}$/.test(code||'')?{code}:{})});}
     catch{} // A failing diagnostic sink must not interrupt the conversation.
   }
@@ -307,14 +307,18 @@ class DoubaoAppService{
     // other types of work never consume a turn.
     const natural=!identify&&input.liveReply===true&&initialPrompt===DEFAULT_INITIAL_PROMPT&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE;
     const mood=natural?conversationCue(input.prompt):'';
-    const eligible=mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
+    const unpriced=!identify&&input.liveReply===true&&input.unpriced===true;
+    const eligible=!unpriced&&mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
     const recap=eligible&&this.recapTurn===3;
-    let requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
+    // Stock sales / damage cues assume a price or ask for more details.
+    // Here we have neither a verified price nor a request for a sales pitch.
+    let requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,unpriced?input:this.knowledgeStore().enrich(input),
       {recap,natural,mood,plainName:this.useLegacyAddress(this.settings)});
     if(!identify&&input.liveReply===true&&Number.isSafeInteger(input.liveCommentId)){
       // Keep custom initial text and existing conversation intact. No second
       // initialization and no additional request. Never apply to model JSON.
       requestPrompt=livePublic.plain(requestPrompt);
+      if(unpriced)requestPrompt+='\n这条换回直播口播，只回能直接念的话，不返回JSON。车款没核准，不报金额、不套用旧价。顺着这条留言说清能确定的差别或车况影响，不猜车、不追问、不让补资料，不说后台流程。';
       if(!initialPrompt.includes(LIVE_PUBLIC_RULE))requestPrompt+='\n口播不提平台、软件或项目名，不引流，不追问车辆资料。';
     }
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
