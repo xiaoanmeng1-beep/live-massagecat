@@ -136,6 +136,14 @@ function classify(r){
    /(?:公里|千米|km)[,。]?\d{1,3}(?:\.\d+)?(?:能买|能入手|可以买|可以入手)/u.test(t)||
    /\d+(?:\.\d+)?个[,。]?\d+(?:\.\d+)?(?:万|w)?(?:公里|千米|km)[,。]?(?:怎么样|咋样|合适)/u.test(t)))
    return {...answer(1,'报价和疑问之间夹有车辆信息，先估价再判断是否合适'),purchase:true};
+ // When the viewer supplies a bid, get a reference price before answering
+ // whether to sell or negotiate. Don't price a repair or a vague complaint.
+ if(y&&m&&!/(?:维修|保养|配件|修车|换件|贷款|保险)(?:费|报价|价格)?[,:]?\d/u.test(t)){
+   if(/(?:车商|车贩子|收车的)(?:那边)?(?:给|出)(?:我|价|了)*\d+(?:\.\d+)?(?:万|w|块|元)?[,。]?(?:卖了)?(?:亏(?:这么多|不亏|吗)|合适|划算)/u.test(t))
+     return {...answer(1,'车商给出收车价，先估价再判断是否合适'),saleOffer:true};
+   if(/(?:\d+(?:\.\d+)?(?:万|w|元|块)|\d+\.\d+)(?:这个价(?:格)?|这价)?[,。]?(?:还)?(?:能不能|能|可以|可不可以)(?:再)?砍/u.test(t))
+     return {...answer(1,'买家给出要价，先估价再判断议价空间'),purchase:true};
+ }
  if(asksAboutOffer(t)){
    if(/我(?:想|打算|准备)?卖|我(?:的|这台)车.{0,8}(?:卖|能收)|收我的|卖给|收车价|(?:车商|车贩子|你们)(?:收|给|出价)|报废/u.test(t))
      return answer(r.parserMatched?1:3,'卖方询问收车出价');
@@ -162,6 +170,9 @@ function classify(r){
   return answer(2,'在问选择、值不值得买、业务或用车问题',price?'待复核':'明确',price?['混合意图：咨询中也有询价，需确认主要诉求']:[]);
  }
  if(RE.service.test(t)&&!price)return answer(2,'收车、联系、地点或业务咨询','明确');
+ if(/^(?:0\d|1\d|2[0-6])[a-z]{1,3}(?:\d{1,3}(?:max|pro|ultra|air|plus)|(?:豪华|尊贵|时尚|运动|舒适)).{0,16}$/u.test(t)||
+    /^(?:0\d|1\d|2[0-6])\s+[a-z]{1,3}\d{1,3}(?:\s|[,，]).*(?:原漆|原版|公里|补漆)/iu.test(String(r.text).trim()))
+   return {...answer(1,'年份、车型代号和配置描述，按目录确认车型','推测'),unresolvedVehicle:true};
  if(price){
   if(v||brand||y||m)return answer(1,'询问车价或市场价格，资料缺少也仍是估价','明确',!v?['车型线索不完整，分类不代表可以直接出价']:[]);
   if(/评估一台车|帮.*评估|报价|估价|估一下|我要卖|有台车/u.test(t))return answer(1,'明确提出估价请求，尚未报齐车辆资料','明确',['需车型或前文']);

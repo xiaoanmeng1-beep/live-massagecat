@@ -54,9 +54,14 @@ test('简称保留车系信息，动力不详的复判留在同车系和同年�
   match('26年广汽传祺ES9旅行者 三万公里','1870958','2026-01',3);
   ignored('26年广汽传祺ES9旅行者 1.5T 三万公里','NO_TRIM');
   ignored('宝马❌112年1月1号跑了157000公里','NO_SERIES');
-  const retry=parse({text:'23年，速腾，1.2T，白色，3万公里'});
+  const known=parse({text:'23年，速腾，1.2T，白色，3万公里'});
+  assert.equal(known.matchPath,'character-primary');
+  assert.match(known.job.car,/2023款 速腾 200TSI/);
+  // This older entry doesn't have the same verified engine mapping.
+  // The manual picker retains its old fallback; live quotes recheck it.
+  const retry=parse({text:'21年，速腾，1.2T，白色，3万公里'});
   assert.equal(retry.matchPath,'character-fallback');
-  assert.match(retry.job.car,/2023款 速腾 200TSI/);
+  assert.match(retry.job.car,/2021款 速腾 200TSI/);
   ignored('2019款途岳1.5T 7万公里','NO_TRIM');
   const partial=parse({text:'25年的吉利银河探索家202 26年1月份上牌，跑了12,000公里。，现在还值多少钱？'});
   assert.match(partial.job?.car,/2025款 银河.*探索/);

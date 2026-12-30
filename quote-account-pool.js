@@ -1,4 +1,5 @@
 'use strict';
+const {isNative}=require('./app/guazi-native');
 const KEY='quote.pool.v1',HOLDS='quote.cooldowns.v1',ROUND=10,HOUR=3600000;
 const key=a=>a.provider+':'+a.id;
 function interleave(accounts){
@@ -42,6 +43,8 @@ class QuoteAccountPool {
   }
   async run(input,scope,{provider}={}){
     scope?.check();
+    // A provider-only model has no Che300 ID, including on replay.
+    if(isNative(input?.modelId))provider='guazi';
     let all=this.ready(provider),selected=all.find(a=>key(a)===this.state.current)||all[0];
     const selectedProvider=provider||selected?.provider||this.state.current.split(':')[0]||'che300';
     // Quote identity is the vehicle + registration + region + mileage, not

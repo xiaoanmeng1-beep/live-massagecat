@@ -83,7 +83,7 @@
       ideas.some(re=>re.test(a)&&re.test(b));
   }
   function eligible(entry,bank){
-    if(!entry||entry.dead||entry.clarify||entry.warning||!bank?.rows?.length||bank.enabled===false)return;
+    if(!entry||entry.dead||entry.fanInteraction||entry.warning||!bank?.rows?.length||bank.enabled===false)return;
     const request=entry.request||{},answer=entry.answer||entry.row?.text;
     const topic=topicFor(request.question,entry.generated?null:entry.row,request);
     if(!topic||!answer)return;

@@ -1,6 +1,8 @@
 'use strict';
 const {localVehiclePhoto}=require('./vehicle-photos');
 const {MODEL_RULE_VERSION,powerOf,samePower,compatibleModel}=require('./app/provider-power');
+const {isNative,nativeSource,nativeRows}=require('./app/guazi-native');
+const {directoryFamilies}=require('./app/catalog-identity');
 const QUOTE_BASIS='dealer', GUAZI_CACHE_PREFIX='guazi:dealer:';
 const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/汽车|款|[\s·\-()（）\[\]]/g,'');
 const cleanId=x=>/^\d+$/.test(String(x||'')) && +x>0 ? String(x) : '';
@@ -8,10 +10,11 @@ function fail(code,message){return {ok:false,code,message};}
 function quoteCacheKey(input){
   const date=String(input.registration||'').match(/^(\d{4})-(\d{1,2})$/), mileage=Number(input.mileage);
   if(!date || +date[2]<1 || +date[2]>12 || !Number.isFinite(mileage) || mileage<=0 || mileage>100 ||
-      ![input.provinceId,input.cityId,input.modelId].every(id=>cleanId(id)))return '';
+      ![input.provinceId,input.cityId].every(id=>cleanId(id))||!cleanId(input.modelId)&&!isNative(input.modelId))return '';
   return GUAZI_CACHE_PREFIX+[input.provinceId,input.cityId,input.modelId,date[1]+'-'+String(+date[2]).padStart(2,'0'),mileage].join(':');
 }
 function sourceVehicle(store,input) {
+  if(isNative(input.modelId))return nativeSource(store.db,input);
   return store.db.prepare(`SELECT m.id,m.category,m.brand_id brandId,m.series_id seriesId,
     m.name,m.year,m.catalog_price catalogPrice,b.name brandName,s.name seriesName,
     c.name cityName FROM models m JOIN brands b ON b.category=m.category AND b.id=m.brand_id
@@ -148,6 +151,8 @@ function validMapping(db,source,input,cached){
   const target=cached?.providerModel;
   if(!source||!cleanId(target?.id)||!cleanId(target.seriesId)||!compatibleModel(source,target)||
       input.requiredModelYear&&+target.year!==+input.requiredModelYear)return false;
+  if(source.category==='guazi')return source.carId===String(target.id)&&source.seriesId===String(target.seriesId)&&
+    +source.year===+target.year&&source.name===target.name;
   if(cached.modelRuleVersion===MODEL_RULE_VERSION)return true;
   if(![3,4].includes(cached.modelRuleVersion))return false;
   const read=scope=>{try{return JSON.parse(db.prepare("SELECT payload FROM provider_catalog WHERE provider='guazi' AND scope=?").get(scope)?.payload||'null');}catch{return null;}};
@@ -219,9 +224,9 @@ class GuaziService {
     }
     return linked;
   }
-  async catalog(scope,method,params={}) {
+  async catalog(scope,method,params={},maxAge=3*86400000) {
     const row=this.store.db.prepare("SELECT payload,updated_at FROM provider_catalog WHERE provider='guazi' AND scope=?").get(scope);
-    if(row && Date.now()-row.updated_at<3*86400000)try{return JSON.parse(row.payload);}catch{}
+    if(row && Date.now()-row.updated_at<maxAge)try{return JSON.parse(row.payload);}catch{}
     if(this.pending.has(scope))return this.pending.get(scope);
     const task=(async()=>{
       const r=await this.call(method,params);
@@ -232,10 +237,44 @@ class GuaziService {
       return r.data;
     })().finally(()=>this.pending.delete(scope));this.pending.set(scope,task);return task;
   }
+  // Only used after the original local join and the Che300 dropdown miss.
+  // Reuse the normal Guazi directory and its persistent provider_catalog.
+  async lookupFamilies(request,current) {
+    const read=(key,method,params)=>this.catalog(key,method,params,5*60000);
+    const brands=await read('brands','brands');
+    const brand=matchingName(Object.values(brands.filterValue?.common||{}).flat(),request.brand,'',{partial:false});
+    if(!current()||!cleanId(brand?.id))return [];
+    const list=await read('series:'+brand.id,'series',{brandId:brand.id});
+    const families=directoryFamilies(list.filterValue?.tagList||[],request);
+    if(!current()||!families.length)return [];
+    const cities=await read('cities','cities');
+    const allCities=Object.values(cities.common||{}).flat();
+    const city=allCities.find(c=>request.city&&norm(c.name).replace(/市$/u,'')===norm(request.city).replace(/市$/u,''))||
+      allCities.find(c=>c.name==='广州');
+    const cityId=cleanId(city?.city_id);
+    if(!cityId)return [];
+    const found=[];
+    for(const family of families){
+      if(!current())return [];
+      const data=await read('models:'+family.id,'models',{tagId:family.id,selectType:1,selectedCity:cityId,guazi_city:cityId});
+      const models=nativeRows(brand,family,data,list.filterValue?.tagList||[]);
+      if(models.length)found.push({brand,family,models});
+    }
+    return found;
+  }
   async resolve(input,scope) {
     const check=()=>scope?.check();check();
     const source=sourceVehicle(this.store,input);
     if(!source)return fail('NO_MODEL','本地车型记录缺失');
+    if(source.category==='guazi'){
+      const cities=await this.catalog('cities','cities');
+      check();
+      const city=Object.values(cities.common||{}).flat().find(c=>
+        norm(c.name).replace(/市$/,'')===norm(source.cityName).replace(/市$/,''));
+      if(!cleanId(city?.city_id))return fail('NO_CITY','瓜子目录未找到城市');
+      const model={id:source.carId,seriesId:source.seriesId,name:source.name,year:+source.year,imageUrl:source.imageUrl};
+      return {ok:true,source,model,params:buildQuoteParams(model,input,city.city_id)};
+    }
     const brands=await this.catalog('brands','brands');
     check();
     const brand=matchingName(Object.values(brands.filterValue?.common||{}).flat(),source.brandName);
@@ -308,7 +347,7 @@ class GuaziService {
         vehicle:{name:matched.model.name,...photo}};
       // Store a photo reference, not another base64 copy for every mileage.
       this.store.saveQuote(key,{...result,vehicle:{...result.vehicle,imageData:''}});
-      try{this.learn?.(matched.source,input,result,key+':'+result.fetchedAt);}catch(e){this.log('后台学习失败，不影响已取得的瓜子报价',{message:e.message});}
+      try{if(matched.source.category!=='guazi')this.learn?.(matched.source,input,result,key+':'+result.fetchedAt);}catch(e){this.log('后台学习失败，不影响已取得的瓜子报价',{message:e.message});}
       this.log('瓜子车商报价已取得',{modelId:matched.model.id,cityId:matched.params.cityId});
       return result;
     }catch(e){return e.result||fail('GUAZI_REQUEST_FAILED',e.message);}

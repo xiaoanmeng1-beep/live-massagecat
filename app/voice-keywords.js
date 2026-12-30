@@ -99,7 +99,7 @@
     const addressed=full.replace(/^(?:主播|老板|大哥|请问)(?:你好|请问)?/u,'');
     const location=addressed.replace(/^(?:我|车|车子|人)?在/u,'');
     for(const [scene,bank] of Object.entries(library?.scenes||{})){
-      if(bank.enabled===false)continue;
+      if(scene==='missing'||bank.enabled===false)continue;
       for(const row of bank.rows||[]){
         if(row.stockRule&&['identity-check','identity-other'].includes(row.groupId))continue;
         if(intent?.knownVehicle&&row.stockRule&&(['short-B1','short-B7info','short-A8','missed'].includes(row.groupId)

@@ -47,8 +47,8 @@ const {AvatarDelivery}=require('./app/queued-avatar');
 const { createCommentClassifier } = require('./app/live-comment-intent');
 const { LiveCommentContext } = require('./app/live-comment-context');
 const { LiveModelRecovery,canIdentify } = require('./app/live-model-match');
+const { LiveCatalogLookup } = require('./app/live-catalog-lookup');
 const { registerFailureIpc } = require('./failure-ipc');
-const { reasonLabels: voiceReasonLabels } = require('./app/live-voice');
 const { VoiceLibrary, registerVoiceIpc } = require('./voice-library');
 let voiceLibrary;
 let doubaoFeature;
@@ -201,20 +201,22 @@ function getLiveStatus() {
   return douyinBridgeSession?.snapshot() || { state: 'closed', connected: false, room:'', process:{state:'idle'} };
 }
 
-function quoteProgress(event,stage,reason){
+function quoteProgress(event,stage,reason,operatorDetail){
   if(!boardSpeech.eligible(event.id,event.room))return;
-  voiceCue('quoteState',event.room,{id:event.id,stage,reason});
+  voiceCue('quoteState',event.room,{id:event.id,stage,reason,...(operatorDetail?{operatorDetail}:{})});
 }
 
-function quoteMiss(event,result,lookupUnresolved=false){
+function quoteMiss(event,result,lookupAttempted=false){
   if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
-  const {id,name,room,userId}=event;
-  // Never treat an unstarted model lookup as a request for viewer details.
+  const {id}=event;
+  // An unstarted lookup isn't a negative match.
   // A known series with an incompatible explicit trim is handled locally.
-  if(result.technicalFailure||(event.autoAtReceipt&&canIdentify(result)&&!result.trimMismatch&&!lookupUnresolved)){
+  if(result.technicalFailure||(event.autoAtReceipt&&canIdentify(result)&&!result.trimMismatch&&!lookupAttempted)){
     const code=result.technicalFailure?result.code:'MODEL_LOOKUP_UNAVAILABLE';
-    quoteProgress(event,'估价失败',code);
+    quoteProgress(event,'估价失败',code,result.operatorDetail);
     emitLog('直播认车未完成，不播补资料',{id,code});
+    if(result.operatorDetail&&dataStore.recordMatchFailure(id,code,result.operatorDetail)&&mainWindow&&!mainWindow.isDestroyed())
+      mainWindow.webContents.send('live:failures-changed');
     return;
   }
   if(result.ignored){
@@ -223,13 +225,11 @@ function quoteMiss(event,result,lookupUnresolved=false){
     return;
   }
   const code=result.separateVehicles?'MULTIPLE_CARS':result.code==='NO_MODEL'?'NO_TRIM':result.code;
-  if(Object.hasOwn(voiceReasonLabels,code)){
-    const ref=event.intent?.ref;
-    const clarify=code==='DATE'||canIdentify(result);
-    if(clarify)liveCommentContext?.awaitDetail(ref,id,code,result.detailText,result.seriesOptions);
-    if(boardSpeech.eligible(id,room))voiceCue('missing',room,{id,name,viewer:userId||'',ref,code,clarify,lookupUnresolved,
-      ...(result.seriesOptions?{choices:result.seriesOptions.choices}:{})});
-  }else quoteProgress(event,'未入队',code);
+  // Keep a short-lived link for voluntary corrections. A failed quote
+  // terminates on the operator panel; it never schedules a voice reply.
+  if(code==='DATE'||canIdentify(result))
+    liveCommentContext?.awaitDetail(event.intent?.ref,id,code,result.detailText,result.seriesOptions);
+  quoteProgress(event,'未入队',code,result.operatorDetail);
   emitLog('直播评论未入队',{id,code:result.code,reason:result.reason});
   if(dataStore.recordMatchFailure(id,result.code,result.reason)&&mainWindow&&!mainWindow.isDestroyed())
     mainWindow.webContents.send('live:failures-changed');
@@ -258,7 +258,7 @@ async function providerMiss(job,code,retry){
   liveCommentContext?.clearDetail(event.intent?.ref,event.id);
   if(result.cancelled)return;
   if(result.ignored||result.technicalFailure)quoteMiss(event,result);
-  else quoteProgress(event,'估价失败',code);
+  else quoteProgress(event,'估价失败',code,result.operatorDetail);
 }
 
 function handleDouyinComment(comment) {
@@ -306,9 +306,7 @@ function handleDouyinComment(comment) {
   try {
     const admitted=accepted=>{
       douyinDM?.admit(accepted);
-      // A masked nickname isn't a receipt: another viewer with the same
-      // name must not cancel a pending question about the missing model.
-      if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{id,viewer:comment.userId||''});
+      if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{id});
       // An optional image must never delay or invalidate an admitted quote.
       try {
         const avatar=payload?.avatarUrl || payload?.avatar_url || payload?.avatar;
@@ -396,13 +394,18 @@ function cancelLiveConnection(){
 
 function initializeQuoteBoard() {
   const started=Date.now();
-  parseComment = makeParser(dataStore.db);
+  parseComment = makeParser(dataStore.db,{strictQuotes:true});
   parseComment.warm();
   try {
     const catalog=dataStore.db.prepare("SELECT DISTINCT s.name,b.name brand FROM series s JOIN brands b ON s.category=b.category AND s.brand_id=b.id WHERE s.category='passenger'").all();
     const places=dataStore.db.prepare('SELECT name FROM cities UNION SELECT name FROM provinces').all().map(r=>r.name);
     liveCommentContext=new LiveCommentContext({classify:createCommentClassifier({catalog,places})});
-    modelRecovery=new LiveModelRecovery({db:dataStore.db,parse:parseComment,context:liveCommentContext,
+    const liveCatalog=new LiveCatalogLookup({store:dataStore,dropdown:{
+      brands:c=>queueCatalogTask('live:brands:'+c,()=>scrapeBrands(c)),
+      series:(c,b)=>queueCatalogTask('live:series:'+c+':'+b,()=>scrapeSeries(c,b)),
+      models:(c,b,s)=>queueCatalogTask('live:models:'+c+':'+b+':'+s,()=>scrapeModels(c,b,s))
+    },guazi:()=>quotePool?.ready('guazi').some(a=>a.active)?guaziService:null});
+    modelRecovery=new LiveModelRecovery({db:dataStore.db,parse:parseComment,context:liveCommentContext,catalog:liveCatalog,
       recognizer:()=>doubaoFeature?.recognizer(),progress:quoteProgress,log:emitLog});
   }catch(error){emitLog('直播留言分类初始化失败，保留原报价流程',{message:error.message});}
   const parsed=Date.now();
@@ -453,6 +456,10 @@ function requestLiveQuote(input, { strictProvider = false, provider, requestScop
     let account, beforeRequests;
     try {
       if(typeof quotePool!=='undefined' && quotePool)return await scope.wait(()=>quotePool.run(input,scope,{provider}));
+      if(String(input.modelId).startsWith('gz-')){
+        if(typeof guaziService==='undefined'||!guaziService)return {ok:false,code:'NO_ACCOUNT',message:'瓜子报价暂不可用'};
+        return await scope.wait(()=>guaziService.quote(input,scope));
+      }
       if (typeof guaziService !== 'undefined' && guaziService && dataStore.getSetting('quote.provider', 'che300') === 'guazi') {
         const result=await scope.wait(() => guaziService.quote(input,scope));
         // A catalog/price miss stays on its selected platform. Only an absent
@@ -2559,10 +2566,6 @@ app.whenReady().then(async () => {
       const count=voiceLibrary.installOpeningPack();
       if(count)emitLog('已导入女声开场介绍',{录音:count});
     }catch(e){emitLog('开场介绍导入失败，原话术库保留',{原因:e.message});}
-    try{
-      const count=voiceLibrary.installReminderPack();
-      if(count)emitLog('已导入点名提醒',{录音:count});
-    }catch(e){emitLog('提醒录音导入失败，原话术库保留',{原因:e.message});}
     try{
       const update=voiceLibrary.installMaleB({isLive:()=>!!douyinBridgeSession?.active,log:emitLog,notify:changes=>{
         if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())

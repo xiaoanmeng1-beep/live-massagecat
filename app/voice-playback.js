@@ -32,20 +32,21 @@ class VoicePlayer{
     r.last=id;return s.rows.find(x=>x.id===id);
   }
   cue(scene,room){
+    if(scene==='missing')return;
     const s=this.library?.scenes[scene],now=this.now();
     if(!this.auto||!this.room||room!==this.room||!s?.enabled||!s.rows.length)return;
     if(scene==='intro'&&(this.current||this.queue.length))return;
-    const cooldown={welcome:30000,missing:15000,intro:120000,quote:0}[scene];
+    const cooldown={welcome:30000,intro:120000,quote:0}[scene];
     if(now-(this.last[scene]??-Infinity)<cooldown)return;
     this.queue=this.queue.filter(x=>x.scene!==scene && x.until>now); // only newest outstanding cue of each kind
-    this.queue.push({scene,until:now+({quote:20000,missing:10000,welcome:8000,intro:2000}[scene])});
+    this.queue.push({scene,until:now+({quote:20000,welcome:8000,intro:2000}[scene])});
     this.last[scene]=now;this.drain();
   }
   tick(){if(this.auto&&this.room&&this.now()>=this.introAt&&!this.current&&!this.queue.length){
     this.introAt=this.now()+120000;this.cue('intro',this.room)}}
   drain(){
     if(!this.auto||!this.room||this.current)return;
-    const priority=['quote','missing','welcome','intro'];
+    const priority=['quote','welcome','intro'];
     this.queue=this.queue.filter(x=>x.until>this.now()&&this.library?.scenes[x.scene]?.enabled)
       .sort((a,b)=>priority.indexOf(a.scene)-priority.indexOf(b.scene));
     while(this.queue.length){const {scene}=this.queue.shift(),item=this.pick(scene);

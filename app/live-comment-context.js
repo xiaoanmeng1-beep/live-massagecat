@@ -524,7 +524,7 @@ function routeComment(event,analysis,parsed,parse){
     ...(analysis.purchase?{purchase:true}:{}),...(analysis.saleVsScrap?{comparison:true}:{})};
   if(quote&&parsed?.job){
     if(ref)parsed.job.commentContextRef=ref;
-    if(damage||analysis.saleVsScrap||analysis.purchase)parsed.job.conditionQuestion=supplement;
+    if(damage||analysis.saleVsScrap||analysis.saleOffer||analysis.purchase)parsed.job.conditionQuestion=supplement;
     else {
       const focus=focusOf(text);
       if(focus)parsed.job.quoteFocus=focus;
@@ -532,7 +532,7 @@ function routeComment(event,analysis,parsed,parse){
   }
   // For a waiting price, the board may still have a job but no result yet.
   // Defer identity/vehicle checks to that board, never link via chat text.
-  const update=!analysis.vehicleComparison&&(freshDamage||analysis.purchase||analysis.saleVsScrap)
+  const update=!analysis.vehicleComparison&&(freshDamage||analysis.purchase||analysis.saleVsScrap||analysis.saleOffer)
     &&((quote&&parsed?.job)||(analysis.knownVehicle&&linked))?supplement:null;
   // Only a new condition for this priced car supersedes a generic clip.
   const conditionFollowup=!!(!quote&&prior?.lastQuote&&freshDamage);

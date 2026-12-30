@@ -1,0 +1,12 @@
+[
+  {"brand":"五菱","name":"2026款 五菱宏光 1.5L 实用型 5座","type":"mt","source":"https://car.autohome.com.cn/config/spec/1024599.html"},
+  {"brand":"大众","name":"2012款 速腾 1.6L 手自一体 时尚型","type":"at","gears":6,"source":"https://www.autohome.com.cn/config/spec/11906.html"},
+  {"brand":"哈弗","name":"2019款 哈弗H6 运动版 1.5T 自动两驱精英型 国VI","type":"dct","gears":7,"wet":true,"source":"https://www.autohome.com.cn/config/spec/41297.html"},
+  {"brand":"本田","name":"2014款 思域 1.8L 自动经典版","type":"at","gears":5,"source":"https://www.autohome.com.cn/spec/19508/"},
+  {"brand":"本田","name":"2016款 雅阁 2.0L 舒适版","type":"cvt","source":"https://www.autohome.com.cn/spec/25705/"},
+  {"brand":"本田","name":"2016款 雅阁 2.0L 舒享版","type":"cvt","source":"https://www.autohome.com.cn/spec/25710/"},
+  {"brand":"大众","name":"2017款 高尔夫(进口) R 2.0TSI","type":"dct","gears":7,"wet":true,"source":"https://www.autohome.com.cn/spec/31431/"},
+  {"brand":"奥迪","name":"2018款 奥迪A3 30周年年型 Limousine 35 TFSI 时尚型","type":"dct","gears":7,"wet":false,"source":"https://www.autohome.com.cn/spec/32047/"},
+  {"brand":"吉利","name":"2016款 博瑞 2.4L 尊雅型","type":"at","gears":6,"source":"https://www.autohome.com.cn/spec/26042"},
+  {"brand":"吉利","name":"2019款 星越 350T 耀星者","type":"at","gears":8,"source":"https://hugeauto.com/zh/china-car/specs/model/2019-monjaro-350t-yao?onSaleFlag=%E5%81%9C%E5%94%AE"}
+]

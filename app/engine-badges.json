@@ -1,5 +1,26 @@
 [
   {
+    "brand": "宝马", "series": "宝马X5", "years": [2022],
+    "engines": {"2.0t": ["xdrive30li"], "3.0t": ["xdrive40li"]},
+    "source": "https://www.bmw-brilliance.cn/cn/en/news/news/2022-3-1.html"
+  },
+  {
+    "brand": "本田", "series": "缤智", "years": [2019, 2020],
+    "engines": {"1.5t": ["220turbo"]},
+    "source": "https://www.honda.com.cn/news/20190618.html",
+    "badgeSource": "https://www.ghac.cn/news/detail/2022/01/0107"
+  },
+  {
+    "brand": "吉利银河", "series": "银河L7", "years": [2025],
+    "engines": {"1.5l": ["emi115km"]},
+    "source": "https://www.geely.com/-/media/project/web-portal/parallel-car/yinhel7-01/geely-galaxy-l7-em-i-specification-table.pdf"
+  },
+  {
+    "brand": "本田", "series": "奥德赛", "years": [2019],
+    "engines": {}, "hybrid": ["2.0l锐"],
+    "source": "https://www.honda.com.cn/news/20190429.html"
+  },
+  {
     "brand": "大众", "series": "途观L", "years": [2021],
     "engines": {"1.4t": ["280tsi"], "2.0t": ["330tsi", "380tsi"]},
     "source": "https://www.autohome.com.cn/spec/48260/",
@@ -90,6 +111,11 @@
     "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2017/48919.shtml"
   },
   {
+    "brand": "别克", "series": "君威", "years": [2021],
+    "engines": {"1.5t": ["552t"]},
+    "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2020/53978.shtml"
+  },
+  {
     "brand": "雪铁龙", "series": "天逸 C5 AIRCROSS",
     "engines": {"1.6t": ["350thp", "360thp"], "1.8t": ["380thp", "400thp"]}
   },
@@ -141,6 +167,12 @@
     "source": "https://www.saicmotor.com/m/xwzx/xwk/2020/53968.shtml"
   },
   {
+    "brand": "雪佛兰", "series": "迈锐宝XL", "years": [2021],
+    "engines": {"1.5t": ["535t"], "2.0t": ["550t"]},
+    "source": "https://www.saicmotor.com/m/xwzx/xwk/2020/53968.shtml",
+    "badgeSource": "https://news.gm.com.cn/zh/home.detail.html/Pages/news/cn/zh/2021/Jul/0726-malibu-XL.html"
+  },
+  {
     "brand": "雪佛兰", "series": "迈锐宝XL", "years": [2019],
     "engines": {"2.0t": ["550t"]},
     "source": "https://www.saicmotor.com/chinese/xwzx/xwk/2019/51461.shtml"
@@ -189,5 +221,191 @@
     "brand": "雪佛兰", "series": "探界者", "years": [2019],
     "engines": {"2.0t": ["550t"]},
     "source": "https://www.autohome.com.cn/spec/37340/"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪A4L", "years": [2017],
+    "engines": {"2.0t": ["40tfsi"]},
+    "source": "https://www.autohome.com.cn/spec/27319/"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪A6(进口)", "years": [2020],
+    "engines": {"2.0t": ["40tfsi"]},
+    "source": "https://www.autohome.com.cn/spec/43030/"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪A6L", "years": [2018],
+    "engines": {"2.5l": ["30fsi"]},
+    "source": "https://www.autohome.com.cn/spec/31526/"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪Q3", "years": [2013],
+    "engines": {"2.0t": ["35tfsi", "40tfsi"]},
+    "source": "https://www.autohome.com.cn/spec/15535/",
+    "badgeSource": "https://www.autohome.com.cn/2951/0/35/Section.html"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪Q3 Sportback", "years": [2022],
+    "engines": {"2.0t": ["40tfsi"]},
+    "source": "https://www.autohome.com.cn/spec/53583/"
+  },
+  {
+    "brand": "奥迪", "series": "奥迪Q5", "years": [2018],
+    "engines": {"2.0t": ["40tfsi"]},
+    "source": "https://www.17vin.com/model/316h8.html"
+  },
+  {
+    "brand": "奔驰", "series": "奔驰C级", "years": [2018],
+    "engines": {"2.0t": ["c200"]},
+    "source": "https://www.autohome.com.cn/spec/32650/"
+  },
+  {
+    "brand": "奔驰", "series": "奔驰GLB", "years": [2022],
+    "engines": {"2.0t": ["glb220"]},
+    "source": "https://www.autohome.com.cn/spec/55893/"
+  },
+  {
+    "brand": "奔驰", "series": "奔驰GLB", "years": [2025],
+    "engines": {"1.3t": ["glb200"]},
+    "source": "https://www.autohome.com.cn/spec/72409/"
+  },
+  {
+    "brand": "本田", "series": "本田UR-V[优威]", "years": [2023],
+    "engines": {"2.0t": ["370turbo"]},
+    "source": "https://www.autohome.com.cn/spec/63497/"
+  },
+  {
+    "brand": "本田", "series": "本田XR-V[炫威]", "years": [2020],
+    "engines": {"1.5t": ["220turbo"]},
+    "source": "https://www.autohome.com.cn/spec/43919/"
+  },
+  {
+    "brand": "本田", "series": "冠道", "years": [2019],
+    "engines": {"1.5t": ["240turbo"]},
+    "source": "https://www.autohome.com.cn/spec/40602/"
+  },
+  {
+    "brand": "本田", "series": "皓影", "years": [2021],
+    "engines": {"1.5t": ["240turbo"]},
+    "source": "https://www.autohome.com.cn/spec/49919/"
+  },
+  {
+    "brand": "本田", "series": "皓影", "years": [2025],
+    "engines": {"1.5t": ["240turbo"]},
+    "source": "https://www.autohome.com.cn/spec/70317/"
+  },
+  {
+    "brand": "本田", "series": "享域", "years": [2022],
+    "engines": {"1.0t": ["180turbo"]},
+    "source": "https://www.autohome.com.cn/spec/56265/"
+  },
+  {
+    "brand": "本田", "series": "雅阁", "years": [2018],
+    "engines": {"1.5t": ["260turbo"]},
+    "source": "https://www.autohome.com.cn/spec/33853/"
+  },
+  {
+    "brand": "别克", "series": "昂科威", "years": [2016],
+    "engines": {"1.5t": ["20t"]},
+    "source": "https://www.17vin.com/model/uj7jf.html"
+  },
+  {
+    "brand": "别克", "series": "英朗", "years": [2015],
+    "engines": {"1.4t": ["18t"]},
+    "source": "https://www.17vin.com/model/up3np.html"
+  },
+  {
+    "brand": "大众", "series": "宝来", "years": [2021],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://m.chezhanri.com/auto/chexing/62303.html"
+  },
+  {
+    "brand": "大众", "series": "宝来", "years": [2024],
+    "engines": {"1.2t": ["200tsi"]},
+    "source": "https://www.autohome.com.cn/spec/68138/"
+  },
+  {
+    "brand": "大众", "series": "高尔夫", "years": [2019],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.autohome.com.cn/spec/36448/"
+  },
+  {
+    "brand": "大众", "series": "高尔夫", "years": [2020],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.dongchedi.com/auto/params-carIds-45770"
+  },
+  {
+    "brand": "大众", "series": "高尔夫", "years": [2021],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.autohome.com.cn/spec/48678/"
+  },
+  {
+    "brand": "大众", "series": "凌渡", "years": [2015],
+    "engines": {"1.4t": ["230tsi"]},
+    "source": "https://www.autohome.com.cn/spec/21333/"
+  },
+  {
+    "brand": "大众", "series": "速腾", "years": [2023],
+    "engines": {"1.2t": ["200tsi"]},
+    "source": "https://www.autohome.com.cn/spec/57382/"
+  },
+  {
+    "brand": "大众", "series": "探影", "years": [2023],
+    "engines": {"1.2t": ["200tsi"]},
+    "source": "https://www.autohome.com.cn/spec/64850/"
+  },
+  {
+    "brand": "大众", "series": "探岳", "years": [2019],
+    "engines": {"2.0t": ["330tsi"]},
+    "source": "https://www.17vin.com/model/78y6m.html"
+  },
+  {
+    "brand": "大众", "series": "探岳", "years": [2024],
+    "engines": {"1.5t": ["300tsi"]},
+    "source": "https://detail.zol.com.cn/1970/1969613/param.shtml"
+  },
+  {
+    "brand": "大众", "series": "途观", "years": [2016],
+    "engines": {"1.4t": ["280tsi"]},
+    "source": "https://www.autohome.com.cn/spec/27843/"
+  },
+  {
+    "brand": "东风风神", "series": "奕炫GS", "years": [2021],
+    "engines": {"1.5t": ["230t"]},
+    "source": "https://www.autohome.com.cn/spec/50463/"
+  },
+  {
+    "brand": "广汽传祺", "series": "影豹", "years": [2024],
+    "engines": {"1.5t": ["270t"]},
+    "source": "https://www.autohome.com.cn/spec/67717/"
+  },
+  {
+    "brand": "荣威", "series": "荣威RX5", "years": [2016],
+    "engines": {"2.0t": ["30t"]},
+    "source": "https://www.17vin.com/model/r02xi.html"
+  },
+  {
+    "brand": "斯柯达", "series": "明锐", "years": [2018],
+    "engines": {"1.2t": ["tsi230"]},
+    "source": "https://www.17vin.com/model/9frf5.html"
+  },
+  {
+    "brand": "斯柯达", "series": "速派", "years": [2019],
+    "engines": {"1.4t": ["tsi280"]},
+    "source": "https://www.shenyangcar.com/chexing/40783.htm"
+  },
+  {
+    "brand": "雪佛兰", "series": "探界者", "years": [2021],
+    "engines": {"1.5t": ["535t"]},
+    "source": "https://www.dongchedi.com/auto/params-carIds-48606"
+  },
+  {
+    "brand": "雪铁龙", "series": "雪铁龙C6", "years": [2017],
+    "engines": {"1.8t": ["380thp"]},
+    "source": "https://www.autohome.com.cn/spec/32736/"
+  },
+  {
+    "brand": "Jeep", "series": "指南者", "years": [2017],
+    "engines": {"1.4t": ["200t"]},
+    "source": "https://www.autohome.com.cn/spec/22930/"
   }
 ]

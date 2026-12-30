@@ -290,6 +290,43 @@ class DataStore {
     return true;
   }
 
+  // A live lookup reads ONE dropdown, not a snapshot. Never call replace*
+  // here: a partial response must not delete siblings or mark a whole
+  // brand as refreshed. Refuse a reused ID under a different parent.
+  addCatalogFamily(category,brand,series,items) {
+    const validId=id=>/^[1-9]\d{0,14}$/.test(String(id));
+    const validName=name=>typeof name==='string'&&name.trim()&&name.length<=256;
+    if(!['passenger','energy','commercial'].includes(category)||!validId(brand?.id)||!validId(series?.id)||
+        !validName(brand.name)||!validName(series.name)||!Array.isArray(items))return 0;
+    const oldBrand=this.db.prepare('SELECT name FROM brands WHERE category=? AND id=?').get(category,brand.id);
+    const oldSeries=this.db.prepare('SELECT brand_id,name FROM series WHERE category=? AND id=?').all(category,series.id);
+    if(oldBrand&&oldBrand.name!==brand.name||oldSeries.some(s=>s.brand_id!==String(brand.id)||s.name!==series.name))return 0;
+    const existing=this.db.prepare('SELECT brand_id,series_id FROM models WHERE id=?');
+    const verified=items.filter(row=>{
+      if(!validId(row?.id)||!validName(row.name))return false;
+      const {year,minRegistrationYear:lo,maxRegistrationYear:hi}=row;
+      const dated=row.name.match(/^(\d{4})\s*款/u);
+      return [year,lo,hi].every(y=>/^(?:19|20)\d\d$/.test(String(y)))&&+lo<=+hi&&
+        (!dated||dated[1]===String(year))&&existing.all(String(row.id)).every(m=>
+          m.brand_id===String(brand.id)&&m.series_id===String(series.id));
+    });
+    if(!verified.length)return 0;
+    return this.transaction(()=>{
+      let changed=this.db.prepare('INSERT OR IGNORE INTO brands(category,id,name,initial) VALUES (?,?,?,?)')
+        .run(category,String(brand.id),brand.name,brand.initial||'#').changes;
+      changed+=this.db.prepare('INSERT OR IGNORE INTO series(category,brand_id,id,name) VALUES (?,?,?,?)')
+        .run(category,String(brand.id),String(series.id),series.name).changes;
+      const add=this.db.prepare('INSERT OR IGNORE INTO models(category,brand_id,series_id,id,year,name,min_registration_year,max_registration_year,catalog_price) VALUES (?,?,?,?,?,?,?,?,?)');
+      for(const m of verified)changed+=add.run(category,String(brand.id),String(series.id),String(m.id),String(m.year),
+        m.name,String(m.minRegistrationYear),String(m.maxRegistrationYear),normalizeCatalogPrice(m.name,m.catalogPrice)||null).changes;
+      if(changed){
+        const last=this.db.prepare('SELECT max(updated_at) t FROM metadata').get().t||0;
+        this.touch('catalog:live',Math.max(Date.now(),last+1));
+      }
+      return changed;
+    });
+  }
+
   mergeCatalogFrom(seedFile) {
     const source = new DatabaseSync(seedFile, { readOnly: true });
     try {

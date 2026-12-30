@@ -58,7 +58,7 @@ class LiveReplyGuard{
     if(!Number.isSafeInteger(id)||id<=0||!owner||!question)return;
     return this.claim({id,owner,question,kind,name:event.name});
   }
-  claim(item,clarification=false){
+  claim(item){
     this.prune();
     const {id,owner,question,kind}=item;
     // The board owns vehicle admission and de-duplication. Never block an
@@ -66,8 +66,6 @@ class LiveReplyGuard{
     if(kind==='quote'){this.active.set(id,item);return}
     if(kind==='reply'&&this.quietUntil.has(owner))return 'quiet';
     for(const old of this.active.values()){
-      // Other in-flight lookups haven't committed to a spoken answer yet.
-      if(clarification&&old.kind==='quote')continue;
       if(old.owner===owner&&old.question===question)return 'duplicate';
     }
     const prior=this.receipts.get(keyOf(item));
@@ -83,11 +81,11 @@ class LiveReplyGuard{
     }
     if(kind!=='repeat')this.active.set(id,item);
   }
-  noPrice(id,clarification=false){
+  noPrice(id){
     const item=this.active.get(id);
     if(!item||item.kind!=='quote')return;
     this.active.delete(id);
-    return this.claim({...item,kind:clarification?'reply':'repeat'},clarification);
+    return this.claim({...item,kind:'repeat'});
   }
   muted(id){
     const item=this.active.get(id);

@@ -1,9 +1,35 @@
 'use strict';
+const {compatibleGearbox}=require('./vehicle-gearbox');
 // Compare catalogue titles, not free-form viewer messages. Year, mileage,
 // price, seats and equipment numbers are not engine badges.
 const MODEL_RULE_VERSION=5;
 const engines=require('./engine-badges.json');
 const clean=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/\b(?:19|20)\d{2}\s*年?款/g,' ');
+// A family/year may have several independently sourced badges. Resolve the
+// actual badge, not the first rule for the year. Live and cached quotes must
+// agree, including when one directory omits a bracketed alternate name.
+const key=(brand,series)=>brand+'|'+String(series||'').split('[')[0];
+const byFamily=new Map();
+for(const rule of engines){
+  const id=key(rule.brand,rule.series);
+  if(!byFamily.has(id))byFamily.set(id,[]);
+  byFamily.get(id).push(rule);
+}
+function engineForBadge(row,family=row){
+  const rules=byFamily.get(key(family?.brandName,family?.seriesName));
+  if(!rules)return;
+  const title=clean(row.name).replace(/[\s·・-]/g,'');
+  let engine;
+  for(const rule of rules){
+    if(rule.years&&!rule.years.includes(+row.year))continue;
+    for(const [value,labels] of Object.entries(rule.engines)){
+      if(!labels.some(label=>title.includes(label)))continue;
+      if(engine&&engine!==value)return;
+      engine=value;
+    }
+  }
+  return engine;
+}
 
 function powerOf(row,family=row){
   const text=clean(row?.name);
@@ -18,11 +44,8 @@ function powerOf(row,family=row){
     ||text.match(/(?:[xs]drive|ecoboost|gtdi)\s*(\d{2,3})(?!\d)/)?.[1]
     ||text.match(/(?<![a-z\d])([tb]\d)(?![a-z\d])/i)?.[1]
     ||Array.from(text.matchAll(/(?<![\d.])(\d{3})(?:\s*(?:li|il|hi|ie|[ldieh]))?(?![a-z\d.]|\s*(?:座|万|公里|马力|周年|牛米|伏))/g)).at(-1)?.[1];
-  if(!litres&&badge&&family?.brandName){
-    const compact=text.replace(/[\s·・-]/g,'');
-    const rule=engines.find(r=>r.brand===family.brandName&&r.series===family.seriesName&&
-      (!r.years||r.years.includes(+row.year)));
-    const value=Object.entries(rule?.engines||{}).find(([,labels])=>labels.some(v=>compact.includes(v)))?.[0];
+  if(!litres&&family?.brandName){
+    const value=engineForBadge(row,family);
     if(value){litres=value.slice(0,3);boost=value.slice(3)}
   }
   const drive=/四驱|全驱|xdrive|quattro|4matic|4motion|\bawd\b/.test(text)?4:
@@ -37,9 +60,9 @@ function samePower(a,b){
 }
 function compatibleModel(source,target,a=powerOf(source),b=powerOf(target,source)){
   if(!source?.name||!target?.name)return false;
-  if(!compatiblePower(a,b))return false;
+  if(!compatiblePower(a,b)||!compatibleGearbox(source,target))return false;
   // A badge-only directory entry must not turn into a different, older
   // (or newer) car just because no comparable engine is shown there.
   return !source.year||!target.year||+source.year===+target.year||!(a.litres||a.badge)||samePower(a,b);
 }
-module.exports={MODEL_RULE_VERSION,powerOf,compatiblePower,samePower,compatibleModel};
+module.exports={MODEL_RULE_VERSION,powerOf,compatiblePower,samePower,compatibleModel,engineForBadge};

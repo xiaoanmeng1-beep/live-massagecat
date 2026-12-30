@@ -205,7 +205,7 @@
     try{const value=localStorage.getItem(store);if(value!==null)field.value=value}catch{}
     field.addEventListener('input',()=>{try{localStorage.setItem(store,field.value)}catch{};buttons()});
   }
-  const names={welcome:'欢迎语',intro:'直播间介绍',quote:'估车报价',reply:'关键词回复',missing:'信息不足提醒'};
+  const names={welcome:'欢迎语',intro:'直播间介绍',quote:'估车报价',reply:'关键词回复',missing:'旧提醒录音'};
   const banks=new Map(),pendingConfirm=new WeakSet();
   async function confirmEdit(button,message,task){
     if(pendingConfirm.has(button))return;
@@ -229,7 +229,7 @@
     for(const node of Array.from(bank.children).slice(1))detail.append(node);
     bank.append(detail);
     const info=document.createElement('p');info.className='voice-rule-hint';bank.querySelector('header').after(info);
-    info.textContent={welcome:'空档欢迎 · 读最近进房观众昵称（最多5字，跳过表情）· 每分钟最多一次',intro:'报价等介绍播完 · 观众回复可插播',quote:'上主卡才播 · 两辆车穿插一条回复 · 每播完三次报价，接一条本组录音',missing:'仅空档 · 读昵称前五字 · 最多每分钟一次'}[scene];
+    info.textContent={welcome:'空档欢迎 · 读最近进房观众昵称（最多5字，跳过表情）· 每分钟最多一次',intro:'报价等介绍播完 · 观众回复可插播',quote:'上主卡才播 · 两辆车穿插一条回复 · 每播完三次报价，接一条本组录音',missing:'仅保留试听，不再自动播报或触发关键词。'}[scene];
     if(scene==='reply')info.textContent='同一条留言只随机播一条，不参与暖场。';
     if(scene==='quote'){
       const ed=document.createElement('textarea');ed.setAttribute('aria-label','报价主句模板，每行一句');ed.rows=3;ed.value=currentTemplates().join('\n');
@@ -260,6 +260,11 @@
     parts.append.onclick=window.ButtonLoading.wrap(()=>append(scene));
     const target=document.createElement('button');target.type='button';target.textContent=name;
     target.dataset.target=scene;target.onclick=window.ButtonLoading.wrap(()=>append(scene));parts.target=target;el('DraftTargets').append(target);
+    if(scene==='missing'){
+      // Old recordings stay searchable and playable by hand, not a target
+      // for newly generated replies or keyword assignment.
+      parts.archive=bank;parts.import.parentElement.remove();target.remove();
+    }
     banks.set(scene,parts);el('Banks').append(bank);
   }
   // Search the library, not just mounted rows: the missing-info selector
@@ -348,6 +353,7 @@
   }
   function renderBank(scene,b){
     const all=library.scenes[scene].rows,reason=b.reason?.value;
+    if(b.archive)b.archive.hidden=all.length===0;
     b.refreshTitle?.();
     b.groupView?.(all);
     const rows=reason?rules.rowsForReason(all,reason):all;
@@ -397,7 +403,8 @@
         const replace=document.createElement('button'),remove=document.createElement('button'),keyword=document.createElement('button');
         replace.type=remove.type=keyword.type='button';replace.textContent='用试听稿替换';remove.textContent='删除';keyword.dataset.keywordButton='';
         actions.append(replace,keyword,remove);li.append(p,slot,actions);
-        const editor=window.VoiceKeywordEditor.mount({parent:li,button:keyword,save:rule=>saveRule(scene,r.id,'commentRule',rule)});
+        const editor=b.archive?null:window.VoiceKeywordEditor.mount({parent:li,button:keyword,save:rule=>saveRule(scene,r.id,'commentRule',rule)});
+        if(b.archive){replace.remove();keyword.remove()}
         let topics;
         if(scene==='intro'){
           const button=document.createElement('button');actions.insertBefore(button,remove);
@@ -409,7 +416,7 @@
       const tag=r.groupMode==='variants'?(r.voiceGender==='female'?'女声':'男声'):r.groupOrder;
       n.p.textContent=(i+1)+'. '+(r.groupTitle?'【'+r.groupTitle+' · '+tag+'】':'')+r.text;showAudio(n.slot,r);
       n.replace.disabled=busy||!library.draft;n.remove.disabled=busy;
-      n.keyword.disabled=busy;n.editor.update(r);
+      n.keyword.disabled=busy;n.editor?.update(r);
       n.topics?.update(r,busy);
       n.replace.onclick=()=>confirmEdit(n.replace,'用当前试听稿替换第 '+(i+1)+' 条？',
         ()=>edit(scene,{op:'replace',row:r.id,draft:library.draft.clip,reason:r.reason},'已替换，顺序不变。'));

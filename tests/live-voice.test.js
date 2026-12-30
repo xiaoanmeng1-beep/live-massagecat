@@ -266,10 +266,11 @@ test('介绍库为空不拿报价短句顶替；播放出错、手动停止、�
     assert.deepEqual(r.releases,[{id:7,room:'room'}]);
   }
 });
-function askFixed(r,id){
-  const commentRule=require('../app/voice-keywords').configure({keywords:'能收吗'});
-  r.p.library.scenes.reply={enabled:true,rows:[{id:'a',clip:'a',text:'可以收',commentRule}]};
-  r.p.comment({room:'room',id,text:'能收吗',name:'小周',userId:'viewer-'+id});
+function askFixed(r,id,readName=false){
+  const keywords=require('../app/voice-keywords');
+  r.p.library.scenes.reply={enabled:true,rows:[{id:'a',clip:'a',text:'可以收',commentRule:keywords.configure({keywords:'能收吗'})},
+    {id:'b',clip:'b',text:'可以上门',commentRule:keywords.configure({keywords:'上门吗',readName:true})}]};
+  r.p.comment({room:'room',id,text:readName?'上门吗':'能收吗',name:'小周',userId:'viewer-'+id});
 }
 function order(r){
   return r.played.map(({tag})=>tag.afterQuote?'报价尾句':tag.comment?.request.id??tag.slot?.quoteId);
@@ -339,7 +340,7 @@ test('关注和已关注留言共用账号或完整昵称去重，五字读音�
 test('队首昵称还在合成，后面的固定回复已备好就先播；有未就绪的报价也不空等',async()=>{
   for(const withQuote of [false,true]){
     const r=rig(()=>.9);if(withQuote)r.quote(1);
-    r.cue('missing',{id:2,name:'小周',code:'DATE'});await turn();
+    askFixed(r,2,true);await turn();
     const slow=r.jobs.length-1;
     askFixed(r,3);askFixed(r,4);await turn();
     assert.equal(r.played.length,1);assert.equal(r.played[0].tag.comment.request.id,3);
@@ -354,7 +355,7 @@ test('两辆报价之间不抢播，到回复轮次时跳过没备好的称呼�
   const r=rig(()=>.9);
   r.quote(1);r.prep(2);r.prep(3);
   for(let i=0;i<3;i++)await r.ready(i);
-  r.cue('missing',{id:40,name:'小周',code:'DATE'});await turn();askFixed(r,41);
+  askFixed(r,40,true);await turn();askFixed(r,41);
   await r.end();r.show(2);await turn();await r.end();r.show(3);await turn();
   await r.ready(3);await r.end();await r.end();await r.end();await r.end();
   assert.deepEqual(order(r),[1,2,41,3,'报价尾句',40]);
@@ -434,30 +435,27 @@ test('下一辆超过短暂交接期就接介绍；新报价等介绍播完，�
 test('回复未完成继续报第三辆，迟到的回复在下一次换车时插播',async()=>{
   const r=rig(()=>.9);r.quote(1);r.prep(2);r.prep(3);r.prep(4);
   for(let i=0;i<4;i++)await r.ready(i);
-  r.cue('missing',{id:90,name:'小周',code:'DATE'});await turn();
+  askFixed(r,90,true);await turn();
   await r.end();r.show(2);await turn();await r.end();r.show(3);await turn();
   await r.ready(4);await r.end();r.show(4);await turn();await r.end();
   assert.deepEqual(order(r),[1,2,3,'报价尾句',90]);
   await r.end();
   assert.deepEqual(order(r),[1,2,3,'报价尾句',90,4]);
 });
-test('信息不足按原因点名，只在空闲时播、每分钟最多一次，已入队或过期的提醒不补播',async()=>{
-  const r=rig();const hint=()=>r.cue('missing',{viewer:'u1',name:'阿杰是个老司机',code:'MULTIPLE_CARS'});
-  hint();assert.equal(r.jobs[0].text,'阿杰是个老，');
-  await r.ready(0);assert.equal(r.played.length,0);r.advance(3000);await turn();assert.equal(r.played.at(-1).tag.scene,'missing');
-  assert.equal(r.played.at(-1).bytes,'missing1');assert.equal(r.played.at(-1).tag.prefixBytes.toString(),'wav 0');await r.end();hint();assert.equal(r.jobs.length,1);
-  const s=rig();s.cue('missing',{viewer:'m',name:'小小',code:'DATE'});s.cue('admitted',{viewer:'m'});await s.ready(0);
-  assert.deepEqual(s.cancelled,['j0']);assert.equal(s.played.length,0);
-  const t=rig();t.cue('missing',{viewer:'b',name:'小小',code:'DATE'});t.advance(10001);await t.ready(0);
-  assert.ok(!t.played.some(x=>x.tag.scene==='missing'));assert.deepEqual(t.cancelled,['j0']);
+test('旧提醒不会进入空闲轮播，已有录音和临时点名均不会盖掉介绍',async()=>{
+  const r=rig();
+  for(const id of [undefined,301]){
+    r.cue('missing',{id,viewer:'u1',name:'阿杰是个老司机',code:'MULTIPLE_CARS',clarify:true});
+    r.advance(3500);await turn();
+    assert.equal(r.jobs.length,0);assert.equal(r.p.commentQueue.length,0);
+  }
+  assert.ok(!r.played.some(x=>x.tag.scene==='missing'));r.p.stop();
 });
-test('绑定原因录音时先点名再播指定文件；失败的报价不读假价格',async()=>{
+test('绑定原因录音仍不播，失败的报价不读假价格',async()=>{
   const r=rig();r.p.library.scenes.missing.rows=[{id:'custom',clip:'custom',reason:'DATE',text:'年份没看清'}];
-  r.cue('missing',{viewer:'u',name:'小林',code:'DATE'});assert.equal(r.jobs[0].text,'小林老板，');
-  await r.ready(0);r.advance(9600);await turn();r.advance(1500);assert.equal(r.played.at(-1).bytes,'custom');
-  assert.equal(r.played.at(-1).tag.prefixBytes.toString(),'wav 0');
-  await r.end();r.quote(4);r.jobs[1].reject(Error('模型失败'));await turn();
-  assert.equal(r.played.filter(x=>x.tag.scene==='quote').length,0);
+  r.cue('missing',{viewer:'u',name:'小林',code:'DATE'});assert.equal(r.jobs.length,0);
+  r.quote(4);r.jobs[0].reject(Error('模型失败'));await turn();
+  assert.equal(r.played.length,0);
 });
 
 test('主卡和音频都就绪才打断欢迎；失效回调不影响报价，下一轮欢迎照常',async()=>{
@@ -545,22 +543,24 @@ test('零进场零评论也定时欢迎；关闭或断线不播，重新开启�
   assert.equal(r.played.length,2);r.advance(1);await turn();assert.equal(r.played.length,3);
 });
 
-test('空分类、未分类、未知原因均不播；有录音时只取命中的分类，与编辑器筛选无关',async()=>{
+test('所有旧拦截原因均静默，即使已绑定同类录音、手动文字或关键词',async()=>{
   for(const code of Object.keys(reasonLabels)){
-    const r=rig();r.p.library.scenes.missing.rows=[{id:'1',clip:'other',reason:code==='DATE'?'NO_TRIM':'DATE'},{id:'2',clip:'old'}];
+    const r=rig(),keywords=require('../app/voice-keywords');
+    const row={id:'old',clip:'exact',reason:code,text:'同分类',commentRule:keywords.configure({keywords:'上门吗'})};
+    r.p.library.scenes.missing.rows=[row];
     r.p.settings=()=>({reasons:{[code]:'旧版自定义文字'}});
-    for(const c of [code,undefined,'UNKNOWN'])r.cue('missing',{name:'小林',code:c});
-    assert.equal(r.jobs.length,0);
-    r.p.library.scenes.missing.rows.push({id:'3',clip:'exact',reason:code,text:'同分类'});
-    r.cue('missing',{name:'小林',code});await r.ready(0);r.advance(3000);await turn();
-    assert.equal(r.jobs[0].text,'小林老板，');assert.equal(r.played.at(-1).bytes,'exact');
-    assert.equal(r.played.at(-1).tag.prefixBytes.toString(),'wav 0');await r.end();
+    for(const c of [code,undefined,'UNKNOWN'])r.cue('missing',{name:'小林',code:c,clarify:true});
+    assert.deepEqual(keywords.matches(r.p.library,'上门吗'),[]);
+    r.advance(3000);await turn();
+    assert.equal(r.jobs.length,0);assert.ok(!r.played.some(x=>x.bytes==='exact'));r.p.stop();
   }
 });
-test('移除正在等候的分类录音，取消称呼，迟到的音频也不播',async()=>{
-  const r=rig();r.cue('missing',{name:'小林',code:'DATE'});
-  const state=structuredClone(r.p.library);state.scenes.missing.rows=[];r.p.update(state);
-  await r.ready(0);r.advance(3000);await turn();assert.deepEqual(r.cancelled,['j0']);assert.ok(r.played.every(x=>x.tag.scene!=='missing'));
+test('编辑旧提醒库，仍可保存，新增的录音也不会自动播报',async()=>{
+  const r=rig();const state=structuredClone(r.p.library);state.scenes.missing.rows=[];r.p.update(state);
+  const saved=structuredClone(state);saved.scenes.missing.rows.push({reason:'DATE',id:'old',clip:'old'});
+  r.p.update(saved);r.cue('missing',{name:'小林',id:5,code:'DATE'});r.advance(3000);await turn();
+  assert.equal(r.p.library.scenes.missing.rows.length,1);assert.equal(r.jobs.length,0);
+  assert.ok(r.played.every(x=>x.tag.scene!=='missing'));r.p.stop();
 });
 test('后台备音直到上卡；显示时主播报错或手动接管均释放一次',async()=>{
   for(const end of [r=>r.played[0].done('坏音频'),r=>r.p.stop(false)]){
