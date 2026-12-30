@@ -30,8 +30,8 @@ test('拆成多个 span 的长留言：首次只取身份，入队后从同一�
    getAttribute:()=>null,querySelectorAll:s=>s==='span'?[span]:[]};
  root.childNodes=[row];
  function poll(grants){
-   const run=new Function('location','window','return '+collectExpression(room,grants));
-   return run({hostname:'live.douyin.com',pathname:'/'+room},{__chatRoot:root,__scanTick:1}).rows[0];
+   const run=new Function('location','document','return '+collectExpression(room,grants));
+   return run({hostname:'live.douyin.com',pathname:'/'+room},{querySelectorAll:s=>s.includes('chatroom-list')?[root]:[]}).rows[0];
  }
  const first=poll([]);
  assert.equal(commentViewerIdentity(first).userId,'uid:9007199254740993');

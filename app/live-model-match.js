@@ -44,6 +44,13 @@ function readHint(raw,text){
   let data;
   try{data=JSON.parse(payload);}
   catch{data=payload}
+  // JSON occasionally contains presentation spaces in the field names.
+  // Treat colliding spellings as ambiguous, not as a second override.
+  if(data&&typeof data==='object'&&!Array.isArray(data)){
+    const entries=Object.entries(data).map(([key,value])=>[key.trim(),value]);
+    if(new Set(entries.map(([key])=>key)).size!==entries.length)return null;
+    data=Object.fromEntries(entries);
+  }
   const fields=readFields(data||{});
   // A one-field response still needs the same local evidence as plain text.
   if(!data?.车系&&typeof data?.车型==='string')data.车系=data.车型;
@@ -220,7 +227,7 @@ function makeModelMatch(db,parse){
   const trims=db.prepare('SELECT m.name,m.year,m.min_registration_year lo,m.max_registration_year hi FROM brands b JOIN series s ON s.category=b.category AND s.brand_id=b.id JOIN models m ON m.category=s.category AND m.brand_id=s.brand_id AND m.series_id=s.id WHERE b.name=? AND s.name=?');
   const selected=db.prepare('SELECT b.name brand,s.name series,m.year FROM models m JOIN series s ON s.category=m.category AND s.brand_id=m.brand_id AND s.id=m.series_id JOIN brands b ON b.category=m.category AND b.id=m.brand_id WHERE m.id=?');
   const makes=db.prepare('SELECT DISTINCT name FROM brands ORDER BY length(name) DESC');
-  return (event,hint,failure,check={})=>{
+  return function rematch(event,hint,failure,check={},extended=false){
     if(!hint||failure?.separateVehicles||event.intent?.vehicleComparison)return null;
     const text=event.text.normalize('NFKC');
     const brands=makes.all().map(r=>r.name);
@@ -287,6 +294,22 @@ function makeModelMatch(db,parse){
     // Do not add a suffix the viewer didn't give, or discard one they did.
     if(df580&&(!/^(东风|东风风光|风光)?580$/u.test(norm(series))||
         /^\s*(?:pro|新能源|混动|纯电|plus|s(?!uv))/iu.test(suffix)))return null;
+    // A recognizer may stop at a shared stem ("帝豪" in "帝豪GS").
+    // Rejoin only an adjacent, complete suffix actually in this message
+    // when it makes a documented family of the same make, never a guess.
+    const suffixWord=!extended&&catalogued&&text.slice(at+source.length).match(/^[ \t]*[a-z][a-z0-9]{0,10}(?![a-z0-9])/iu)?.[0];
+    if(suffixWord){
+      const title=norm(source+suffixWord);
+      const parent=withMake(explicitMake,catalogued.split('[')[0]);
+      const makes=brands.includes(parent)&&parent!==explicitMake?[explicitMake,parent]:[explicitMake];
+      const matching=makes.flatMap(make=>families.all(make).filter(({name})=>
+        [...labels(name,make)].some(x=>norm(x)===title)).map(({name})=>({make,name})));
+      if(matching.length&&!matching.some(row=>row.name===catalogued)){
+        if(new Set(matching.map(row=>row.make)).size>1){check.code='BADGE_MISMATCH';return null}
+        const next={...hint,source:source+suffixWord,brand:matching[0].make,series:title};
+        return rematch(event,next,failure,check,true);
+      }
+    }
     const brand=df580?'东风风光':brandHint;
     // A make not yet in the seed is a lookup key only when the viewer
     // actually wrote both parts. It is never a source of provider IDs.
@@ -631,9 +654,13 @@ class LiveModelRecovery{
       const job=match?.job;
       if(!job){
         const code=result?.code||match?.code||check.code||'CATALOG_MISMATCH';
-        const issue=providerIssue||catalogIssue(this.db,source.text.normalize('NFKC'),check.lookup,code,state);
+        const issue=providerIssue||catalogIssue(this.db,source.text.normalize('NFKC'),check.lookup,code,state)||
+          (failure.seriesOptions&&failure.reason?'':
+            result?.ok?'已收到识别结果，但原留言与车型目录未能互相核实':
+            code==='MODEL_UNKNOWN'?'车系未确认，识别没有返回明确车型':'');
         const reason=issue?{operatorDetail:issue,reason:issue}:{};
-        this.log('直播车型未确认',{id,code,original:failure.code,attempts:check.attempts||0});
+        this.log('直播车型未确认',{id,code,original:failure.code,attempts:check.attempts||0,
+          families:check.families||0,recognized:!!result?.ok,detail:issue});
         // Keep the reason in the operator panel, never a spoken response.
         if(check.families&&!match?.code&&!failure.seriesOptions&&
             !['AMBIGUOUS_SERIES','MODEL_CONFLICT'].includes(code)){

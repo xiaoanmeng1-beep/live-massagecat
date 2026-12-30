@@ -1,5 +1,5 @@
 'use strict';
-const {powerOf}=require('./provider-power');
+const {powerOf,writtenPowerTrims,matchesPowerTrims}=require('./provider-power');
 const {requestedGearbox}=require('./vehicle-gearbox');
 const {rangeEditionPattern}=require('./valuation-facts');
 
@@ -42,7 +42,7 @@ function catalogIssue(db,text,lookup,code,state){
     return start+range[2]+'和'+range[1]+'公里续航未匹配到同一车款';
   if(code==='NO_TRIM'||code==='NO_YEAR_MATCH'){
     const engine=text.replace(/(?:公里数|里程)\s*[:：]?\s*\d+\.\d+/gu,'')
-      .match(/(?<![\d.])([1-6]\.\d)\s*([tl丅升]|自吸|排量|(?=[，,。；;！!？?\s]|$|四驱|两驱|手动|自动))/iu);
+      .match(/(?<![\d.])([1-6]\.\d)\s*([tl丅升]|自吸|排量|(?=[，,。；;！!？?\s]|$|四驱|两驱|手动|自动|[\p{Script=Han}]{2,6}(?:版|型)))/iu);
     const size=engine?.[1],year=model?model+'款':plate?plate+'年':'';
     const drive=text.match(/四驱|两驱/u)?.[0];
     const powers=relevant.map(r=>powerOf(r,{brandName:lookup.brand,seriesName:r.family}));
@@ -53,6 +53,10 @@ function catalogIssue(db,text,lookup,code,state){
         (sizes.length?'，已核实'+sizes.slice(0,5).join('、'):'');
       return start+year+'未匹配排量'+size+'，目录有'+sizes.slice(0,5).join('、');
     }
+    const trims=size&&writtenPowerTrims(text,relevant);
+    if(trims?.length&&!relevant.some((r,i)=>powers[i].litres===size&&
+        matchesPowerTrims(r.name,trims)))
+      return start+year+'排量'+size+'和'+trims.join('、')+'未匹配到同一车款';
     const box=requestedGearbox(text);
     if(box)return start+year+'未找到同时符合'+box.label+'和所述配置的车款';
     if(drive&&!powers.some(p=>(!size||p.litres===size)&&p.drive===(drive==='四驱'?4:2)))

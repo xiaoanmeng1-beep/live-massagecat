@@ -154,7 +154,7 @@ function validMapping(db,source,input,cached){
   if(source.category==='guazi')return source.carId===String(target.id)&&source.seriesId===String(target.seriesId)&&
     +source.year===+target.year&&source.name===target.name;
   if(cached.modelRuleVersion===MODEL_RULE_VERSION)return true;
-  if(![3,4].includes(cached.modelRuleVersion))return false;
+  if(![3,4,5].includes(cached.modelRuleVersion))return false;
   const read=scope=>{try{return JSON.parse(db.prepare("SELECT payload FROM provider_catalog WHERE provider='guazi' AND scope=?").get(scope)?.payload||'null');}catch{return null;}};
   const brands=Object.values(read('brands')?.filterValue?.common||{}).flat(),brand=matchingName(brands,source.brandName);
   if(!brand)return false;

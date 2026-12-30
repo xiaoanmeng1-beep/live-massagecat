@@ -1,5 +1,16 @@
 [
   {
+    "brand": "宝马", "series": "宝马X5(进口)", "years": [2021],
+    "engines": {"2.0t": ["xdrive30i"], "3.0t": ["xdrive40i"]},
+    "source": "https://www.bmw.com.cn/content/dam/bmw/marketCN/common/all-models/x-series/x5/2021/X5_Q4.pdf.asset.1637826410799.pdf#page=4"
+  },
+  {
+    "brand": "现代", "series": "菲斯塔", "years": [2019],
+    "engines": {"1.6t": ["280tgdi"], "1.4t": ["240tgdi"]},
+    "source": "https://www.gdzscar.com/param.html?id=163661",
+    "badgeSource": "https://www.17vin.com/model/45mc8.html"
+  },
+  {
     "brand": "宝马", "series": "宝马X5", "years": [2022],
     "engines": {"2.0t": ["xdrive30li"], "3.0t": ["xdrive40li"]},
     "source": "https://www.bmw-brilliance.cn/cn/en/news/news/2022-3-1.html"

@@ -44,7 +44,7 @@ const conditionPatterns=[
   ['front','前部维修',/前(?:嘴|脸)(?:换了|换过)?一(?:大)?套/u],
   ['modified','改装',/改装/u],
   ['scratch','剐蹭划痕',/[剐刮]蹭|擦碰|划痕|划伤|刮伤/u],
-  ['paint','喷漆钣金',/[噴喷]漆|补漆|钣金/u]
+  ['paint','喷漆钣金',/[噴喷](?:过|了)?漆|补(?:过|了)?漆|钣金/u]
 ];
 
 function repairOf(parts){
@@ -54,7 +54,7 @@ function repairOf(parts){
 function affirmative(mention){
   const text=stripZeroClaims(mention.text)
     .replace(/(?:没有|没|无|未|从未|零|0)(?:发生过?|有过|有|过|什么|任何|明显|大|小)*(?:[剐刮]蹭|擦碰|划痕|划伤|刮伤)(?:过)?/gu,'')
-    .replace(/(?:从来没有|从未|没有|没|无|未|不曾|不是)(?:发生过?|出过|出|做过)?(?:重大?|大小|大|严重)?(?:事故|出险|理赔|追尾|碰撞|撞过|撞到过|撞坏|撞了|撞|改装|泡水|水泡|火烧|[噴喷]漆|补漆|钣金|维修|大修|更换|换过|换|修过|修)(?:车|过|记录)?/gu,'')
+    .replace(/(?:从来没有|从未|没有|没|无|未|不曾|不是)(?:发生过?|出过|出|做过)?(?:重大?|大小|大|严重)?(?:事故|出险|理赔|追尾|碰撞|撞过|撞到过|撞坏|撞了|撞|改装|泡水|水泡|火烧|[噴喷](?:过|了)?漆|补(?:过|了)?漆|钣金|维修|大修|更换|换过|换|修过|修)(?:车|过|记录)?/gu,'')
     .replace(/(?:安全)?气囊(?:都|也)?(?:没有|没|未)(?:爆过?|弹出过?|弹过?|开过?)/gu,'');
   // A count in a trim description is equipment, not evidence of a crash.
   // Leave the full clause intact when it also describes a deployment/repair.
@@ -131,7 +131,7 @@ class LiveCommentContext {
     const yearOnly=need&&/^(?:我说的|说错了|改成|上牌(?:年份)?|年份)?[，, ]*[是在]?(?:19|20)?[0-9一二三四五六七八九零〇]{2}[年款](?:\d{1,2}月)?(?:上牌)?[的啊呀哈，,。！! ]*$/u.test(event.text.trim());
     // A bare "朗逸" after asking for the missing model belongs to the
     // existing mileage/year, not a new car with today's default year.
-    const completing=need&&!separate&&!intent.vehicleComparison&&(chosen||
+    const completing=need&&!separate&&!intent.vehicleComparison&&!intent.serviceOnly&&(chosen||
       (['DATE','NO_YEAR_MATCH'].includes(need.code)&&yearOnly)||
       (!need.seriesOptions&&parsed?.ok&&intent.category!==2&&!intent.evidence?.hasWrittenYear&&!intent.evidence?.hasWrittenMileage)||
       (need.code==='NO_TRIM'&&intent.vehicleDetail&&!intent.evidence?.hasWrittenYear));
@@ -145,7 +145,7 @@ class LiveCommentContext {
     const continues=hasCar&&(!vehicleHint||samePrice||vehicleHint===previous.topic.vehicleHint)&&
       (intent.category!==1||samePrice||sameRequest||repeatTrim||(!parsed?.ok&&!vehicleHint&&!intent.evidence?.hasWrittenYear));
     const conversation=previous?.topic.category!==1&&intent.category===2;
-    const follows=!!previous&&(!!revision||!!completing||(!switchesCar&&(intent.category===3||continues||conversation)));
+    const follows=!!previous&&!intent.serviceOnly&&(!!revision||!!completing||(!switchesCar&&(intent.category===3||continues||conversation)));
     const current={id:event.id,eventId:event.eventId||'',text:String(event.text)};
     const offer=offerOf(current.text,follows&&hasCar?(previous.buyer?'buy':'sell'):null);
     // Bare offers are only meaningful for a known buyer on this exact
@@ -412,6 +412,7 @@ function discountFacts(card,purchase=false){
 }
 
 function routeComment(event,analysis,parsed,parse){
+  if(analysis.serviceOnly)return {parsed,route:'reply',ref:analysis.contextRef,conditionFollowup:false,purchaseFollowup:false};
   const linked=analysis.relation==='linked',prior=linked?analysis.context:null;
   const text=String(event.text||'').trim();
   let quote=analysis.category===1,question=text;

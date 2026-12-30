@@ -1,4 +1,5 @@
 'use strict';
+const {maskInspectionGrades}=require('./valuation-facts');
 // Shared local classifier extracted from the reviewed offline-rules-v4.
 // No database writes, network calls, model calls or reply generation.
 function createCommentClassifier({catalog=[],places=[],seriesAliases=require('./vehicle-aliases.json').seriesAliases}={}) {
@@ -31,7 +32,7 @@ const RE={
  consult:/选哪个|哪个好|怎么选|选哪|选啥|推荐|值得(?:买|入手)|值不值|(?:可以|能|建议|值得)买(?:吗|不|么)|(?:建议)?入手(?:吗|不|合适)|贵(?:不贵|不|吗|么)|便宜(?:吗|不)|(?:合适|划算|合理)(?:吗|不)|怎么样|咋样|好不好|好开|好用|烧机油|油耗|费油|省油|保养|后期|毛病|耐用|维修费|修车费|质保|保值率|调表|怎么.*(?:检测|过户|付款|联系|卖车|买车)|需要过户|(?:收|要)(?:上门费|中介费|服务费)|收费|上门|联系|私信|微信|电话|你们.*(?:哪里|哪儿|在哪|怎么收)|店在哪|哪里收车|外地收|全国收|补贴|置换补贴|合同|报废.*(?:合适|卖|多少钱|多少)|多少.*报废|[\d一二三四五六七八九十]+万.*能拿下/u,
  correction:/刚才|上(?:一)?条|我说的是|不是.{0,12}(?:是|而是)|说错|打错|听错|看错|没听清|没听到|再说(?:一|说|下)|重新说|为什么.*(?:低|高)|怎么.*(?:低|高)|这么低|那么低|比.{0,10}(?:贵|便宜)|没换这个|要是不|就是这台|还是那台|这(?:个|台|辆)?(?:价格|价钱)|你说的|你说.*吗|我的怎么|刚刚|多少能拿下/u,
  service:/怎么联系|在哪里|哪儿|哪的|哪里的|店在哪|收(?:不收|车吗)|回收不|(?:能|可以|还|要)收(?:吗|么)|卖给你|有车卖|有台车出售|评估还是|评估车还是|老车不评估|请.*评估/u,
- fragment:/追尾|大修|更换|维修记录|钣金|有事故|泡水|原版|原漆|补漆|喷漆|换过|换了|修过|修了|没爆|气囊|出险|一大套|梁柱|前面|车况|精品|手动|自动|双离合|四驱|两驱|二驱|豪华|舒适|精英|尊贵|尊享|旗舰|领先|高配|低配|中配|标续|长轴|短轴|进口|天窗|后桥|座椅|一手|保养|改装|车衣|[白黑银灰棕橙蓝红金]色|[白黑银灰棕橙蓝红金](?:外|内|立)|我在|车在|我自己|这台|这辆|这车/u,
+ fragment:/追尾|大修|更换|维修记录|钣金|有事故|泡水|原版|原漆|补过?漆|喷过?漆|换过|换了|修过|修了|没爆|气囊|出险|一大套|梁柱|前面|车况|精品|手动|自动|双离合|四驱|两驱|二驱|豪华|舒适|精英|尊贵|尊享|旗舰|领先|高配|低配|中配|标续|长轴|短轴|进口|天窗|后桥|座椅|一手|保养|改装|车衣|[白黑银灰棕橙蓝红金]色|[白黑银灰棕橙蓝红金](?:外|内|立)|我在|车在|我自己|这台|这辆|这车/u,
  event:/^(?:为主播点赞了|.*来了|.*关注了主播)$/u,
  reaction:/^(?:好的?|好吧|行|行吧|是的|对|嗯|是|在|ok+|谢谢.*|感谢.*|多谢.*|你好.*|辛苦.*|已关注|点了|点过了|我关注你了|哈哈.*|[\p{P}\p{S}]+)$/iu,
 };
@@ -86,7 +87,8 @@ function asksPurchasePrice(text){
 }
 function classify(r){
  const t=norm(r.text),plain=t.replace(/[\p{P}\p{S}]/gu,'');
- const v=r.series||vehicle(t),brand=brandNames.find(x=>x.length>1&&t.includes(x));
+ const vehicleText=maskInspectionGrades(t);
+ const v=r.series||vehicle(vehicleText),brand=brandNames.find(x=>x.length>1&&vehicleText.includes(x));
  // “保险赔了2万” isn't a 20,000 km odometer reading. Without a car this
  // otherwise sends a repair question to the missing-model quote path.
  const distanceText=t.replace(/(?:保险赔|理赔|出险|赔付|赔款|赔了|定损|维修费|修车费|要|卖|收|花了?)(?:金额|了|是|有|为|共|大概|将近|[:：])*\d+(?:\.\d+)?[万w](?!(?:多|左右|上下|来)?(?:公里|千米|km))/gu,'');
@@ -101,7 +103,9 @@ function classify(r){
  const metadata={vehicleHint:v||brand||'',hasWrittenYear:y,hasWrittenMileage:m,parserMatched:r.parserMatched,parserCode:r.parserCode};
  const answer=(category,reason,certainty='明确',extra=[])=>({id:r.id,text:r.text,category,categoryName:['','估价','普通咨询或其他','疑似补充追问'][category],reason,certainty,needsContext:category===3||extra.some(n=>n.includes('需车型或前文')),review:certainty!=='明确'||flags.length>0||extra.length>0,notes:[...flags,...extra],evidence:metadata});
  if(/(?:估价|报价|车辆信息).*(?:示例|越详细|参考价值|越可靠)|(?:路过的家人|欢迎来到|关注关注主播|想了解自己的车值多少吗)|身份测试/u.test(t))return answer(2,'介绍、宣传或测试性文案，不是本人发起估价','明确',['历史采集文本类型待业务确认；未删除']);
- if(/评估还是|评估车还是|老车不评估/u.test(t))return answer(2,'询问业务是否收车或提供估价','明确');
+ if(/评估还是|评估车还是|老车不评估/u.test(t)||
+    /^(?:主播|老板)?(?:19|20)?\d{2}年的?(?:老?车)?[也还都]*(?:可不可以|能不能|可以|能)?(?:看|收|估|估价|评估)(?:吗|嘛|不|么|呀|啊|呢)*$/u.test(plain))
+   return {...answer(2,'询问业务是否收车或提供估价','明确'),serviceOnly:true};
  if(RE.event.test(t)&&!v&&!y)return answer(2,'点赞或进场事件记录，不是车辆估价','明确',['历史数据混入事件；未删除']);
  if(RE.reaction.test(plain)&&!price&&!v&&!y&&!m)return answer(2,'问候、感谢或互动回应',/^[\p{P}\p{S}]+$/u.test(t)?'待复核':'明确');
  if(/^(?:主播|老板)?(?:19|20)?\d{2}[年款]的?\d{3}(?:[?？。]|多少钱|什么价)?$/u.test(t))

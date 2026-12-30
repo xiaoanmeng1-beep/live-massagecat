@@ -2,7 +2,7 @@
 const {compatibleGearbox}=require('./vehicle-gearbox');
 // Compare catalogue titles, not free-form viewer messages. Year, mileage,
 // price, seats and equipment numbers are not engine badges.
-const MODEL_RULE_VERSION=5;
+const MODEL_RULE_VERSION=6;
 const engines=require('./engine-badges.json');
 const clean=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/\b(?:19|20)\d{2}\s*年?款/g,' ');
 // A family/year may have several independently sourced badges. Resolve the
@@ -29,6 +29,32 @@ function engineForBadge(row,family=row){
     }
   }
   return engine;
+}
+
+// A full edition in the message must exist on the same car as the
+// displacement. Owners often write "40i" rather than "xDrive40i".
+function writtenPowerTrims(text,rows){
+  const written=clean(text);
+  if(!/版|型|\d\d(?:li|i|d|le)\b/u.test(written))return [];
+  const names=new Set();
+  for(const row of rows){
+    const title=clean(row.name);
+    for(const match of title.matchAll(/(?:^|\s)([\p{Script=Han}]{2,6}(?:版|型))(?=$|[\s()])/gu)){
+      const label=match[1];
+      if(written.includes(label)&&!written.includes('不是'+label))names.add(label);
+    }
+    const tag=title.match(/\b[xs]drive\s*(\d\d(?:li|i|d|le))\b/u)?.[1];
+    if(tag&&new RegExp('(?<![0-9.])'+tag+'(?![a-z0-9])','u').test(written))names.add(tag);
+  }
+  return [...names];
+}
+
+// “精英版” and “精英型” are interchangeable in comments. Keep the
+// actual edition stem and drivetrain, rather than ignoring the whole trim.
+function matchesPowerTrims(name,trims){
+  const title=clean(name).replace(/\s+/gu,'');
+  return trims.every(t=>title.includes(t)||
+    (/[版型]$/u.test(t)&&title.includes(t.slice(0,-1)+(t.endsWith('型')?'版':'型'))));
 }
 
 function powerOf(row,family=row){
@@ -65,4 +91,4 @@ function compatibleModel(source,target,a=powerOf(source),b=powerOf(target,source
   // (or newer) car just because no comparable engine is shown there.
   return !source.year||!target.year||+source.year===+target.year||!(a.litres||a.badge)||samePower(a,b);
 }
-module.exports={MODEL_RULE_VERSION,powerOf,compatiblePower,samePower,compatibleModel,engineForBadge};
+module.exports={MODEL_RULE_VERSION,powerOf,compatiblePower,samePower,compatibleModel,engineForBadge,writtenPowerTrims,matchesPowerTrims};

@@ -5,7 +5,15 @@ const {DoubaoAppRuntime}=require('./doubao-app-runtime');
 const {conversationCue,BEFORE_COMPOUND_PROMPT,BEFORE_DAMAGE_PROMPT,PREVIOUS_INITIAL_PROMPT,LONG_INITIAL_PROMPT,BEFORE_CONVERSATIONAL_PROMPT,CONVERSATIONAL_PROMPT,DEFAULT_INITIAL_PROMPT,DEFAULT_REQUEST_TEMPLATE,SPLIT_PRICE_PROMPT,BEFORE_MD_PROMPT,PREVIOUS_MD_PROMPT,FIRST_200_MD_PROMPT,BEFORE_KNOWLEDGE_PROMPT,BEFORE_CHAT_PROMPT,PREVIOUS_REQUEST_TEMPLATE,NAMED_REQUEST_TEMPLATE,renderRequest,recapCandidate}=require('./app/doubao-prompts');
 const {DoubaoRequestQueue}=require('./app/doubao-request-queue');
 const {ReplyKnowledge}=require('./app/reply-knowledge');
-const {PROMPT_STYLES}=require('./app/prompt-styles');
+const {PROMPT_STYLES,LIVE_PUBLIC_RULE}=require('./app/prompt-styles');
+const livePublic=require('./app/live-public');
+// v1.2.9 had three selectable canned prompts in addition to the Markdown
+// default. Preserve the selected tone; leave hand-edited settings untouched.
+const stockStyles=new Map([
+  ['d669543e9ec6008abe39d390dc8e52209f87a662314bf17879269b9099cd86a7','live-chat'],
+  ['19101f01cd2632eef03a8725a797afb4c44e468266490c9b8b1c48b9b4f3a260','concise'],
+  ['81682f85bafca27014c266d56d713c9e1f55efffec36835c3627ae83b8d8d8c5','warm']
+]);
 const {isEmptyTrimReply}=require('./app/live-price-dialog');
 const {modelPrompt,readHint}=require('./app/live-model-match');
 const {addressLiveReply}=require('./app/live-voice');
@@ -31,7 +39,10 @@ class DoubaoAppService{
       // Upgrade exact stock versions only, including Windows line endings.
       const stockHash=require('node:crypto').createHash('sha256')
         .update(this.settings.initialPrompt.replace(/\r\n/g,'\n')).digest('hex');
+      const oldStyle=stockStyles.get(stockHash);
+      if(oldStyle)this.settings.initialPrompt=PROMPT_STYLES.find(s=>s.id===oldStyle).prompt;
       const preMerge=[
+        '9195a627b0b349b94919016a5438f787b8c940e7f4cc83d1e4694042be35fd0e', // 1.2.9 MD
         '17026f39ebbf7587ed66cc267307abc0d62b87709ddeadc779504f9d6e17a776', // previous casual prompt
         '075014293a472fc986ae6e727dfd7f047ca2dbbc08b5b6a3adfb3e0b2c50895f', // prior conversational default
         '554f993851ac01449463c9f60499f58c7a9fe85aee8e0de0c923fb1d004737b6', // before small talk and contextual follow-ons
@@ -298,8 +309,14 @@ class DoubaoAppService{
     const mood=natural?conversationCue(input.prompt):'';
     const eligible=mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
     const recap=eligible&&this.recapTurn===3;
-    const requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
+    let requestPrompt=identify?input.prompt:renderRequest(this.settings.requestTemplate,this.knowledgeStore().enrich(input),
       {recap,natural,mood,plainName:this.useLegacyAddress(this.settings)});
+    if(!identify&&input.liveReply===true&&Number.isSafeInteger(input.liveCommentId)){
+      // Keep custom initial text and existing conversation intact. No second
+      // initialization and no additional request. Never apply to model JSON.
+      requestPrompt=livePublic.plain(requestPrompt);
+      if(!initialPrompt.includes(LIVE_PUBLIC_RULE))requestPrompt+='\n口播不提平台、软件或项目名，不引流，不追问车辆资料。';
+    }
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
     await this.ready(signal);signal.throwIfAborted();
     const ordinary=input.liveReply&&!identify&&!input.discount&&!input.comparison&&!input.purchase&&Number.isSafeInteger(input.replyStartBy);

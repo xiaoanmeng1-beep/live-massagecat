@@ -7,9 +7,11 @@ const keywords=typeof module!=='undefined'&&module.exports?require('./voice-keyw
 const topics=typeof module!=='undefined'&&module.exports?require('./live-topics'):root.LiveTopics;
 const ReplyQueue=typeof module!=='undefined'&&module.exports?require('./doubao-request-queue').DoubaoRequestQueue:root.DoubaoRequestQueue;
 const ReplyGuard=typeof module!=='undefined'&&module.exports?require('./live-reply-guard'):root.LiveReplyGuard;
+const broadcast=typeof module!=='undefined'&&module.exports?require('./live-public'):root.LivePublic;
 const Progress=typeof module!=='undefined'&&module.exports?require('./viewer-progress'):root.ViewerProgress;
 const segmenter=new Intl.Segmenter('zh',{granularity:'grapheme'});
 function spokenNickname(raw){
+  if(broadcast.mentions(raw))return '';
   let name='',n=0;
   for(const {segment} of segmenter.segment(String(raw??''))){
     if(/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(segment)||!/[\p{L}\p{N}]/u.test(segment))continue;
@@ -173,7 +175,7 @@ function answerContext(text,name){
 }
 // The panel, queue and next turn all keep the original reply.
 function spokenResponse(raw){
-  return typeof raw==='string'&&raw.trim()?raw:'';
+  return typeof raw==='string'&&raw.trim()?broadcast.plain(raw):'';
 }
 // The live UI and offline review feed the exact same request to make-live.
 function liveSpeechRequest(library,profile,text,id,scene,deadline,quoteTimeoutSeconds,quoteId,voice){
@@ -274,10 +276,12 @@ const NAME_OTHER_COMMENTS=15,NAME_IDLE_MS=120000;
 // Playback-only view: do not leak the temporary voice or virtual clip IDs
 // into saved keyword rules, voice selection, or manual auditions.
 function broadcastLibrary(state){
-  if(!state.liveMaleOnly)return state;
+  // Skip marked recordings in the live copy only. The user's library,
+  // clip files, settings and local preview remain untouched.
   const scenes={};
   for(const [key,bank] of Object.entries(state.scenes)){
-    scenes[key]={...bank,rows:bank.rows.map(row=>{
+    scenes[key]={...bank,rows:bank.rows.filter(row=>!broadcast.mentions(row.text)).map(row=>{
+      if(!state.liveMaleOnly)return row;
       if(row.voiceGender!=='female'&&row.commentRule?.gender!=='female')return row;
       const replace=(row.voiceGender||row.commentRule?.gender)==='female';
       return {...row,voiceGender:'male',clip:replace?'live-male:'+row.clip:row.clip,
@@ -647,7 +651,7 @@ class LivePlayer extends Base{
         entry.continuation=entry.continuation||result?.continuation===true;
         if(!result?.ok||!result.reply?.trim())return null;
         entry.liveOpening=result.liveOpening;
-        return result.reply;
+        return spokenResponse(result.reply);
       }).then(finish,()=>finish(null));
     }).then(script=>{
       if(!entry.dead&&entry.quoteAnswer===answer)this.viewer(entry.quoteId,script?'豆包已回复':'改播正常报价',{gender:'male'});

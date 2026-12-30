@@ -77,7 +77,8 @@ test('页面采集脚本识别明确进场提示，不把评论正文、按钮�
   const root=el(el('小张来了'),el('观众甲','进入直播间'),el('欢迎 小赵 进入了直播间'),
     el('小林：我刚进入直播间'),el('点击进入直播间'),el('欢迎来到直播间'));
   const result=require('node:vm').runInNewContext(collectExpression('12345',[]),{
-    location:{hostname:'live.douyin.com',pathname:'/12345'},window:{},document:{body:root,querySelectorAll:()=>[]}});
+    location:{hostname:'live.douyin.com',pathname:'/12345'},window:{},
+    document:{body:el(el('私信：别采集我'),root),querySelectorAll:s=>s.includes('chatroom-list')?[root]:[]}});
   const events=Array.from(result.rows,r=>parseChatLine(r.line));
   assert.deepEqual(events.map(e=>[e.kind,e.name]),[['join','小张'],['join','观众甲'],['join','小赵'],['comment','小林']]);
 });

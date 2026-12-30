@@ -1,4 +1,5 @@
 'use strict';
+const broadcast=require('./app/live-public');
 // One display-only event channel. It never inserts comments, runs quotes or sends messages.
 function createLiveInteractions({session,emit,welcome,follow}){
   let room='',seen=new Set();
@@ -9,7 +10,9 @@ function createLiveInteractions({session,emit,welcome,follow}){
     if(capture&&(capture.room!==event.room||capture.phase!=='listening'))return false;
     if(room!==state.room){room=state.room;seen.clear()}
     if(!['comment','join','follow'].includes(event.type))return false;
-    const name=String(event.name||'直播观众').trim(),text=String(event.text||'').trim();
+    if(broadcast.unwanted(event.name,event.text))return false;
+    if(event.type!=='comment'&&broadcast.mentions(event.name))return false;
+    const name=broadcast.nickname(String(event.name||'直播观众').trim()),text=broadcast.plain(broadcast.clean(event.text));
     if(event.type==='comment'&&!text)return false;
     const id=event.eventId?event.type+':'+event.eventId:'';
     if(id&&seen.has(id))return false;

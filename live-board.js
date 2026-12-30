@@ -1,6 +1,7 @@
 'use strict';
 
 const { makeParser } = require('./live-parser');
+const {card:publicCard}=require('./app/live-public');
 const { boardPhoto } = require('./vehicle-photos');
 const { avatarUrl } = require('./app/queued-avatar');
 const {DEFAULT_HISTORY_CARD_COUNT,validHistoryCardCount}=require('./app/board-card-settings');
@@ -62,8 +63,8 @@ class QuoteBoard {
     // The waiting strip needs identities, not a full-size car photo for each
     // prepared card on every IPC snapshot.
     const waiting=this.staged.map(({id,eventId,room,userId,name,avatar})=>({id,eventId,room,userId,name,avatar}));
-    return { rev:this.rev, pending:waiting.concat(this.pending), current:this.current, blocked:this.blocked,
-      historyCardCount:this.historyCardCount, history:this.history.concat(this.restored).slice(0,this.historyCapacity) };
+    return { rev:this.rev, pending:waiting.concat(this.pending).map(publicCard), current:publicCard(this.current), blocked:this.blocked,
+      historyCardCount:this.historyCardCount, history:this.history.concat(this.restored).slice(0,this.historyCapacity).map(publicCard) };
   }
 
   publish() {

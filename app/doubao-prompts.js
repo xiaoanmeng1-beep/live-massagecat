@@ -55,6 +55,7 @@ const PREVIOUS_REQUEST_TEMPLATE='留言：{留言}\n资料：{资料}\n前文：
 const NAMED_REQUEST_TEMPLATE='观众：{观众}\n留言：{留言}\n资料：{资料}\n前文：{上下文}';
 const DEFAULT_REQUEST_TEMPLATE='参考资料：{资料}\n前文：{上下文}\n本次留言（{观众}）：{留言}';
 const {spokenNickname}=require('./live-voice');
+const publicView=require('./live-public');
 // This changes only the address line of an ordinary, standalone live question.
 // Do not treat a follow-up, a model lookup or the price of a specific car as a
 // fresh choice question just because the viewer used a question mark.
@@ -81,6 +82,7 @@ function conversationCue(text=''){
   return '';
 }
 function renderRequest(template,{liveCommentId,topicNumber,name='',prompt='',facts='',context='',continuation=false,liveReply,purchase,discount,priceCheck}={},{recap=false,plainName=false,natural=false,mood=''}={}){
+  if(liveReply&&(publicView.mentions(name)||name==='直播观众'))name='';
   const value=input=>typeof input==='string'?input.trim():input==null?'':JSON.stringify(input);
   const viewer=(natural||continuation||recap)&&template===DEFAULT_REQUEST_TEMPLATE?'':spokenNickname(name);
   const fields={观众:viewer,'5个字的名称':viewer,留言:value(prompt),资料:value(facts),上下文:value(context)||'无'};

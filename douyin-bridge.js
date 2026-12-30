@@ -109,12 +109,17 @@ class DouyinBridgeClient {
     socket.addEventListener('message', async (event) => {
       if (socket !== this.socket) return;
       try {
+        const room = this.room;
         let data = event.data;
         if (typeof data !== 'string' && data && typeof data.text === 'function') data = await data.text();
+        if (socket !== this.socket || room !== this.room || this.closed) return;
         const parsed = typeof data === 'string' ? JSON.parse(data) : data;
+        if (!parsed?.type) return;
         const normalized = normalizeBridgeEvent(parsed);
+        // Only the connection controls can change the room, never an
+        // incoming message (including a late event from the previous room).
+        if (room && normalized.room !== room) return;
         this.lastMessageAt = normalized.receivedAt;
-        if (normalized.room) this.room = normalized.room;
         this.onEvent(normalized);
         if (normalized.type === 'comment') this.onComment(normalized);
       } catch (error) {

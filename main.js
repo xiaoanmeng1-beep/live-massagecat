@@ -262,6 +262,13 @@ async function providerMiss(job,code,retry){
 }
 
 function handleDouyinComment(comment) {
+  const broadcast=require('./app/live-public');
+  const blocked=broadcast.unwanted(comment.name,comment.text);
+  if(blocked){
+    emitLog('直播采集已排除非观众消息',{原因:blocked});
+    return;
+  }
+  comment=broadcast.event(comment);
   idleQuotes?.comment(comment.room);
   if (!String(comment.text || '').trim()) {
     emitLog('收到抖音评论但正文为空，已跳过保存', { room: comment.room, name: comment.name });
@@ -309,6 +316,7 @@ function handleDouyinComment(comment) {
       if(boardSpeech.eligible(id,comment.room))voiceCue('admitted',comment.room,{id});
       // An optional image must never delay or invalidate an admitted quote.
       try {
+        if(comment.hidePublicAvatar)return;
         const avatar=payload?.avatarUrl || payload?.avatar_url || payload?.avatar;
         avatarDelivery?.track(accepted,avatar);
         douyinBridgeProcess?.requestQueuedAvatar(accepted);

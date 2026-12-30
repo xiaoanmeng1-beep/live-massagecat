@@ -562,6 +562,7 @@ class VoiceLibrary{
   }
   async ephemeral(p){
     if(!validID(p?.id)||!clean(p.text,400)||this.transient.has(p.id))throw Error('播报任务无效或重复');
+    if(require('./app/live-public').mentions(p.text))throw Error('这条含外部平台名，已跳过直播播报');
     const limit=quoteSeconds(p.quoteTimeoutSeconds)*1000;
     const timedAtDispatch=p.scene==='quote'&&p.deadline===undefined&&!(p.quoteId<0);
     // Explicit deadlines (idle samples and older callers) remain absolute.

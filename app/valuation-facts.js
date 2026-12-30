@@ -1,5 +1,12 @@
 'use strict';
 
+// Inspection grades can look like an entire model name (S级, A级).
+// Use exactly the same exclusion in the parser and the conversation index.
+function maskInspectionGrades(text){
+  return text.replace(/(?:查博士(?:检测报告)?|平台检测报告|(?:第?三方)?检测(?:报告|结果)|车况(?:评定|评级|等级|评分)|检测(?:评级|等级)|评级)\s*(?:[,，、]?\s*(?:显示|评定|评级|等级|过了|通过了?))?\s*[:：为是]?\s*[sabcd](?:[+-])?\s*级(?=$|[\s，,。;；:：!！?？、]|车况|精品|原版|无事故)/giu,
+    m=>' '.repeat(m.length));
+}
+
 // The service may recognise a family the catalogue missed. All other
 // facts must have evidence in THIS viewer's text (including linked turns).
 // Never copy a second model's finished request, price, ID or free-form text.
@@ -70,9 +77,20 @@ function vehicleParts(text,at,length,fields){
   const end=at+length,edits=[],verified={};
   for(const [key,items] of Object.entries(fields||{})){
     for(const raw of items){
-      const i=text.indexOf(raw),j=i+raw.length;
-      if(i<0||i!==text.lastIndexOf(raw)||i<end&&j>at||edits.some(e=>e.i<j&&i<e.j))continue;
-      const value=fieldValue(key,raw,text.slice(0,i),text.slice(j));
+      // The model inserts spaces in e.g. “11 万公里”. Verify the actual
+      // fragment and its original offsets instead of trusting reformatted
+      // numbers. Never combine adjacent, independently written numbers.
+      if(/\d\s+\d/u.test(raw))continue;
+      const literal=raw.replace(/[ \t]/gu,'');
+      if(!literal || /\s/u.test(literal))continue;
+      const pattern=Array.from(literal,(c,k)=>
+        (k && !(/\d/.test(c)&&/\d/.test(literal[k-1]))?'[ \\t]*':'')+
+        c.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')).join('');
+      const hits=[...text.matchAll(new RegExp(pattern,'giu'))];
+      if(hits.length!==1)continue;
+      const i=hits[0].index,j=i+hits[0][0].length;
+      if(i<end&&j>at||edits.some(e=>e.i<j&&i<e.j))continue;
+      const value=fieldValue(key,hits[0][0],text.slice(0,i),text.slice(j));
       if(!value)continue;
       edits.push({i,j,value});
       if(key==='城市')verified.city=value.replace(/市$/u,'');
@@ -115,4 +133,4 @@ function shortFamilySpan(text,series,brand){
   return null;
 }
 
-module.exports={readFields,vehicleParts,verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern};
+module.exports={maskInspectionGrades,readFields,vehicleParts,verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern};

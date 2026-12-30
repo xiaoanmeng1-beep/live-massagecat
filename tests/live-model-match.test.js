@@ -1539,3 +1539,126 @@ test('带车况的议价与收车出价先估价，再带原问题给回复；�
     assert.equal(e.intent.route,'reply',text);
   }
 });
+
+test('同步会话回放：含空格的识别 JSON 必须重新匹配、单次请求、上卡并且只播报价',async t=>{
+  // Replay the exact car fragments (including a pasted zero-width space).
+  // Do not put the viewer identities, model-generated numbers or prices in the test.
+  const festa='19年菲斯塔1.6智享版11万公里';
+  const fh={原文:'菲斯塔',品牌:'现代',车系:'菲斯塔',年款:'19 年',里程:'11 万公里',配置:['1.6','智享版']};
+  const cases=[
+    ...[23,24].map(y=>['特斯拉'+y+'款标续Y24年1月上牌5.8万整公里0出险两件局补左前门右后门都是局部补漆电池96双SS',
+      {原文:'特斯拉标续 Y',品牌:'特斯拉',车系:'Model Y',年款:y+' 款',上牌年月:'24 年 1 月',里程:'5.8 万公里',配置:['标续','双 SS']},
+      new RegExp('20'+y+'款 Model Y 后轮驱动版'),'2024-01',5.8]),
+    ['2021年7万公里，进口宝马X5，2.0',{原文:'宝马 X5',品牌:'宝马',车系:'X5',年款:'',' 上牌年月 ':'',里程:'7 万公里',配置:['进口','2.0']},
+      /2021款 宝马X5\(进口\) xDrive30i/,'2021-01',7],
+    ...[festa+' \u200b',festa+' 09年的也看吗？\u200b',festa].map(text=>[text,fh,/2019款 菲斯塔 280TGDi 智享版/,'2019-01',11]),
+    ['2015年1月吉利帝豪手动，11万公里，能收多少钱？ \u200b',
+      {原文:'吉利帝豪',品牌:'吉利',车系:'帝豪',上牌年月:'2015 年 1 月',里程:'11 万公里',配置:['手动']},
+      /2015款 帝豪 .*手动/,'2015-01',11]
+  ];
+  const miss=()=>({ok:false,code:'NO_SERIES',reason:'模拟初次未命中'});
+  for(const [i,[text,hint,car,registration,mileage]] of cases.entries()){
+    for(const initial of [miss,parse]){
+      const room=liveHarness(t,undefined,initial),id=9200+i;
+      room.receive(event(text,id));await tick();
+      if(initial===miss || i<2){
+        assert.equal(room.sent.length,1,text);
+        assert.match(room.sent[0].prompt,/只做车型识别/);
+        assert.deepEqual([room.requests.length,room.jobs.length,room.played.length],[0,0,0]);
+        room.sent[0].finish(JSON.stringify(hint));await tick();await tick();
+      }else assert.equal(room.sent.length,0,text);
+      assert.deepEqual([room.requests.length,room.cards.length,room.played.length,room.issues.length],[1,1,1,0],text);
+      assert.match(room.cards[0].car,car);
+      const input=room.requests[0];
+      assert.equal(input.registration,registration);
+      assert.equal(+input.mileage,mileage);
+      assert.ok(input.modelId);
+      assert.ok(!room.messages.some(m=>m.scene==='missing'||m.stage==='未入队'));
+      assert.deepEqual(room.jobs.map(j=>j.scene),['quote']);
+      room.played[0].done();await tick();
+    }
+  }
+});
+
+test('只问受不受理和报告里的 S 级走咨询；不把车况等级识别为车型，不覆盖在查的车',async t=>{
+  const room=liveHarness(t),a='09年的也看吗？';
+  const inspection='还想问一下，有三方检测报告，过了S级，显示有中度瑕疵，后尾喷过漆，还有两个门喷过漆，这个车还能值多少';
+  const ctx=session();
+  for(const [i,text] of [a,'2009年的老车还收吗',inspection,inspection+'？'].entries()){
+    const e=event(text,9210+i,'separate-'+i);
+    ctx.receive(e);
+    assert.equal(e.intent.route,'reply',text);
+    assert.equal(parse(e).ok,false);
+  }
+  assert.match(parse(event('18年奔驰S级 320L 7万公里')).job?.car||'',/奔驰S级/);
+  room.receive(event('特斯拉23款标续Y24年1月上牌5.8万公里',9260));
+  await tick();assert.equal(room.sent.length,1);
+  room.receive(event(a,9261));await tick();
+  assert.equal(room.sent.length,1);
+  room.sent[0].finish('{"原文":"Y","品牌":"特斯拉","车系":"Model Y"}');
+  await tick();await tick();
+  assert.equal(room.requests.length,1);
+  assert.equal(room.requests[0].registration,'2024-01');
+  assert.ok(!room.messages.some(m=>m.scene==='missing'));
+});
+
+test('采集外来广告、侧栏时间戳：不存入直播、不触发识别/咨询、上卡或语音',async t=>{
+  const room=liveHarness(t);
+  const before=room.log.length;
+  for(const [i,[name,text]] of [
+    ['瓜子二手车','你好，25年奔驰E300 4万公里价比三家我最高，私信发我号码，我这边给你出个价'],
+    ['昨天22','57'],['昨天17','58']
+  ].entries())room.receive({...event(text,9300+i),name});
+  await tick();
+  assert.equal(room.log.slice(before).filter(l=>l.msg==='直播采集已排除非观众消息').length,3);
+  assert.deepEqual([room.messages,room.issues,room.sent,room.requests,room.cards,room.jobs,room.played],[[],[],[],[],[],[],[]]);
+  room.receive({...event('19年菲斯塔1.6智享版11万公里',9320),name:'懂车帝老用户'});
+  await tick();await tick();
+  assert.equal(room.cards.length,1);
+  assert.equal(room.cards[0].name,'直播观众');
+  assert.doesNotMatch(room.jobs[0].text,/懂车帝|直播观众/);
+});
+
+
+test('认车命中不能拿别款凑：排量、完整版本、进口动力尾标必须落在同一车款',async t=>{
+  for(const [i,[text,hint,reason]] of [
+    ['19年菲斯塔1.4智享版11万公里',{原文:'菲斯塔',品牌:'现代',车系:'菲斯塔'},/1\.4.*智享版/],
+    ['2021款宝马X5 40i 2.0 7万公里',{原文:'宝马 X5',品牌:'宝马',车系:'X5'},/2\.0.*40i/],
+    ['2021年7万公里，进口宝马X5，2.5',{原文:'宝马 X5',品牌:'宝马',车系:'X5'},/2\.5/]
+  ].entries()){
+    const e=event(text,9510+i);
+    assert.equal(parse(e).ok,false,text);
+    const room=liveHarness(t,undefined,()=>({ok:false,code:'NO_SERIES'}));
+    room.receive(e);await tick();assert.equal(room.sent.length,1);
+    room.sent[0].finish(JSON.stringify(hint));await tick();await tick();
+    assert.deepEqual([room.requests.length,room.jobs.length,room.cards.length],[0,0,0]);
+    assert.match(room.messages.at(-1).operatorDetail||'',reason);
+    assert.ok(!room.messages.some(m=>m.scene==='missing'));
+  }
+  assert.match(parse(event('2021年7万公里，进口宝马X5，3.0')).job.car,/xDrive40i/);
+});
+
+test('识别漏了同系列后缀，按目录保留原留言的完整车名；不符年份时不退回基础款',()=>{
+  const hint={source:'吉利帝豪',brand:'吉利',series:'帝豪'};
+  for(const [text,suffix] of [['15年吉利帝豪GS手动11万公里','GS'],['15年吉利帝豪EC7 1.5手动，11万公里','EC7']]){
+    const job=match(event(text),hint,{code:'NO_SERIES'})?.job;
+    assert.ok(job?.car?.includes('帝豪'+suffix),text);
+  }
+  assert.ok(!match(event('15年吉利帝豪GL自动11万公里'),hint,{code:'NO_YEAR_MATCH'})?.job);
+});
+
+test('检测等级不是新车名，补漆追问只关联同一位观众已报过的车',()=>{
+  const report='还想问一下，有三方检测报告，过了S级，显示有中度瑕疵，后尾喷过漆，还有两个门喷过漆，这个车还能值多少';
+  for(const [who,text,damage] of [['u1',report,true],['u2',report,false],['u1','这车没有喷过漆',false]]){
+    const {ctx,receive}=session();
+    const start=event('2015年1月吉利帝豪手动，11万公里，能收多少钱？',9601);
+    const {job}=receive(start);
+    assert.ok(job);
+    ctx.quote({...job,low:1,high:2,commentContextRef:start.intent.ref});
+    const next=event(text,9602,who);
+    const parsed=receive(next);
+    assert.ok(!parsed?.job,'不另选奔驰S级报价');
+    assert.equal(!!next.intent.conditionFollowup,damage,who+': '+text);
+    if(damage)assert.equal(next.intent.ref.topic,start.intent.ref.topic);
+  }
+});

@@ -38,7 +38,9 @@ export function parseChatLine(raw) {
   let m = text.match(/^(.{1,24}?)\s*[：:]\s*(.*)$/);
   if (m) {
     const name = m[1].trim(), body = m[2].trim();
-    if (!name || isJunkName(name)) return null;
+    if (!name || isJunkName(name) ||
+        /^(?:今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天])?\s*(?:上午|下午|晚上)?\s*(?:[01]?\d|2[0-3])$/.test(name) &&
+        /^[0-5]\d$/.test(body) && text.includes(':')) return null;
     const g = body.match(/^(?:送出|送了|送给主播)了?\s*(.+?)(?:\s*[xX×]\s*(\d{1,3}))?$/);
     if (g && g[1].trim()) return { kind: 'gift', name, gift: g[1].trim(), count: g[2] ? +g[2] : 1 };
     if (/^(关注了主播|关注了直播间|成为新粉丝)/.test(body)) return { kind: 'follow', name };
@@ -93,16 +95,19 @@ export function diffNew(lines, seen, cap = 80) {
   return pending.splice(0,cap);
 }
 
-// —— 页面内采集脚本（不依赖混淆类名，按文本特征定位） ——
+// —— 页面内采集：先限定直播公屏，不能把带冒号的任意页面文字当作留言 ——
 
 // Runs in the page as well as in fixture replays. Build messages bottom-up.
 // A parent containing multiple events is a container, never a sender or a body.
-export function collectChatRows(root, grants=[], entrant=joinName, includeIdentity=false) {
+export function collectChatRows(root, grants=[], entrant=joinName, includeIdentity=false, excluded='') {
   if(!root)return [];
   const clean = s => String(s || '').replace(/\s+/g,' ').trim();
   const cue = /[：:]|来了|进入|直播间|送出|送了|送给主播|关注了主播|推荐了直播/;
   function classify(line) {
     if (line.length>540) return null;
+    // Web timestamps use an ASCII colon, just like the loose text
+    // fallback. Don't turn a standalone clock into a viewer and a price.
+    if (/^(?:(?:今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天])\s*)?(?:上午|下午|晚上)?\s*(?:[01]?\d|2[0-3]):[0-5]\d$/u.test(line))return null;
     const m=line.match(/^([^：:]{1,24})\s*[：:]\s*(.+)$/);
     if(m && !/\S\s+来了\s+\S/.test(m[1])) {
       const name=m[1].trim(), body=m[2].trim();
@@ -115,16 +120,32 @@ export function collectChatRows(root, grants=[], entrant=joinName, includeIdenti
   function visit(el) {
     const parts=[];
     let hasCue=false;
-    if(el.hidden || /^(?:SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/.test(el.tagName))return {hasCue,parts};
+    let filtered=false;
+    // Chromium returns textContent for a display:none element's own
+    // innerText, even though its visible parent won't render those words.
+    // A display:contents wrapper has no box but still has visible children.
+    if(el.checkVisibility && !el.checkVisibility({visibilityProperty:true}) &&
+       (typeof getComputedStyle!=='function'||getComputedStyle(el).display!=='contents'))
+      return {hasCue,parts,filtered:false};
+    if(el.hidden || /^(?:SCRIPT|STYLE|TEMPLATE|NOSCRIPT|TEXTAREA|INPUT)$/.test(el.tagName)
+       || (excluded && el.matches?.(excluded))){
+      // Empty decorative icons are safe inside a sender's label. Do not
+      // read an excluded drawer's text to decide whether to skip it.
+      const icon=el.getAttribute?.('aria-hidden')==='true'&&!el.firstChild;
+      return {hasCue,parts,filtered:!icon};
+    }
     for (const ch of el.childNodes) {
       if (ch.nodeType===3) { if(cue.test(ch.nodeValue)) hasCue=true; }
       else if (ch.nodeType===1) {
         const sub=visit(ch);
         if(sub.hasCue)hasCue=true;
+        if(sub.filtered)filtered=true;
         parts.push(...sub.parts);
       }
     }
-    if (!hasCue || parts.length>1) return {hasCue,parts};
+    // A parent's innerText includes excluded descendants (e.g. an open IM
+    // drawer). Never reconstruct an event from their text or from two rows.
+    if (filtered || !hasCue || parts.length>1 || (el===root && parts.length)) return {hasCue,parts,filtered};
     const line=clean(el.innerText);
     const current=cue.test(line) && classify(line);
     let row=parts[0];
@@ -219,21 +240,58 @@ export function collectExpression(room,grants) {
   if(location.hostname!=='live.douyin.com'||location.pathname.split('/')[1]!==${JSON.stringify(room)})return null;
   const out={};
   const entrant = (${joinName.toString()});
-  const single = t => /^[^：:]{1,24}[：:]\s*\S/.test(t) || /^.{1,24}(送出|送了)\s*[^：:]{1,20}(\s*[xX×]\s*\d{1,3})?$/.test(t) || !!entrant(t);
-  const tick = (window.__scanTick = (window.__scanTick || 0) + 1);
-  if (tick % 4 === 1 || !window.__chatRoot || !window.__chatRoot.isConnected) {
-    let best = null, bestN = 0;
-    for (const c of document.querySelectorAll('div')) {
-      let n = 0;
-      for (const k of c.children) { const t = (k.innerText || '').replace(/\s+/g, ' ').trim(); if (t && t.length <= 540 && single(t)) n++; }
-      if (n > bestN) { bestN = n; best = c; }
+  const collect = (${collectChatRows.toString()});
+  const allowed = ${JSON.stringify(grants)};
+  const excluded = [
+    '[hidden]','[aria-hidden="true"]','[contenteditable="true"]','[role="dialog"]','[role="textbox"]',
+    '[aria-label="私信"]','[aria-label="私信列表"]','[aria-label="私信消息"]','[aria-label="私信窗口"]',
+    '[data-e2e*="private"]','[data-e2e*="im-"]','[data-e2e$="-im"]','[data-e2e*="inbox"]',
+    '[data-e2e*="chat-input"]','[data-e2e*="advert"]','[data-e2e="ad"]',
+    '.webcast-im','.webcast-chatroom___input','.webcast-chatroom___notice'
+  ].join(',');
+  const visible = el => !el.hidden && !el.closest?.(excluded) &&
+    (!el.checkVisibility || el.checkVisibility({visibilityProperty:true}));
+  // Do not rank arbitrary containers by number of colons. IM, popups and
+  // watch history can have more such lines than a quiet live room.
+  const find = selector => Array.from(document.querySelectorAll(selector)).filter(visible);
+  for (const selector of [
+    '.webcast-chatroom___items,[data-e2e="chat-message-list"],[data-e2e="chatroom-list"],#chatroom-list',
+    '.webcast-chatroom___list,[data-e2e="webcast-chatroom-list"],[data-e2e="live-chat-list"]'
+  ]) {
+    const list = find(selector)[0];
+    if(list) {
+      out.rows = collect(list,allowed,entrant,true,excluded);
+      return out;
     }
-    window.__chatRoot = best;
   }
-  const chatRoot = window.__chatRoot;
-  out.rows = (${collectChatRows.toString()})(chatRoot || document.body, ${JSON.stringify(grants)}, entrant, true);
+  // Some versions render standalone chat rows, without a list marker. Use
+  // a synthetic parent so unrelated siblings can never enter the traversal.
+  let items = find('[data-e2e="chat-message"],.webcast-chatroom___item,[data-e2e="chatroom-item"]');
+  if(!items.length) {
+    items = find('[data-message-id],[data-msg-id]');
+    out.needsRoomProof = true;
+  }
+  const roots = new Set(items);
+  items = items.filter(el => {
+    for (let parent=el.parentElement; parent; parent=parent.parentElement) if(roots.has(parent))return false;
+    return true;
+  });
+  out.rows = items.length ? collect({childNodes:items,getAttribute:()=>null},allowed,entrant,true,excluded) : [];
   return out;
 })()`;
+}
+
+// Unmarked message elements are usable only if their ID, sender AND text
+// agree with a public WebcastChatMessage already seen for this exact room.
+// Never generate an event from a hidden frame or a private conversation.
+export function publicChatRows(poll, frames) {
+  if (!Array.isArray(poll?.rows)) return null;
+  if (!poll.needsRoomProof) return poll.rows;
+  return poll.rows.filter(row=>{
+    const id=row.key?.match(/^id:([1-9]\d*)$/)?.[1];
+    const frame=id&&frames?.get(id);
+    return !!frame && !row.ambiguous && row.line===frame.name+'：'+frame.text;
+  });
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -440,7 +498,7 @@ async function run(hub) {
     const allGrants=[...new Map([...grants,...identityGrants].map(g=>[g.eventId,g])).values()];
     try{
       const r=await rpc('Runtime.evaluate',{expression:collectExpression(targetRoom,allGrants.map(({key,line})=>({key,line,identity:true}))),returnByValue:true});
-      const rows=r?.result?.value?.rows;
+      const rows=publicChatRows(r?.result?.value,avatars.frames);
       if(!active||targetRoom!==currentRoom||generation!==tap?.generation)return;
       if(!Array.isArray(rows)){reportCapture('waiting-chat');return;}
       // A successful poll of the target room can return zero comments after
