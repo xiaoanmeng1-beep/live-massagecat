@@ -183,7 +183,14 @@ class LiveCommentContext {
       ...(intent.category===1&&parsed?.ok?{input:clone(parsed.job.input),car:parsed.job.car,
         ...(parsed.job.seriesOptions?{seriesOptions:clone(parsed.job.seriesOptions)}:{}),
         city:parsed.job.city,province:parsed.job.province}:{})};
+    // An approximate spoken answer is never a lastQuote. Keep only its
+    // subject so an actual value follow-up (not general chat) can use it.
+    const estimateFollowup=follows&&previous.estimate&&!previous.lastQuote&&!completing&&
+      !intent.vehicleComparison&&!intent.serviceOnly&&!parsed?.ok&&
+      /还值|能值|值多少钱|值多少|卖多少|收多少|多少钱能买|多少钱能入|能卖|收车价|入手价|估个价|估一下|卖价|买价/u.test(current.text)
+      ?{...previous.estimate,side:buyer?'buy':'sell'}:null;
     const analysis={...intent,...(completing?{fillDetail:need,chosen,corrected}:{}),samePrice:!!samePrice,knownVehicle:follows&&hasCar,
+      ...(estimateFollowup?{estimateFollowup}:{}),
       relation:follows?'linked':intent.category===3?'missing-context':'new-question',
       contextStatus:!viewer?'missing-viewer-id':previous?'available':'none',
       interveningOtherComments:previous?.otherComments??null,
@@ -204,7 +211,7 @@ class LiveCommentContext {
       // The same active topic and its short-lived car index share one state.
       // Returning to a quoted trim keeps the follow-ups, not just the first turn.
       const state=follows?previous:{};
-      if(completing){state.need.filled=true;delete state.need;}
+      if(completing){state.need.filled=true;delete state.need;delete state.estimate;}
       // The 15-comment expiry counts OTHER people, not the viewer's own
       // follow-ups. Keep the opening turn (including its actual reply).
       while(turns.length>3&&turns.reduce((n,t)=>n+t.text.length+(t.answer?.length||0),0)>1600+current.text.length)
@@ -242,6 +249,7 @@ class LiveCommentContext {
     turn.receipt=item.ref.topic;
     if(item.answer)turn.answer=item.answer;
     if(item.need)state.need=item.need;
+    if(item.estimate)state.estimate=item.estimate;
     if(item.card)this.quote({...item.card,commentContextRef:ref});
     if(item.spoken)this.spoken(id);
     onBound?.(id,item.ref,ref);
@@ -289,6 +297,11 @@ class LiveCommentContext {
   clearDetail(ref,id){
     const holder=this.pending(ref,id)||this.active(ref);
     if(holder?.need?.id===id)delete holder.need;
+  }
+  noteEstimate(ref,id,estimate){
+    const state=this.pending(ref,id)||this.active(ref);
+    if(state&&!state.lastQuote&&(state.event?.id===id||state.lastComment?.id===id))
+      state.estimate=estimate;
   }
   // Resolve at send time, not admission: another answer may have finished
   // playing or the 15-comment window may have closed during the wait.
@@ -371,6 +384,7 @@ class LiveCommentContext {
     if(state.lastQuote&&Number(card.id)<Number(state.lastQuote.id))return false;
     delete state.need;
     if(state.topic.selectionId>card.id||state.changedAt>card.id)return false;
+    delete state.estimate;
     delete state.changedAt;
     if(card.input)state.topic={...state.topic,input:clone(card.input),car:card.car,vehicleHint:card.seriesName,
       city:card.city,province:card.province,selectionId:card.id,

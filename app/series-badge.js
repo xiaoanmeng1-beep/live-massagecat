@@ -24,4 +24,37 @@ function gradePattern(value){
   const suffix=/^\d+$/.test(value)?'(?:li|[ildeh])?':'';
   return new RegExp('(?<![a-z0-9.])'+value+suffix+'(?![a-z0-9.])','i');
 }
-module.exports={numberedBadges,gradePattern,quantityUnit};
+// The name *on* the car is not necessarily its parent make in the
+// directory. Parse the literal family + badge, not just the final number:
+// e.g. 迈巴赫S450 -> 迈巴赫S级 + S 450, not 奔驰S级 or 迈巴赫(进口).
+// A row is only a candidate. The parser must still verify the badge on
+// the actual selected trim, along with the other fields in this comment.
+function familyBadge(text,rows){
+  const found=[];
+  for(const row of rows){
+    const label=row.name.split('[')[0].normalize('NFKC').toLowerCase()
+      .match(/^(\p{Script=Han}{2,12})\s*([a-z]{1,6})(级)?(?:\(进口\))?$/u);
+    if(!label||!text.includes(label[1]))continue;
+    const [,prefix,stem,level]=label;
+    const pattern=prefix+'[ \\t·-]*'+stem+(level?'(?:级)?':'')+
+      '(?:\\s*\\(进口\\))?(?:[ \\t]+'+stem+')?[ \\t-]*([1-9]\\d{1,2}(?:li|[ildeh])?)'+boundary;
+    for(const match of text.matchAll(new RegExp(pattern,'giu'))){
+      const end=match.index+match[0].length;
+      if(quantityUnit.test(text.slice(end))||/^\s*(?:新能源|混动|插混|纯电|amg)/iu.test(text.slice(end)))continue;
+      if(/进口/u.test(match[0])&&!/进口/u.test(row.name))continue;
+      found.push({row,prefix,stem,grade:match[1].toLowerCase(),literal:match[0],index:match.index});
+    }
+  }
+  if(found.length===1)return found[0];
+  // A domestic and an imported catalogue entry can share a spelling.
+  // Restore only the family: leave the import decision to the same
+  // registration/trim checks as an ordinary series lookup.
+  if(found.length>1){
+    const first=found[0],base=name=>name.replace(/\(进口\)$/u,'');
+    if(found.every(f=>f.row.brandName===first.row.brandName&&f.index===first.index&&
+      base(f.row.name)===base(first.row.name)&&f.grade===first.grade))
+      return {...first,row:{...first.row,name:base(first.row.name)}};
+  }
+  return null;
+}
+module.exports={numberedBadges,gradePattern,quantityUnit,familyBadge};

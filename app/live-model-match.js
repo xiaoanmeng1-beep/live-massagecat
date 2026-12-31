@@ -1,7 +1,7 @@
 'use strict';
 const LiveReplyGuard=require('./live-reply-guard');
 const {readFields,vehicleParts,verifiedFields,shortFamilySpan,modelGap,maskIncidentDates}=require('./valuation-facts');
-const {numberedBadges,gradePattern,quantityUnit}=require('./series-badge');
+const {numberedBadges,gradePattern,quantityUnit,familyBadge}=require('./series-badge');
 const {norm,makerPrefix,catalogBrand,withMake,labels,editionFamilies,namedEdition}=require('./catalog-identity');
 const {catalogIssue}=require('./catalog-issue');
 
@@ -224,6 +224,7 @@ function datedFamilies({targets,catalog,text,modelYear,targetText,spelling,model
 
 function makeModelMatch(db,parse){
   const families=db.prepare('SELECT s.name FROM brands b JOIN series s ON s.category=b.category AND s.brand_id=b.id WHERE b.name=?');
+  const badgeFamilies=db.prepare("SELECT DISTINCT b.name brandName,s.name FROM brands b JOIN series s ON s.category=b.category AND s.brand_id=b.id WHERE s.category='passenger' AND (b.name=? OR instr(s.name,?)=1)");
   const trims=db.prepare('SELECT m.name,m.year,m.min_registration_year lo,m.max_registration_year hi FROM brands b JOIN series s ON s.category=b.category AND s.brand_id=b.id JOIN models m ON m.category=s.category AND m.brand_id=s.brand_id AND m.series_id=s.id WHERE b.name=? AND s.name=?');
   const selected=db.prepare('SELECT b.name brand,s.name series,m.year FROM models m JOIN series s ON s.category=m.category AND s.brand_id=m.brand_id AND s.id=m.series_id JOIN brands b ON b.category=m.category AND b.id=m.brand_id WHERE m.id=?');
   const makes=db.prepare('SELECT DISTINCT name FROM brands ORDER BY length(name) DESC');
@@ -231,6 +232,48 @@ function makeModelMatch(db,parse){
     if(!hint||failure?.separateVehicles||event.intent?.vehicleComparison)return null;
     const text=event.text.normalize('NFKC');
     const brands=makes.all().map(r=>r.name);
+    // A recognizer often puts the complete badge in 车系. Resolve the
+    // parent before limiting the lookup to one manufacturer. Only accept
+    // a complete badge written by this viewer and a compatible answer.
+    let verifiedBadge;
+    if(/[a-z].*\d{2}/iu.test(text)){
+      const make=hint.brand?catalogBrand(brands,hint.brand):
+        brands.find(b=>norm(text).includes(norm(b))&&
+          (norm(hint.source).startsWith(norm(b))||norm(text).includes(norm(b+hint.source))));
+      const candidate=make&&familyBadge(text,badgeFamilies.all(make,make));
+      // If the reply already named the correct series under its actual
+      // make, keep the existing trim resolver. Older models can carry a
+      // manufacturer suffix not in the nickname (e.g. SLK200K).
+      if(candidate&&(candidate.row.brandName!==candidate.prefix||
+          ![...labels(candidate.row.name,make)].some(l=>norm(l)===norm(hint.series)))){
+        const {row:{brandName:owner,name},literal,prefix,stem,grade,index}=candidate;
+        const full=norm(name).replace(/进口$/u,''),code=stem+grade;
+        const series=norm(hint.series).replace(/进口/gu,'');
+        const allowed=new Set([full,full.slice(prefix.length),code,prefix+code,full+grade,full+code]);
+        const source=norm(hint.source);
+        const makeKey=norm(owner);
+        // Some replies leave the edition attached to BOTH name fields.
+        // Peel only an edition actually written after this badge AND
+        // present on a catalogue row. Leave it in the comment for scoring.
+        const sources=new Set([norm(literal),norm(owner+literal),code,full,grade]);
+        const tail=norm(text.slice(index+literal.length));
+        for(const key of [series,source]){
+          const rest=key.split(code).at(1);
+          if(!rest||!/^\p{Script=Han}{2,8}$/u.test(rest)||!tail.startsWith(rest))continue;
+          if(!trims.all(owner,name).some(row=>norm(row.name).includes(rest)))continue;
+          for(const base of [code,norm(literal),norm(owner+literal)]){
+            allowed.add(base+rest);sources.add(base+rest);
+          }
+        }
+        if((allowed.has(series)||series.startsWith(makeKey)&&allowed.has(series.slice(makeKey.length)))&&
+           sources.has(source)&&uniqueSpan(text,hint.source)){
+          hint={...hint,brand:owner,source:literal,series:name};
+          verifiedBadge={stem,grade,prefix};
+        }else if(owner!==make||owner!==prefix){
+          check.code='BADGE_MISMATCH';return null;
+        }
+      }
+    }
     if(!hint.brand){
       const named=brands.filter(b=>text.includes(b)&&families.all(b).some(r=>
         [...labels(r.name,b)].some(label=>norm(label)===norm(hint.series))));
@@ -391,6 +434,18 @@ function makeModelMatch(db,parse){
       }
       return false;
     }));
+    // A numeric badge echoed in 车系 (e.g. 525 rather than 5系) is not
+    // itself a family. Only use the corresponding numbered family if
+    // both the literal make + badge and the same model grade are present.
+    if(!targets.size&&!pair&&/^[1-9]\d{2}(?:li|[ildeh])?$/u.test(badge)&&
+       [badge,norm(brand)+badge].includes(targetText)&&[badge,norm(brand)+badge].includes(spelling)&&
+       uniqueSpan(text,brand+badge)){
+      const grade=gradePattern(badge);
+      for(const name of catalog){
+        if(norm(name).replace(/进口$/u,'')===norm(brand)+badge[0]+'系'&&
+            models(name).some(m=>grade.test(m.name)))targets.add(name);
+      }
+    }
     // An echoed shorthand is NOT a canonical series. Resolve it to one
     // real family before running a fresh parse, rather than resubmitting
     // the same failed spelling or trying sibling families in table order.
@@ -447,6 +502,7 @@ function makeModelMatch(db,parse){
     check.families=targets.size;
     if(check.lookup)check.lookup.names=[...targets];
     const parts=vehicleParts(text,at,source.length,hint.fields);
+    if(verifiedBadge)parts.verified.familyBadge=verifiedBadge;
     parts.verified.scope={brand,names:targets};
     parts.verified.originalText=text;
     // A numeric edition such as “520智豪版” can be read as another
@@ -484,7 +540,7 @@ function makeModelMatch(db,parse){
     const forms=new Set(),canonical=new Set();
     // "宝马525" is a catalogue badge; "宝马5系 525" can lose the
     // trailing number. Both paths still have to pass family + badge checks.
-    if(badge&&!pair&&spelling===badge){
+    if(badge&&!pair&&(spelling===badge||spelling===norm(brand)+badge)){
       const direct=(writtenMake?'':brand)+badge;
       if(/进口/u.test(targetText)&&!/国产|合资/u.test(text))forms.add('进口'+direct);
       forms.add(direct);
@@ -561,6 +617,24 @@ function makeModelMatch(db,parse){
   };
 }
 
+// A speech-only estimate can use a vehicle mentioned by the viewer even
+// when a specific trim cannot be priced. Never turn a bare make, equipment
+// or a generated label/price into evidence that the viewer named a car.
+function estimateVehicle(text,hint,lookup){
+  if(!hint?.source||!hint.series)return;
+  const families=new Set(lookup?.names?.map(name=>name.split('[')[0].replace(/[（(]进口[）)]$/u,'').trim()));
+  if(families.size===1)return withMake(lookup.brand,[...families][0]);
+  const written=text.normalize('NFKC');
+  const hit=uniqueSpan(written,hint.source);
+  if(!hit||!hint.brand||!uniqueSpan(written,hint.brand))return;
+  const name=norm(hit[0]),make=norm(hint.brand),series=norm(hint.series);
+  if(!series||series===make||name===make||!/^[\p{L}\d·-]{1,32}$/u.test(series)||
+     /年|排量|手动|自动|上牌|公里|配置|高配|低配|豪华|原漆|万|元|价格|多少/u.test(series)||
+     /^(?:pro|plus|ultra|max|air|ev|gt|phev|amg|suv|mpv|dct|cvt|mt|at)$/u.test(series))return;
+  if(name===series||name===norm(withMake(hint.brand,hint.series)))
+    return name.startsWith(make)?hit[0]:hint.brand+hit[0];
+}
+
 // Store unresolved source text only for the lifetime of the local job. It
 // must not travel with queue snapshots, saved cards or direct messages.
 class LiveModelRecovery{
@@ -601,7 +675,7 @@ class LiveModelRecovery{
     const source=failure.detailText?{...event,text:failure.detailText}:event;
     const question=LiveReplyGuard.matchKey(event,source.text);
     if(question&&this.pendingQuestions.get(question)?.())return {ok:false,ignored:true,code:'REPEAT_VIEWER_QUOTE'};
-    let detail,checking=false;
+    let detail,checking=false,recognized;
     const current=()=>sameRoom()&&!detail?.filled;
     this.inFlight.add(key);
     if(question)this.pendingQuestions.set(question,current);
@@ -615,7 +689,12 @@ class LiveModelRecovery{
         if(sameRoom())this.progress(event,'取消','VIEWER_COMPLETED');
         return {ok:false,cancelled:true};
       }
-      if(!result?.ok&&result?.code!=='MODEL_UNKNOWN'){
+      // A received empty reply must not erase a locally attested car.
+      // Reuse its literal family through the normal directory verification,
+      // never after a timeout, cancellation or uncertain send.
+      recognized=result?.ok?result.hint:
+        ['MODEL_UNKNOWN','MODEL_INVALID_REPLY'].includes(result?.code)?failure.localFamily:null;
+      if(!recognized&&!result?.ok&&result?.code!=='MODEL_UNKNOWN'){
         const code=result?.code||'MODEL_LOOKUP_FAILED';
         this.log('直播车型识别请求失败',{id,code});
         // A received but unusable answer differs from an uncertain send:
@@ -631,6 +710,14 @@ class LiveModelRecovery{
       const validate=(candidate,parse)=>{
         if(!candidate?.job)return candidate;
         if(failure.unclearYear)return {code:'DATE'};
+        // A series-only hint cannot resolve an ambiguous date by narrowing
+        // the catalogue to a different sibling (e.g. an imported model).
+        // “GK5年限近” is a model code and a preference, not a 2015 plate.
+        if(failure.code==='DATE'&&(!result?.ok||/\d\s*年限/u.test(source.text))){
+          const original=parse(source)?.job?.input;
+          if(!original||original.modelId!==candidate.job.input.modelId||
+             original.registration!==candidate.job.input.registration)return {code:'DATE'};
+        }
         if(!failure.trimMismatch)return candidate;
         // A generic search may silently settle on the previous default.
         // Re-run the exact correction against the refreshed directory.
@@ -641,7 +728,7 @@ class LiveModelRecovery{
         return {job:exact.job};
       };
       let check={},state,providerIssue;
-      let match=result?.ok&&validate(this.match(source,result.hint,failure,check),this.parse);
+      let match=recognized&&validate(this.match(source,recognized,failure,check),this.parse);
       if(!match?.job&&check.lookup&&this.catalog){
         this.progress(event,'平台复查车型',failure.code);
         const confirm=(db,parse=this.parse)=>{
@@ -650,7 +737,7 @@ class LiveModelRecovery{
           // the old seriesOptions may not contain the newly learned family.
           const fresh=parse(source);
           const next={};
-          const candidate=validate((db?makeModelMatch(db,parse):this.match)(source,result.hint,fresh,next),parse);
+          const candidate=validate((db?makeModelMatch(db,parse):this.match)(source,recognized,fresh,next),parse);
           if(!db||candidate?.job){
             match=candidate;
             check={...next,lookup:next.lookup||check.lookup,attempts:(check.attempts||0)+(next.attempts||0)};
@@ -672,12 +759,14 @@ class LiveModelRecovery{
       }
       const job=match?.job;
       if(!job){
-        const code=result?.code||match?.code||check.code||'CATALOG_MISMATCH';
+        const code=match?.code||check.code||result?.code||'CATALOG_MISMATCH';
         const issue=providerIssue||catalogIssue(this.db,source.text.normalize('NFKC'),check.lookup,code,state)||
           (failure.seriesOptions&&failure.reason?'':
             result?.ok?'已收到识别结果，但原留言与车型目录未能互相核实':
             code==='MODEL_UNKNOWN'?'车系未确认，识别没有返回明确车型':'');
         const reason=issue?{operatorDetail:issue,reason:issue}:{};
+        const vehicle=estimateVehicle(source.text,recognized,check.lookup);
+        if(vehicle)reason.estimateVehicle=vehicle;
         this.log('直播车型未确认',{id,code,original:failure.code,attempts:check.attempts||0,
           families:check.families||0,recognized:!!result?.ok,detail:issue});
         // We have a receipt but no trusted SKU. Distinguish this from a
@@ -711,7 +800,8 @@ class LiveModelRecovery{
       if(!current())return {ok:false,cancelled:true};
       if(checking){
         this.log('直播车型未确认',{id,code:'MODEL_REMATCH_FAILED',original:failure.code});
-        return {...failed('MODEL_REMATCH_FAILED'),operatorDetail:'车型目录复核出错，未选用未经确认的车款',unresolved:true};
+        return {...failed('MODEL_REMATCH_FAILED'),operatorDetail:'车型目录复核出错，未选用未经确认的车款',
+          estimateVehicle:estimateVehicle(source.text,recognized),unresolved:true};
       }
       this.log('直播车型未确认',{id,code:'MODEL_LOOKUP_FAILED'});
       ctx.clearDetail(event.intent.ref,id);

@@ -64,12 +64,23 @@ function spokenBands(text){
     .replace(/([\d一二两三四五六七八九十]+万)([一二两三四五六七八])、?([二两三四五六七八九])千?(?=块|元|左右|上下|[，,。!?]|$)/gu,
       (s,whole,a,b)=>next(a,b)?whole+a+'千到'+whole+b+'千':s);
 }
-function rangeOf(answer,kind){
+function rangeOf(answer,kind,estimate=false){
   const text=spokenBands(normal(answer)),candidates=[];
   const pair=new RegExp('('+number+')(?:左右)?(?:到|至|~|～|—|–|-|之间到)('+number+')','gu');
   for(const m of text.matchAll(pair)){
     const before=text.slice(0,m.index),after=text.slice(m.index+m[0].length);
-    const clause=before.split(/[，,。;；!?！？]/u).at(-1);
+    let clause=before.split(/[，,。;；!?！？]/u).at(-1);
+    if(estimate){
+      if(!/[万千百元块]/u.test(m[0])||
+         /(?:少|降|减|扣|优惠|砍|差额|折损|差个|让利|损失)(?:个|收|掉|价|了|约|大概|差不多|大约|在|得|:)*$/u.test(clause)||
+         /^(?:的)?(?:差价|维修费|折价|折损|优惠|修车费)/u.test(after))continue;
+      // “有出险的话大概收…” is a total; “维修要花…” is not.
+      // Keep the price subject closest to the numbers, not an earlier
+      // condition. Never let 少收 / 扣掉 become a total in this step.
+      const subject=clause.match(/^.*?((?:收车价|车商收|回收价|能卖|能收|大概收|个人买价|入手价|买价|总价).*)$/u);
+      if(subject&&!/少收|少卖|扣掉|差价/u.test(clause))clause=subject[1];
+      if(/维修|修复费|整备费|修理|要花|花费|成本|损失|赔付|成交价|新车价|落地价|指导价|保养费/u.test(clause))continue;
+    }
     if(adjacentUnit.test(after)||distanceBefore.test(clause)||cost.test(clause)||/公里数|续航|里程|预算|要价|挂牌|开价|报价单|修了|花了|再减|扣个|大概少|大概要少/.test(clause))continue;
     const opposite=kind==='buy'?sell:buy,own=kind==='buy'?buy:sell;
     if(opposite.test(clause)||(!own.test(clause)&&opposite.test(text)))continue;
@@ -78,6 +89,21 @@ function rangeOf(answer,kind){
     candidates.push({low,high});
   }
   return candidates.length===1?candidates[0]:null;
+}
+// Check the delivered utterance, not the recognition JSON. Never use its
+// numbers as a platform quote. rangeOf already excludes mileage, repair
+// bills, a deduction, a buyer's offer and values on the opposite side.
+function estimateIssue(answer,side){
+  const text=normal(answer);
+  if(!text||/[{}]|^~~~|^`/u.test(text))return '返回的是字段而非口播';
+  if(/(?:信息|资料)不[齐全够]|[没未]核[准实]|(?:无法|没法|不能|不好|不方便).{0,6}(?:估|报价|定价)|(?:估|报|给)不了/u.test(text)||
+     /(?:补充|补一下|补个|说一下|说说|发一下|发下|再发|告诉我|发到评论|打在公屏|我需要|你没说).{0,12}(?:车名|车型|哪款|品牌|车系|配置|年款|年份|上牌|里程|公里数|车辆信息)|什么车|哪款车|哪一年[的上]/u.test(text))
+    return '仍在推脱或追问资料';
+  if(!/(?:大概|大约|粗算|估|参考|上下|左右|差不多|约在|大致)/u.test(text)||
+     /(?:保证|肯定|一定|包收|保底|承诺|实收价|成交保证|一口价|已查到|查到的价格|平台报价)/u.test(text))
+    return '没有明确是粗估参考';
+  const band=rangeOf(text,side,true);
+  if(!band||band.low>=band.high)return '没有有效的估价范围';
 }
 // A number by itself is not necessarily an offer. Keep the anchors on the
 // same clause as the amount, so repair bills, a trim and a seller's ask
@@ -211,4 +237,4 @@ function isEmptyTrimReply(trim,raw){
   return trim.conflict?!/不一样|有区别|不适用|不能|不是|重新|重估|得按|得看|没法|要换|对不上|有差别|不同/.test(raw):
     !/按.{1,30}(?:估|算|报|看)|估的|算的|算过|价|区间|预算|入手|[万千元块]|影响|另加|另减/.test(raw);
 }
-module.exports={offerOf,rangeOf,compare,priceDetail,trimInfo,isEmptyTrimReply};
+module.exports={offerOf,rangeOf,compare,priceDetail,trimInfo,isEmptyTrimReply,estimateIssue};

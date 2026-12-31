@@ -2,7 +2,7 @@
 
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase();
 const compact = value => normalize(value).replace(/[\s·・-]/g, '');
-const {numberedBadges,gradePattern}=require('./app/series-badge');
+const {numberedBadges,gradePattern,quantityUnit,familyBadge}=require('./app/series-badge');
 const {verifiedFields,shortFamilySpan,modelGap,labelledFacts,rangeEditionPattern,maskInspectionGrades,maskIncidentDates}=require('./app/valuation-facts');
 const {editionOnModel}=require('./app/catalog-identity');
 const {isNative:isGuaziModel}=require('./app/guazi-native');
@@ -362,6 +362,8 @@ function readbackModel({comment,series,model,identity,engine,dates,trims,matched
   const said=String(comment.text||'').normalize('NFKC').toLowerCase().replace(/\s/g,'');
   const title=String(model.name).normalize('NFKC').toLowerCase().replace(/\s/g,'');
   const result={id:model.id};
+  const badge=comment[verifiedFields]?.familyBadge;
+  if(badge)identity=['badge:'+badge.stem+':'+badge.grade,...identity];
   if(trims.length===1&&dates.some(d=>/款$/u.test(d[2])&&d[1].length>=2&&calendarYear(d[1])===matchedYear))
     result.modelYear=matchedYear;
   const mentioned=word=>said.includes(word)&&!['不是','非','不要','没有','不带'].some(no=>said.includes(no+word));
@@ -369,7 +371,7 @@ function readbackModel({comment,series,model,identity,engine,dates,trims,matched
     const [type,a,b]=variant.split(':');
     if(!matchTrimVariant(model,variant,true))continue;
     const base=series.name.replace(/\[[^\]]*\]/gu,'').trim();
-    if(type==='badge'&&mentioned(a+b)){
+    if(type==='badge'&&(mentioned(a+b)||badge?.stem===a&&badge.grade===b)){
       const label=base.replace(/([a-z]+)(?:级)?(?=(?:\(进口\))?$)/iu,(s,stem)=>
         stem.toLowerCase()===a?stem+b.toUpperCase():s);
       if(label!==base)result.label=label;
@@ -733,7 +735,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
   const aionCodes=new Set();
   const byFirst = new Map(), spacedLatinFamilies=[],shortFamilies=[];
   const badgeStems = new Map(), seriesRows = new Map(), codeCache = new Map();
-  const makeFamilyCollisions=new Map();
+  const makeFamilyCollisions=new Map(),divisionFamilies=[];
   let seriesExtensions;
   const suffixPeers=new Map();
   const latinSeriesByBrand = new Map();
@@ -830,10 +832,15 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     brands=distinct(db.prepare('select distinct name from brands').all().map(r=>removeSeparators(r.name)).filter(b=>b.length>=2))
       .sort((a,b)=>b.length-a.length);
     brandKeys=new Set(brands);
-    makeFamilyCollisions.clear();
+    makeFamilyCollisions.clear();divisionFamilies.length=0;
     const series = db.prepare('select s.category,s.brand_id brand,s.id,s.name,b.name brandName from series s join brands b on s.category=b.category and s.brand_id=b.id');
     for (const row of series.iterate()) {
       const b = compact(row.brandName), key = compact(row.name);
+      // Some marques are independent makes for older cars, and part
+      // of another make's series name for newer ones. Index both facts.
+      const prefix=key.match(/^(\p{Script=Han}{2,12})[a-z]{1,6}(?:级)?(?:\(进口\))?$/u)?.[1];
+      if(row.category==='passenger'&&prefix&&prefix!==b&&brandKeys.has(prefix))
+        divisionFamilies.push(row);
       // Some makes are also the *entire* name of a different make's
       // passenger family. E.g. 吉利帝豪 (make) vs 吉利 + 帝豪 (car).
       if(row.category==='passenger'&&key.length>=2&&brandKeys.has(b+key)){
@@ -1147,7 +1154,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // This private field comes from the checked catalogue lookup, never the
     // comment or model JSON. A verified multi-word name is one span, even if
     // it contains punctuation, trim letters or what looks like an engine.
-    const {bound,scope}=comment[verifiedFields]||{};
+    const {bound,scope,familyBadge:badge}=comment[verifiedFields]||{};
     const inScope=row=>row.brandName===scope.brand&&scope.names.has(row.name);
     let anchored;
     if(bound&&scope?.names.size===1&&scope.names.has(bound.name)){
@@ -1860,11 +1867,28 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     // directory. A trim or an engine size must not win as another series.
     if(anchored)hits.push(anchored);
     if(scope){
+      if(badge){
+        // Scoping must not hide an explicit second car, a different make
+        // or a domestic/import conflict from the original comment.
+        const foreign=brandSpans.some(b=>b.key!==compact(scope.brand)&&b.key!==badge.prefix&&
+          ![...scope.names].some(name=>compact(name).includes(b.key))&&
+          (!anchored||b.end<=anchored.i||b.i>=anchored.end));
+        if(foreign)return skip('MODEL_CONFLICT','留言中的品牌和车系不一致');
+        if(/国产|合资/u.test(raw)&&[...scope.names].every(name=>/进口/u.test(name)))
+          return skip('MODEL_CONFLICT','留言写明国产，但该车系只匹配到进口车型');
+        const different=[...raw.matchAll(/(?<![a-z0-9.])([a-z]{1,6})[ \t-]*([1-9]\d{2}(?:li|[ildeh])?)(?![a-z0-9])/giu)]
+          .some(m=>(m[1]!==badge.stem||m[2]!==badge.grade)&&!quantityUnit.test(raw.slice(m.index+m[0].length)));
+        if(different)return {...skip('AMBIGUOUS_SERIES','留言中有不同车型尾标'),separateVehicles:true};
+      }
       const named=hits.filter(h=>inScope(h.row)&&exactSeriesSpelling(h));
       for(let n=hits.length-1;n>=0;n--){
         const other=hits[n];
         if(anchored&&other!==anchored&&other.i>=anchored.i&&other.end<=anchored.end){hits.splice(n,1);continue;}
         if(inScope(other.row))continue;
+        if(badge&&anchored&&exactSeriesSpelling(other)&&other.key.length>=2&&!genericTrim.test(other.key)&&
+           (other.i>=anchored.end||other.end<=anchored.i)&&
+           /[,，。;；、]/u.test(s.slice(Math.min(other.end,anchored.end),Math.max(other.i,anchored.i))))
+          return {...skip('AMBIGUOUS_SERIES','留言中有不同车型'),separateVehicles:true};
         if(exactSeriesSpelling(other)&&named.some(h=>(other.i>=h.end||h.i>=other.end)&&
           vehicleJoiner.test(s.slice(Math.min(h.end,other.end),Math.max(h.i,other.i)))))
           return {...skip('AMBIGUOUS_SERIES','留言中有不同车型'),separateVehicles:true};
@@ -2433,7 +2457,22 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
       result.matchEvidence={brand:evidence.brand,series:evidence.series,model:titlePass?result.titleMatch.count:evidence.model,relevantChars:relevant.size};
       return result;
     }
-    if(outcomes.length===1)return outcomes[0].result;
+    if(outcomes.length===1){
+      const {group,result}=outcomes[0];
+      // A rejected year or trim does not erase an unambiguous series the
+      // viewer actually wrote. This is a directory lookup key, not a SKU.
+      if(!scope&&['NO_TRIM','NO_YEAR_MATCH','DATE'].includes(result.code)){
+        const exact=group.find(h=>exactSeriesSpelling(h)&&h.key.length>=2&&
+          !genericTrim.test(h.key)&&compact(h.key)!==compact(h.row.brandName)&&
+          !/^(?:\d+|pro|plus|ultra|max|air|ev|gt|phev|amg|suv|mpv|dct|cvt|mt|at)$/iu.test(compact(h.key)));
+        if(exact){
+          const source=raw.slice(offsets[exact.i],offsets[exact.end-1]+1);
+          if(source&&compact(source)===compact(exact.key))
+            return {...result,localFamily:{source,brand:exact.row.brandName,series:exact.row.name}};
+        }
+      }
+      return result;
+    }
     if(outcomes.length && outcomes.every(o=>o.result.constraint==='engine'))return outcomes[0].result;
     return ambiguous(candidates.map(g=>g[0]));
 
@@ -2628,6 +2667,11 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
             }
           }
         }
+      }
+      if(facts?.familyBadge){
+        const {stem,grade}=facts.familyBadge;
+        rows=rows.filter(m=>matchCatalogBadge(m.name,stem,grade,true));
+        if(!rows.length)return {...skip('NO_TRIM','车系与留言中的尾标不符'),constraint:'identity'};
       }
       if(facts?.numberedEdition){
         rows=rows.filter(m=>facts.numberedEdition.test(m.name));
@@ -3043,6 +3087,7 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
         || plainEditionRank(b)-plainEditionRank(a)
         || (gradeRank?gradeRank(b)-gradeRank(a):0)
         || preferred(b)-preferred(a)
+        || (facts?.familyBadge?compact(a.name).length-compact(b.name).length:0)
         || (useCatalogOrder?a.catalog_order-b.catalog_order:0)
         || Number(/纪念|限量|特别/.test(a.name))-Number(/纪念|限量|特别/.test(b.name))
         || Number(/改款/.test(a.name))-Number(/改款/.test(b.name))
@@ -3194,6 +3239,19 @@ function makeParser(db, { today = () => new Date(), familyAliases = trimFamilies
     if(paste&&description(paste[1])===description(paste[3])&&paste[1].search(vehicleYear)>=0)
       return parse({...comment,text:paste[1]+paste[2]});
     const original=parseOnce(comment);
+    if(!comment[verifiedFields]?.scope&&!original.separateVehicles&&!original.ignored&&
+        original.code!=='MULTIPLE_CARS'&&/[a-z].*\d{3}/u.test(raw)){
+      const badge=familyBadge(raw,divisionFamilies);
+      if(badge){
+        const {row:{brandName:brand,name},stem,grade,literal,prefix}=badge;
+        const scope={brand,names:new Set([name])};
+        const result=parseOnce({...comment,[verifiedFields]:{...comment[verifiedFields],
+          scope,bound:{name,literal},familyBadge:{stem,grade,prefix}}});
+        if(result.ok&&result.job.seriesName===name&&matchCatalogBadge(result.job.car,stem,grade,true))
+          return {...result,matchPath:'catalog-division-badge'};
+        return result.ok?skip('NO_TRIM','车系与留言中的尾标不符'):result;
+      }
+    }
     if(original.code==='MULTIPLE_CARS'){
       // A dictated description can repeat the exact family immediately
       // after the odometer. Remove only this echo, never a second spec.

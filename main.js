@@ -201,25 +201,35 @@ function getLiveStatus() {
   return douyinBridgeSession?.snapshot() || { state: 'closed', connected: false, room:'', process:{state:'idle'} };
 }
 
-function quoteProgress(event,stage,reason,operatorDetail){
+function quoteProgress(event,stage,reason,operatorDetail,estimate){
   if(!boardSpeech.eligible(event.id,event.room))return;
-  voiceCue('quoteState',event.room,{id:event.id,stage,reason,...(operatorDetail?{operatorDetail}:{})});
+  voiceCue('quoteState',event.room,{id:event.id,stage,reason,...(operatorDetail?{operatorDetail}:{}),...(estimate?{estimate}:{})});
+}
+
+// This is a one-way handoff to speech. No generated value enters the
+// quote board, cache, saved price, or the "priced" direct-message hook.
+function estimateTurn(event,vehicle,conflict){
+  if(!vehicle)return;
+  const estimate={vehicle,side:event.intent?.buying?'buy':'sell',...(conflict?{conflict}:{})};
+  liveCommentContext?.noteEstimate?.(event.intent?.ref,event.id,estimate);
+  return estimate;
 }
 
 function quoteMiss(event,result,lookupAttempted=false){
   if(result.ok||result.cancelled||result.code==='LIVE_CANCELLED')return;
   const {id}=event;
-  // Only a completed, inconclusive *pre-admission* lookup may hand this
-  // comment to chat. A priced card, provider error or cancelled request
-  // must never race a second answer. Keep the original operator diagnosis.
+  // Never ask for a rough price while confirmation is still pending.
   const multiple=result.separateVehicles||result.code==='MULTIPLE_CARS';
   if(!result.ignored&&((lookupAttempted&&result.unresolved)||multiple)&&event.intent?.route==='quote'&&
      boardSpeech.eligible(id,event.room)&&doubaoFeature?.canReply(id)){
     const detail=multiple?'有多处车型信息，未合并报价':result.operatorDetail||result.reason||'车型或配置没有核实';
     if(canIdentify(result))liveCommentContext?.awaitDetail(event.intent.ref,id,result.code,result.detailText,result.seriesOptions);
-    quoteProgress(event,'转豆包回复',result.code,detail);
-    emitLog('车型未核实，转口播处理',{id,code:result.code,reason:detail});
-    if(dataStore.recordMatchFailure(id,result.code,'转口播处理 · '+detail)&&mainWindow&&!mainWindow.isDestroyed())
+    const conflict=['NO_TRIM','NO_YEAR_MATCH'].includes(result.code)?result.operatorDetail:'';
+    const estimate=!multiple&&estimateTurn(event,result.estimateVehicle,conflict);
+    const action=estimate?'转豆包粗估':'转口播处理';
+    quoteProgress(event,'转豆包回复',result.code,detail,estimate);
+    emitLog('车型未核实，'+action,{id,code:result.code,reason:detail});
+    if(dataStore.recordMatchFailure(id,result.code,action+' · '+detail)&&mainWindow&&!mainWindow.isDestroyed())
       mainWindow.webContents.send('live:failures-changed');
     return;
   }
@@ -250,10 +260,23 @@ function quoteMiss(event,result,lookupAttempted=false){
 
 async function providerMiss(job,code,retry){
   const event=modelRecovery?.original(job);
-  // Once the corrected local model has been tried, a provider catalogue
-  // miss is a pricing failure, not a request for more viewer information.
+  // The board has already dealt with blocked accounts and obsolete jobs.
+  // Only a final failure, for this same live turn, can switch to an estimate.
+  const finish=detail=>{
+    const reason=String(code||'NO_PRICE');
+    // An ordinary, already recognised car with a service error (e.g.
+    // 20012) still only reports the error on the operator panel.
+    const recovered=job.recoveredModel||event?.badgeRecovery||reason==='NO_MODEL'||reason==='PROVIDER_TRIM_CONFLICT';
+    if(recovered&&event?.autoAtReceipt&&event.intent?.route==='quote'&&boardSpeech.eligible(event.id,event.room)&&
+       doubaoFeature?.canReply(event.id)&&job.seriesName&&
+       !['LIVE_CANCELLED','CANCELLED','ABORTED','AUTH_REQUIRED','NO_ACCOUNT','CAPTCHA_REQUIRED','RATE_LIMITED'].includes(reason)){
+      const estimate=estimateTurn(event,job.spokenModel?.label||job.seriesName);
+      quoteProgress(event,'转豆包回复',reason,detail||'平台未返回有效价格，改用口头粗估',estimate);
+      emitLog('平台未出价，转豆包粗估',{id:event.id,code:reason});
+    }else quoteProgress(job,'估价失败',reason,detail);
+  };
   if(code!=='NO_MODEL'||!event||job.assumedModel||!retry){
-    quoteProgress(job,'估价失败',String(code||'NO_PRICE'));
+    finish();
     douyinDM?.quoteFailed(job);
     return;
   }
@@ -270,8 +293,8 @@ async function providerMiss(job,code,retry){
   // if the second lookup is inconclusive) isn't missing viewer information.
   liveCommentContext?.clearDetail(event.intent?.ref,event.id);
   if(result.cancelled)return;
-  if(result.ignored||result.technicalFailure)quoteMiss(event,result);
-  else quoteProgress(event,'估价失败',code,result.operatorDetail);
+  if(result.ignored||result.technicalFailure&&!result.unresolved)quoteMiss(event,result);
+  else finish(result.operatorDetail);
 }
 
 function handleDouyinComment(comment) {
@@ -306,6 +329,8 @@ function handleDouyinComment(comment) {
       if(route==='merged')liveCommentContext.amended(result.update,amended.id);
       prepared=parsed;
       event.intent={category,categoryName,reason,certainty,relation,contextStatus,interveningOtherComments,route,ref,previous,conditionFollowup,purchaseFollowup,
+        ...(analysis.purchase?{buying:true}:{}),
+        ...(route==='reply'&&analysis.estimateFollowup?{estimate:analysis.estimateFollowup}:{}),
         ...(route==='quote'&&analysis.fillDetail?.id?{replacesUnpriced:analysis.fillDetail.id}:{}),
         ...(route==='merged'?{mergedInto:amended.id}:{}),
         specialConditions:analysis.specialConditions,needsConditionExplanation,mode,knownVehicle:analysis.knownVehicle,
@@ -340,7 +365,7 @@ function handleDouyinComment(comment) {
     if(parsed.trimMismatch)liveCommentContext?.invalidTrim(event.intent?.ref,id);
     if(parsed.ok){
       if(prepared.job.reprice)liveCommentContext?.correcting(prepared.job);
-      else modelRecovery?.track(prepared.job,event);
+      else modelRecovery?.track(prepared.job,prepared.matchPath==='catalog-division-badge'?{...event,badgeRecovery:true}:event);
     }
     else if(canIdentify(parsed)&&modelRecovery&&audioActive){
       void modelRecovery.resolve(event,parsed,job=>attemptLiveMatch(()=>({ok:true,job}),board,event,admitted))

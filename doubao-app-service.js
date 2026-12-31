@@ -14,7 +14,14 @@ const stockStyles=new Map([
   ['19101f01cd2632eef03a8725a797afb4c44e468266490c9b8b1c48b9b4f3a260','concise'],
   ['81682f85bafca27014c266d56d713c9e1f55efffec36835c3627ae83b8d8d8c5','warm']
 ]);
-const {isEmptyTrimReply}=require('./app/live-price-dialog');
+const {isEmptyTrimReply,estimateIssue}=require('./app/live-price-dialog');
+function estimateInstruction(side){
+  const role=side==='buy'?'个人入手价，不是车商收车价':'收车价，不是零售价';
+  return '\n这条换回直播口播。只按本条和所附同一人的前文，独立粗估现在的'+role+'。'+
+    '用已知车型、年份、里程和车况，给一个大致总价范围，口头说清是粗估，两个数字用“到”连接并带元或万。'+
+    '配置对不上就按同车系同年份放宽范围，说清按什么估，别认定冲突的配置。损伤算在总价里，不重复扣。'+
+    '别套旧价、承诺成交、说信息不齐或估不了，不追问、不说查询过程。只回自然口语，不回JSON。';
+}
 const {modelPrompt,readHint}=require('./app/live-model-match');
 const {addressLiveReply}=require('./app/live-voice');
 const MODEL_ONLY=Symbol('model-only');
@@ -265,7 +272,7 @@ class DoubaoAppService{
   receipt(input,stage,code){
     const id=input.liveCommentId;
     if(!this.log||!Number.isSafeInteger(id)||id<=0||(!input.liveReply&&!input[MODEL_ONLY]))return;
-    const kind=input[MODEL_ONLY]?'识别车型':input.unpriced?'未匹配接话':input.purchase?'买价':input.discount?'车况':input.comparison?'对比':'咨询';
+    const kind=input[MODEL_ONLY]?'识别车型':input.estimate?'口头粗估':input.unpriced?'未匹配接话':input.purchase?'买价':input.discount?'车况':input.comparison?'对比':'咨询';
     try{this.log('直播豆包请求',{id,kind,stage,...(/^[A-Z0-9_]{2,48}$/.test(code||'')?{code}:{})});}
     catch{} // A failing diagnostic sink must not interrupt the conversation.
   }
@@ -308,6 +315,7 @@ class DoubaoAppService{
     const natural=!identify&&input.liveReply===true&&initialPrompt===DEFAULT_INITIAL_PROMPT&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE;
     const mood=natural?conversationCue(input.prompt):'';
     const unpriced=!identify&&input.liveReply===true&&input.unpriced===true;
+    const estimate=unpriced&&Number.isSafeInteger(input.liveCommentId)&&['buy','sell'].includes(input.estimate);
     const eligible=!unpriced&&mood!=='接梗'&&!identify&&this.settings.requestTemplate===DEFAULT_REQUEST_TEMPLATE&&recapCandidate(input);
     const recap=eligible&&this.recapTurn===3;
     // Stock sales / damage cues assume a price or ask for more details.
@@ -318,7 +326,11 @@ class DoubaoAppService{
       // Keep custom initial text and existing conversation intact. No second
       // initialization and no additional request. Never apply to model JSON.
       requestPrompt=livePublic.plain(requestPrompt);
-      if(unpriced)requestPrompt+='\n这条换回直播口播，只回能直接念的话，不返回JSON。车款没核准，不报金额、不套用旧价。顺着这条留言说清能确定的差别或车况影响，不猜车、不追问、不让补资料，不说后台流程。';
+      if(estimate){
+        if(!this.settings.requestTemplate.includes('{资料}')&&input.facts)
+          requestPrompt+='\n车辆线索：'+livePublic.plain(input.facts);
+        requestPrompt+=estimateInstruction(input.estimate);
+      }else if(unpriced)requestPrompt+='\n这条换回直播口播，只回能直接念的话，不返回JSON。没有唯一车辆，别猜车或报金额。只回应留言中能确定的具体问题，不追问、不让补资料、不说信息不齐或后台流程。';
       if(!initialPrompt.includes(LIVE_PUBLIC_RULE))requestPrompt+='\n口播不提平台、软件或项目名，不引流，不追问车辆资料。';
     }
     if(!requestPrompt||requestPrompt.length>16000)throw Error('INVALID_REQUEST_TEMPLATE');
@@ -346,7 +358,9 @@ class DoubaoAppService{
     // Never edit the model's reply. Only live first turns may need a vocative
     // at synthesis time. A recap instruction is not proof it was followed.
     const firstTurn=result.ok&&input.liveReply===true&&!identify&&!skip&&!input.continuation;
+    const problem=estimate&&result.ok&&estimateIssue(result.reply,input.estimate);
     return {...result,...(firstTurn?{liveOpening:recap?'recap':'name'}:{}),...(skip?{skipSpeech:true}:{}),
+      ...(estimate&&result.ok?(problem?{estimateIssue:problem}:{estimateOK:true}):{}),
       requestPrompt,messagePrompt:requestPrompt,initialPromptSent,questionSent:result.attempted!==false,
       endToEndMs:Math.round(performance.now()-started)};
   },{queued:true});}

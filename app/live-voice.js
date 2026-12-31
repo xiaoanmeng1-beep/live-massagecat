@@ -83,7 +83,7 @@ function addressLiveReply(input,reply){
 // Formatting lives only at the TTS boundary. Retrying or resuming a yielded
 // task starts from the immutable raw reply, not a previous formatted take.
 function speechLine(entry,req){
-  if(req&&entry.voice?.verbatim&&(entry.quoteId!=null||entry.continuation&&(req.discount||req.purchase))){
+  if(req&&entry.voice?.verbatim&&(entry.quoteId!=null||req.estimate||entry.continuation&&(req.discount||req.purchase))){
     // Only the spoken copy changes. The answer, panel and history keep
     // Doubao's receipt. First quotes and follow-ups have opposite rules.
     return quoteSpeech(entry.text,req.name,entry.recap,entry.continuation);
@@ -177,13 +177,14 @@ function answerContext(text,name){
 function spokenResponse(raw){
   return typeof raw==='string'&&raw.trim()?broadcast.plain(raw):'';
 }
-// An identification and a spoken answer use the same conversation.
-// Never read the previous JSON, or a made-up quote, as the chat response.
-// Do not rewrite what the model said or loop back to it for another turn.
+// Only a verified estimate may speak a range. If there is no identifiable
+// car, an ordinary chat answer must not quote numbers or ask for details.
 function unpricedIssue(raw){
   const text=raw.normalize('NFKC').replace(/\s+/gu,'');
   if(/[{}]|^~~~|["“]?(?:车系|上牌年月|原文|里程|品牌|配置)["”]?:/u.test(text))
     return '认车返回的字段不是口播';
+  if(/信息不[齐全够]|资料不[齐全够]|[没未]核[准实]|(?:无法|没法|不能|不好).{0,6}(?:估|报价|定价)|估不了/u.test(text))
+    return '未回答观众的问题';
   if(/(?:补充|补一下|说一下|发一下|发下|再发|告诉我|发到评论|打在公屏).{0,10}(?:车名|车型|哪款|品牌|车系|配置|年款|年份|上牌|里程|公里数|车辆信息)|(?:什么车|哪款车|哪一款|什么品牌|什么车型|哪年上牌)(?:[啊呀呢吗]?[?？]|[啊呀呢吗]?$)/u.test(text))
     return '未核实车型的回复仍在追问资料';
   const withoutDistance=text.replace(/[\d零一二两三四五六七八九十百千万w点.]+(?:多|整|左右|出头)?(?:公里|千米|km)/giu,'')
@@ -833,6 +834,7 @@ class LivePlayer extends Base{
     if(this.repeatAction(event.id,this.guard.begin(event,priced?'supplement':'reply')))return;
     if(event.intent?.previous)request.previous=event.intent.previous;
     if(event.intent?.vehicleComparison){this.consult(request);return}
+    if(event.intent?.estimate){this.consultEstimate(request,event.intent.estimate);return}
     if(event.intent?.purchaseFollowup){
       this.consult({...request,purchase:true});return;
     }
@@ -900,16 +902,20 @@ class LivePlayer extends Base{
     for(const r of this.replyJobs)if(pending(r))return true;
     return this.commentQueue.some(pending);
   }
+  consultEstimate(request,{vehicle,side,conflict}){
+    const facts='粗估对象：'+vehicle+'。'+(conflict?'配置差异：'+conflict+'。':'');
+    this.consult({...request,unpriced:true,estimate:side,facts});
+  }
   consult(request){
     if((!this.askReply&&!(request.purchase&&this.readReplyContext))||!this.room||!this.auto){this.viewer(request.id,'豆包未启用');return}
     const now=this.now();
-    if(!request.purchase&&!request.discount){
+    if(!request.purchase&&!request.discount&&!request.estimate){
       const received=Number.isSafeInteger(request.receivedAt)?Math.min(now,request.receivedAt):now;
       request={...request,startBy:received+REPLY_WAIT_MS};
       if(expiredReply(request,now)){this.viewer(request.id,'回复过期',{reason:'EXPIRED_AT_INTAKE'});return}
     }
     this.replyQueue?.discard(req=>expiredReply(req,now),'REPLY_EXPIRED');
-    const replyGender=req=>this.library.liveMaleOnly||req.discount||req.purchase?'male':'female';
+    const replyGender=req=>this.library.liveMaleOnly||req.discount||req.purchase||req.estimate?'male':'female';
     this.viewer(request.id,'等待回复',{gender:replyGender(request)});
     // The sender owns one question and at most two unsent ones. Once the
     // text arrives it belongs to the speech scheduler, not the sender.
@@ -921,7 +927,8 @@ class LivePlayer extends Base{
         let result;
         if(this.askReply){
           this.viewer(req.id,'等待豆包',{gender});
-          try{result=await this.askReply(req,()=>!entry.dead&&!expiredReply(req,this.now()));}
+          const current=()=>!entry.dead&&!expiredReply(req,this.now());
+          try{result=await this.askReply(req,current);}
           catch(error){if(!req.purchase||!this.readReplyContext)throw error;}
         }
         if(!entry.dead&&(expiredReply(req,this.now())||result?.code==='REPLY_EXPIRED')){
@@ -935,7 +942,14 @@ class LivePlayer extends Base{
         }
         if(entry.dead)return;
         let text=result?.ok?spokenResponse(result.reply):'';
-        if(text&&req.unpriced){
+        if(req.estimate&&result?.ok){
+          // One price question per turn. An unusable answer is not an
+          // invitation to ask again or to play a missing-details clip.
+          if(!result.estimateOK){
+            this.viewer(req.id,'估价失败',{reason:'NO_ESTIMATE',operatorDetail:'豆包未给出有效估价，已跳过'});
+            return;
+          }
+        }else if(text&&req.unpriced){
           const issue=unpricedIssue(text);
           if(issue)throw Error(issue);
         }
@@ -993,8 +1007,9 @@ class LivePlayer extends Base{
       entry.pending=true;
       this.viewer(req.id,'开始合成',{gender});
       entry.synthAt=this.now();
-      const bytes=await this.synth(speechLine(entry,req),entry.key,req.discount||req.purchase?'quote':'reply',undefined,
-        req.discount||req.purchase?specialQuoteSeconds(this.settings().quoteTimeoutSeconds):undefined,undefined,
+      const pricing=req.discount||req.purchase||req.estimate;
+      const bytes=await this.synth(speechLine(entry,req),entry.key,pricing?'quote':'reply',undefined,
+        pricing?specialQuoteSeconds(this.settings().quoteTimeoutSeconds):undefined,undefined,
         {...entry.voice,question:req.question,viewerName:req.name,replyStartBy:req.startBy});
       if(entry.dead)return;
       if(bytes?.expiredReply){this.replyJobs.delete(entry);this.viewer(req.id,'回复过期',{reason:'EXPIRED_IN_TTS_QUEUE'});return}
@@ -1182,16 +1197,16 @@ class LivePlayer extends Base{
         if(!this.askReply){this.viewer(event.id,'豆包未启用',{operatorDetail:event.operatorDetail});return}
         if(this.repeatAction(event.id,this.guard.noPrice(event.id,'reply')))return;
         this.viewer(event.id,event.stage,{operatorDetail:event.operatorDetail});
-        // No keyword clip, stale price or price-check mode. Use the same
-        // reply queue, receipt clock, voice, nickname and playback as chat.
-        const detail=['NO_TRIM','NO_YEAR_MATCH'].includes(event.reason)?event.operatorDetail:'';
-        this.consult({...request,unpriced:true,facts:'本次未核实到价格。'+(detail||'具体车款未确认。')});
+        if(event.estimate)this.consultEstimate(request,event.estimate);
+        else this.consult({...request,unpriced:true,facts:'本条没有唯一可用的车辆对象。'});
         return;
       }
       if(event.stage==='重复询价'&&this.repeatAction(event.id,this.guard.noPrice(event.id)))return;
       this.viewer(event.id,event.stage,{reason:event.reason,...(event.operatorDetail?{operatorDetail:event.operatorDetail}:{})});return;
     }
-    if(scene==='admitted'||scene==='quote')this.matching.delete(event.id);
+    // Admission is not a price receipt. Keep the question until the
+    // actual quote, a terminal stage or a single-use fallback consumes it.
+    if(scene==='quote')this.matching.delete(event.id);
     if(scene==='admitted'){this.prepareComment();return}
     if(!this.library.scenes[scene]){if(scene==='quote')this.release({id:event.id,room});return}
     if(scene!=='quote'||event.id==null||(!revising&&this.slots.has(event.id)))return;
@@ -1566,9 +1581,10 @@ class LivePlayer extends Base{
   }
 }
 // One boundary for live and replay. Never forward internal or account IDs.
-function replyInput({name,question,facts,discount,comparison,purchase,expiresAt,ifIdle,startBy,unpriced},prior={}){
+function replyInput({name,question,facts,discount,comparison,purchase,expiresAt,ifIdle,startBy,unpriced,estimate},prior={}){
   return {name,prompt:question,facts:facts||prior.facts||'',context:prior.context||'',
     ...(unpriced?{unpriced:true}:{}),
+    ...(estimate?{estimate}:{}),
     ...(Number.isSafeInteger(startBy)?{replyStartBy:startBy}:{}),
     ...(ifIdle?{ifIdle:true}:{}),
     ...(prior.continuation?{continuation:true}:{}),
