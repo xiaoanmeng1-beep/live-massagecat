@@ -20,6 +20,16 @@ async function main(){
   const voices=require('../release-voice.cjs');voices.stage(source);
   if(fs.existsSync(path.join(source,'integrations/douyin-im/go.mod')))
     run(process.execPath,[path.join(root,'scripts/build-douyin-im.cjs'),'--source',path.join(source,'integrations/douyin-im'),'--out',path.join(source,'app/douyin-im/darwin-arm64/notifier')]);
+  const liveBinary='app/douyin-live/darwin-arm64/collector';
+  if(files.has('douyin-direct.mjs')){
+    const liveDir=path.join(work,'live-source');
+    fs.rmSync(liveDir,{recursive:true,force:true});fs.mkdirSync(liveDir,{recursive:true});
+    for(const f of git('ls-tree','-r','--name-only',ref,'--','integrations/douyin-live').toString().split('\n').filter(Boolean)){
+      const dest=path.join(liveDir,path.relative('integrations/douyin-live',f));
+      fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,git('show',ref+':'+f));
+    }
+    run(process.execPath,[path.join(root,'scripts/build-douyin-live.cjs'),'--platform','darwin','--arch','arm64','--source',liveDir,'--out',path.join(source,liveBinary)]);
+  }
   const counts=require('./public-seed.cjs').publicSeed(sourceFile,path.join(source,'app/catalog-seed.sqlite'));
   const dependencies=Object.fromEntries(['@paper-design/shaders','pinyin-pro'].map(n=>[n,pkg.dependencies[n]]));
   for(const name of Object.keys(dependencies)){
@@ -41,6 +51,10 @@ async function main(){
   run('codesign',['--force','--deep','--sign','-',app]);
   run('codesign',['--verify','--deep','--strict',app]);
   const resources=path.join(app,'Contents/Resources/app');
+  if(files.has('douyin-direct.mjs')){
+    fs.accessSync(path.join(resources,liveBinary),fs.constants.X_OK);
+    fs.accessSync(path.join(resources,path.dirname(liveBinary),'licenses.txt'));
+  }
   assert.equal(JSON.parse(fs.readFileSync(path.join(resources,'package.json'))).version,pkg.version);
   for(const f of files)assert.ok(fs.readFileSync(path.join(resources,f)).equals(git('show',ref+':'+f)),f);
   voices.read(fs.readFileSync(path.join(source,voices.manifest)),path.join(resources,voices.asset));

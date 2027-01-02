@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="./board-copy.css">
   <link rel="stylesheet" href="./board-danmaku.css">
   <link rel="stylesheet" href="./garage-cat/view.css">
+  <link rel="stylesheet" href="./douyin-capture.css">
   <script src="./background-opacity.js"></script>
 </head>
 <body>
@@ -191,11 +192,22 @@
       <div class="account-list" id="guaziAccountList" aria-label="瓜子账号列表"></div>
       <p id="guaziAccountMessage" class="douyin-bridge-hint" role="status" aria-live="polite"></p>
       </div></details>
-      <details class="settings-group" id="douyinSettings" data-settings-category="live"><summary>抖音直播 <span id="douyinBridgeBadge" class="douyin-bridge-badge idle">已断开</span></summary>
+      <details class="settings-group" id="douyinSettings" data-settings-category="live"><summary>抖音直播 <span id="captureLoginWarning" hidden>采集号已失效</span><span id="douyinBridgeBadge" class="douyin-bridge-badge idle">已断开</span></summary>
       <section class="douyin-bridge-panel" aria-label="抖音直播配置">
+        <div id="captureAccount" class="capture-account" hidden>
+          <div class="capture-account-row">
+            <span>采集账号</span>
+            <img id="captureAvatar" alt="" referrerpolicy="no-referrer" width="22" height="22" hidden>
+            <strong id="captureName" hidden></strong>
+            <span id="captureState" role="status"></span>
+            <button type="button" id="captureLogin" hidden>登录抖音</button>
+            <button type="button" id="captureLogout" hidden aria-label="退出采集账号">退出</button>
+          </div>
+          <p id="captureNotice" role="status" hidden></p>
+        </div>
         <label class="douyin-bridge-field" for="douyinRoomInput">
-          直播间号或直播间链接
-          <input id="douyinRoomInput" type="text" inputmode="url" autocomplete="off" placeholder="例如 123456 或直播间链接">
+          抖音号、直播间号或链接
+          <input id="douyinRoomInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 @abc123 或直播间链接">
         </label>
         <p class="douyin-bridge-hint">连接直播间时同时开启语音播报和豆包自动回复。</p>
         <div class="douyin-bridge-actions">
@@ -625,6 +637,7 @@
   <script src="./guazi-view.js"></script>
   <script src="./quote-settings-view.js"></script>
   <script src="./douyin-dm-view.js"></script>
+  <script src="./douyin-capture-view.js"></script>
   <script src="./idle-quote-settings-view.js"></script>
   <script src="./board-settings-view.js"></script>
   <script src="./quote-model-view.js"></script>

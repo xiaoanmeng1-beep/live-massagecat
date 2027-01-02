@@ -1,0 +1,36 @@
+.capture-account [hidden], #captureAccount[hidden], #captureLoginWarning[hidden] {display:none!important}
+.capture-account {
+  min-width:0;
+  padding:0 0 8px;
+  border-bottom:1px solid rgba(45,97,119,.16);
+}
+.capture-account-row {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-height:26px;
+  font-size:12px;
+  color:var(--text,#183342);
+  white-space:nowrap;
+}
+#captureAvatar {flex:none;border-radius:50%;object-fit:cover}
+#captureName {min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+#captureState {font-size:11px;color:#435e6b;margin-right:auto}
+#captureAccount[data-state="signed-in"] #captureState {color:#087153}
+#captureAccount[data-state="expired"] #captureState,
+#captureAccount[data-state="expired"] #captureNotice, #captureLoginWarning {color:#af3229}
+#captureNotice {margin:4px 0 0;line-height:1.45;color:#865000;font-size:11px}
+#captureLoginWarning {font-size:11px;font-weight:500;margin-left:6px}
+.settings-nav [data-capture-expired][aria-pressed="false"] {position:relative}
+.settings-nav [data-capture-expired][aria-pressed="false"]::after {
+  content:"";position:absolute;top:5px;right:6px;
+  width:7px;height:7px;border-radius:50%;background:#bc3526
+}
+.capture-account-row button {
+  flex:none;border-radius:7px;min-height:25px;padding:3px 9px;font-size:11px;
+  line-height:1.4;cursor:pointer;background:#f2fbff;border:1px solid #9ec4dc;color:#12597c;
+}
+.capture-account-row button:hover {background:white}
+#captureLogout {background:transparent;color:#3a5966;border-color:transparent;padding-inline:4px}
+#captureLogout:hover {background:rgba(255,255,255,.5)}
+.capture-account-row button:focus-visible {outline:2px solid #236689;outline-offset:2px}

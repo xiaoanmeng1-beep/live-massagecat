@@ -12,6 +12,7 @@ function firstString(...values) {
 
 function normalizeBridgeEvent(payload) {
   const source = payload && typeof payload === 'object' ? payload : {};
+  const viewer = firstString(source.userId, source.user_id, source.uid, source.openId, source.open_id);
   const type = firstString(source.type).toLowerCase() || 'comment';
   const text = firstString(
     source.text,
@@ -28,7 +29,7 @@ function normalizeBridgeEvent(payload) {
     type,
     eventId: firstString(source.eventId, source.messageId, source.msgId),
     name: firstString(source.name, source.nickname, source.userName, source.user_name) || '直播观众',
-    userId: firstString(source.userId, source.user_id, source.uid, source.openId, source.open_id),
+    userId: /^(?:uid:)?111111$/.test(viewer) ? '' : viewer,
     room: firstString(source.room, source.roomId, source.room_id),
     text,
     receivedAt: Date.now(),

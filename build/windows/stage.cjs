@@ -27,17 +27,26 @@ async function run(){
    }
    require('../release-voice.cjs').stage(src);
  }else for(const f of fs.readdirSync(path.join(root,'app')))if(!f.includes('.sqlite')&&f!=='.DS_Store')cp(path.join(root,'app',f),path.join(src,'app',f));
- const dmSource='integrations/douyin-im';
- if(updateOnly){
-   const files=execFileSync('git',['ls-tree','-r','--name-only','-z',sourceRef,'--',dmSource],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
-   for(const file of files)cpSource(file);
- }else if(fs.existsSync(path.join(root,dmSource)))cp(path.join(root,dmSource),path.join(src,dmSource));
- if(fs.existsSync(path.join(src,dmSource,'go.mod'))){
-   const nativeDir=path.join(src,'app/douyin-im');
+ const nativeFiles=[];
+ for(const [component,exe] of [['douyin-im','notifier.exe'],['douyin-live','collector.exe']]){
+   const integration='integrations/'+component;
+   const native='app/'+component+'/win32-x64/'+exe;
+   if(updateOnly){
+     const files=execFileSync('git',['ls-tree','-r','--name-only','-z',sourceRef,'--',integration],{cwd:root,encoding:'utf8'}).split('\0').filter(Boolean);
+     for(const file of files)cpSource(file);
+   }else if(fs.existsSync(path.join(root,integration)))cp(path.join(root,integration),path.join(src,integration));
+   if(!fs.existsSync(path.join(src,integration,'go.mod'))){
+     assert.ok(component!=='douyin-live'||!pkg.build.files.includes('douyin-direct.mjs'),'缺少直播直连组件源码');
+     if(fs.existsSync(path.join(src,native)))nativeFiles.push(native);
+     continue;
+   }
+   const nativeDir=path.join(src,'app',component);
+   fs.mkdirSync(nativeDir,{recursive:true});
    for(const item of fs.readdirSync(nativeDir,{withFileTypes:true}))if(item.isDirectory())fs.rmSync(path.join(nativeDir,item.name),{recursive:true,force:true});
-   execFileSync(process.execPath,[path.join(root,'scripts/build-douyin-im.cjs'),'--platform','win32','--arch','x64','--source',path.join(src,dmSource),'--out',path.join(nativeDir,'win32-x64/notifier.exe')],{cwd:root,stdio:'inherit'});
-   // The renderer uses only the compiled notifier, not its Go source tree.
-   fs.rmSync(path.join(src,dmSource),{recursive:true,force:true});
+   execFileSync(process.execPath,[path.join(root,'scripts/build-'+component+'.cjs'),'--platform','win32','--arch','x64','--source',path.join(src,integration),'--out',path.join(src,native)],{cwd:root,stdio:'inherit'});
+   nativeFiles.push(native);
+   if(component==='douyin-live')nativeFiles.push('app/douyin-live/win32-x64/licenses.txt','douyin-direct.mjs');
+   fs.rmSync(path.join(src,integration),{recursive:true,force:true});
  }
  if(!updateOnly)cp(path.join(work,'defaults/catalog-seed.sqlite'),path.join(out,'resources/defaults/catalog-seed.sqlite'));
  for(const name of ['@paper-design/shaders','pinyin-pro'])cp(path.join(root,'node_modules',name),path.join(src,'node_modules',name));
@@ -55,13 +64,12 @@ async function run(){
  }
  const resources=path.join(out,'resources');fs.rmSync(path.join(resources,'default_app.asar'),{force:true});
  await asar.createPackageWithOptions(src,path.join(resources,'app.asar'),{
-   unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-chat-avatars.mjs,douyin-viewer-identity.mjs,bridge-ws.mjs,bridge-browser.cjs}',
-   unpackDir:'app/douyin-im'
+   unpack:'{feishu-worker.js,douyin-bridge-service.mjs,douyin-direct.mjs,douyin-chat-avatars.mjs,douyin-viewer-identity.mjs,bridge-ws.mjs,bridge-browser.cjs}',
+   unpackDir:'app/{douyin-im,douyin-live}'
  });
- const notifier='app/douyin-im/win32-x64/notifier.exe';
- if(fs.existsSync(path.join(src,notifier))){
-   const installed=path.join(resources,'app.asar.unpacked',notifier);
-   assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(path.join(src,notifier))),'Windows 私信组件解包校验失败');
+ for(const native of nativeFiles){
+   const installed=path.join(resources,'app.asar.unpacked',native);
+   assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(path.join(src,native))),'Windows 解包校验失败：'+native);
  }
  for(const [dir,file] of [['obj-compat','valuation-voice.exe'],['obj-compat','voice-compat.dll'],['obj','voice-fast.dll']]){
    cp(path.join(tools,dir,file),path.join(resources,'voice-win',file));

@@ -12,9 +12,29 @@ module.exports=function verify(file,ref=process.env.RELEASE_REF||'HEAD'){
  for(const f of require('../../package.json').build.files)if(!f.includes('*'))assert(files.has(f),'本机有额外运行模块 '+f);
  const actual=asar.listPackage(file).map(f=>f.slice(1)).filter(f=>!f.startsWith('node_modules/')&&!asar.statFile(file,f).files);
  const pack='app/voice-defaults/male-b-v1.2cv';
+ // Only these two files are built at release time from the pinned Go module.
+ // Keep the allowlist narrow: no profiles, other platforms or developer binaries.
+ const generated=new Set();
+ if(files.has('douyin-direct.mjs')){
+  const paths=require('node:path'),dir='app/douyin-live/win32-x64/';
+  const native=name=>{
+   const f=dir+name;
+   assert(!files.has(f)&&actual.includes(f)&&asar.statFile(file,f).unpacked,'直连组件未正确构建 '+f);
+   const data=fs.readFileSync(paths.join(file+'.unpacked',f));
+   assert(data.length&&data.equals(fs.readFileSync(paths.resolve(paths.dirname(file),'../../update-source',f))),'直连组件不匹配 '+f);
+   generated.add(f);
+   return data;
+  };
+  const collector=native('collector.exe'),pe=collector.readUInt32LE(60);
+  assert(collector.readUInt16LE(0)===0x5a4d&&collector.readUInt32LE(pe)===0x4550&&collector.readUInt16LE(pe+4)===0x8664,'直播直连组件不是 Windows x64');
+  const mod=git('show',ref+':integrations/douyin-live/go.mod').toString();
+  const live=mod.match(/(github\.com\/jwwsjlm\/douyinLive\/v2)\s+(\S+)/);
+  assert(live&&native('licenses.txt').includes(live[1]+'@'+live[2]),'直播直连组件依赖声明缺失');
+  assert(asar.statFile(file,'douyin-direct.mjs').unpacked,'直播直连入口未解包');
+ }
  for(const f of actual){
   assert(!/\.(wav|m4a|2cat|sqlite|mp3|bak.*)$/i.test(f),'私有文件 '+f);
-  assert(files.has(f)||f==='package.json'||f===pack,'未登记文件 '+f);
+  assert(files.has(f)||f==='package.json'||f===pack||generated.has(f),'未登记文件 '+f);
  }
  for(const f of files){
   const bytes=git('show',ref+':'+f);

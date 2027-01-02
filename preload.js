@@ -182,6 +182,12 @@ contextBridge.exposeInMainWorld('desktop', {
   setHistoryCardCount: count => ipcRenderer.invoke('live:set-history-card-count', count),
   onQuoteBoard: cb => ipcRenderer.on('live:board', (_event, snapshot) => cb(snapshot)),
   getLiveStatus: () => ipcRenderer.invoke('live:status'),
+  captureAccount: {
+    status:()=>ipcRenderer.invoke('capture:status'),
+    login:()=>ipcRenderer.invoke('capture:login'),
+    logout:()=>ipcRenderer.invoke('capture:logout'),
+    onChange:cb=>ipcRenderer.on('capture:account',(_event,state)=>cb(state))
+  },
   connectLiveBridge: () => ipcRenderer.invoke('live:connect'),
   checkLiveAccounts: () => ipcRenderer.invoke('live:check-accounts'),
   disconnectLiveBridge: () => ipcRenderer.invoke('live:disconnect'),

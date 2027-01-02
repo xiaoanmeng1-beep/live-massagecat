@@ -157,6 +157,7 @@ let catalogPhotos;
 let douyinBridge;
 let douyinBridgeProcess;
 let douyinBridgeSession;
+let douyinCaptureAccount;
 const catalogTaskPromises = new Map();
 let fullCatalogUpdatePromise = null;
 let fullCatalogProgress = { running: false, percent: 0, label: '' };
@@ -190,7 +191,10 @@ function publishLiveStatus(status) {
   avatarDelivery?.keepRoom(liveWorkRoom(status));
   liveCommentContext?.session(liveWorkRoom(status));
   idleQuotes?.setSession(liveWorkRoom(status));
-  if(!status.connected)idleQuotes?.stop();
+  // A live socket to the local bridge can also mean "waiting for the host".
+  // Stop new idle cards, but leave admitted comments and playback to drain.
+  const capture=status.process?.capture;
+  if(!status.connected||capture?.room!==status.room||capture?.phase!=='listening')idleQuotes?.stop();
   if(douyinBridgeSession?.active)monitor?.capture.status(status,douyinBridge?.socket?.readyState===1);
   else monitor?.capture.select('');
   voiceLibrary?.redub?.status();
@@ -556,8 +560,15 @@ function testCommentQuote(ticket) {
 function initializeDouyinBridge() {
   avatarDelivery=new AvatarDelivery({board,db:dataStore.db,log:emitLog});
   const bridgeDataDirectory = path.join(path.dirname(runtimeLogFile), 'douyin-bridge');
+  douyinCaptureAccount=require('./douyin-capture-account').registerCaptureAccount({
+    electron:require('electron'),getWindow:()=>mainWindow,
+    directory:process.platform==='darwin'?path.join(app.getPath('appData'),'2CatPrice'):app.getPath('userData'),
+    onState:state=>emitLog('直播采集账号状态',{state}),
+    sync:()=>douyinBridgeProcess?.syncCaptureAccount()
+  });
   douyinBridgeProcess = new DouyinBridgeProcess({
     dataDirectory: bridgeDataDirectory,
+    captureAccount:douyinCaptureAccount,
     onQueuedAvatar: msg=>avatarDelivery.receive(msg),
     onViewerIdentity:identity=>douyinDM?.identity(identity),
     onOutput: (line, channel) => emitLog(channel === 'stderr' ? '抖音桥错误' : '抖音桥日志', { message: line }),
@@ -589,14 +600,14 @@ function initializeDouyinBridge() {
 
 async function setDouyinRoom(room) {
   const normalizedRoom = normalizeRoom(room);
-  if (!normalizedRoom) throw new Error('直播间号格式不正确');
+  if (!normalizedRoom) throw new Error('请检查抖音号、直播间号或直播间链接');
   return startDouyinBridge(normalizedRoom);
 }
 
 function connectDouyinBridge() {
   const room = getLiveStatus().room;
   if (!room) {
-    const status = { ...getLiveStatus(), lastError: '还没有设置抖音直播间号' };
+    const status = { ...getLiveStatus(), lastError: '请填写抖音号、直播间号或链接' };
     publishLiveStatus(status);
     return status;
   }
@@ -2754,6 +2765,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('che300:estimate', (_event, input) => submitEstimate(input));
   ipcMain.on('che300:cancel-estimate', () => quoteRequests.cancel());
   createMainWindow();
+  void douyinCaptureAccount.restore();
   if(process.argv.includes('--replay-guazi'))void (async()=>{
     await Promise.all([startupSessionRestore,guaziSessionRestore]);await verifyStartupAccounts();
     if(board.current||board.pending.length)throw Error('直播队列正在运行，不启动报价回归');
@@ -2761,7 +2773,9 @@ app.whenReady().then(async () => {
   })().catch(error=>emitLog('报价回归启动失败',{message:error.message}));
 
   app.on('activate', () => {
-    if (!quitPolicy.exiting && BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    // An invisible login check is not the board. Clicking the Dock icon
+    // must still restore the main window while the account is being checked.
+    if (!quitPolicy.exiting && (!mainWindow || mainWindow.isDestroyed())) createMainWindow();
   });
 });
 
@@ -2775,6 +2789,7 @@ const quitPolicy = require('./windows-quit').windowQuitPolicy({
     ['停止报价恢复', () => quoteRecovery.close()],
     ['停止语音子进程', () => voiceLibrary?.close()],
     ['停止直播采集', () => douyinBridgeSession?.disconnect()],
+    ['关闭抖音采集账号窗口', () => douyinCaptureAccount?.close()],
     ['关闭专用采集浏览器', () => douyinBridgeProcess?.closeOwnedBrowser()],
     ['取消当前报价请求', () => { if (process.platform === 'win32') quoteRequests.cancel(); }],
     ['关闭账号窗口', () => guaziAccounts?.close()]

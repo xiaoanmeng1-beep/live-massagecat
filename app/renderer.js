@@ -334,7 +334,11 @@ function setDouyinBridgeMessage(message, level = 'info') {
 function renderDouyinBridgeStatus(status = {}) {
   const processState = status.process?.state || 'idle';
   const connectionState = status.state || 'idle';
-  const phase=status.process?.capture?.room===status.room ? status.process?.capture?.phase : null;
+  const capture=status.process?.capture?.room===status.room ? status.process?.capture : null;
+  const phase=capture?.phase;
+  const mode=capture?.mode;
+  const anchor=capture?.anchor ? '「'+capture.anchor+'」' : '';
+  const roomState=connectionState==='connected'&&({'offline':'未开播','ended':'已下播','not-found':'未找到'})[phase];
   const listening=connectionState==='connected' && phase==='listening';
   const processLabels = {
     idle: '未启动', 'waiting-room': '等待直播间号', starting: '启动中', running: '运行中',
@@ -346,14 +350,14 @@ function renderDouyinBridgeStatus(status = {}) {
   };
   const waitingForRoom = ['idle', 'waiting-room', 'stopped'].includes(processState)
     && ['idle', 'closed'].includes(connectionState);
-  const badgeState = processState === 'error' || connectionState === 'error'
+  const badgeState = processState === 'error' || connectionState === 'error' || roomState==='未找到'
     ? 'error' : listening ? 'connected' : waitingForRoom ? 'idle' : 'pending';
   const badgeLabels = {
     connected: '采集中', pending: connectionState==='connected'?'准备采集':'启动中', error: '有异常',
     idle: status.room ? '已断开' : '待配置'
   };
   douyinBridgeBadge.className = `douyin-bridge-badge ${badgeState}`;
-  douyinBridgeBadge.textContent = badgeLabels[badgeState];
+  douyinBridgeBadge.textContent = roomState || badgeLabels[badgeState];
   douyinProcessStatus.textContent = processLabels[processState] || processState;
   douyinConnectionStatus.textContent = connectionState==='connected'?'本地桥已连接':connectionLabels[connectionState] || connectionState;
   if (status.room && document.activeElement !== douyinRoomInput) douyinRoomInput.value = status.room;
@@ -368,12 +372,18 @@ function renderDouyinBridgeStatus(status = {}) {
     return;
   }
   if (errorMessage) setDouyinBridgeMessage(errorMessage, 'error');
-  else if (listening) setDouyinBridgeMessage('正在监听新评论，匹配成功后才会报价。', 'success');
+  else if (roomState) {
+    if(phase==='not-found')setDouyinBridgeMessage('未找到直播间，请核对抖音号或粘贴直播间链接。','error');
+    else setDouyinBridgeMessage(anchor+(phase==='ended'?'直播已结束，继续处理队列。':'暂未开播，开播后自动连接。'),'info');
+  }
+  else if (listening) setDouyinBridgeMessage(mode==='direct'?'已直连'+anchor+'，正在监听新评论。':mode==='browser'?'网页采集中，正在监听新评论。':'正在监听新评论，匹配成功后才会报价。', 'success');
+  else if (connectionState==='connected' && mode==='direct') setDouyinBridgeMessage('正在直连直播间…','info');
+  else if (connectionState==='connected' && mode==='browser' && phase==='opening') setDouyinBridgeMessage('正在连接备用网页…','info');
   else if (connectionState==='connected') setDouyinBridgeMessage(phase==='waiting-chat'
     ?'已打开直播间，等待读到评论区。首次显示的已有留言不会报价。'
     :'本地桥已连通，正在打开或重连直播间…','info');
   else if (waitingForRoom && status.room) setDouyinBridgeMessage('已断开，点击「连接直播间」开始采集。', 'info');
-  else if (processState === 'waiting-room') setDouyinBridgeMessage('请填写直播间号或直播间链接。', 'info');
+  else if (processState === 'waiting-room') setDouyinBridgeMessage('请填写抖音号、直播间号或链接。', 'info');
   else if (processState === 'starting' || connectionState === 'connecting') setDouyinBridgeMessage('正在启动内置桥接并连接直播间…', 'info');
   else if (connectionState === 'disconnected') setDouyinBridgeMessage('桥接连接断开，正在自动重连…', 'error');
 }
@@ -397,8 +407,8 @@ async function connectDouyinBridgeFromForm() {
     }
     const value = douyinRoomInput.value.trim();
     if (!value) {
-      liveConnectError='请先填写直播间号或直播间链接。';
-      setDouyinBridgeMessage('请先填写直播间号或直播间链接。', 'error');
+      liveConnectError='请先填写抖音号、直播间号或链接。';
+      setDouyinBridgeMessage(liveConnectError, 'error');
       douyinRoomInput.focus();
       return;
     }

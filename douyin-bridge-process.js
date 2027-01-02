@@ -3,20 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { CaptureBrowserOwner } = require('./bridge-browser.cjs');
-
-function normalizeRoom(room) {
-  const raw = String(room || '').trim();
-  if (/^\d{5,25}$/.test(raw)) return raw;
-  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  try {
-    const url = new URL(candidate);
-    if (url.hostname !== 'live.douyin.com') return '';
-    return url.pathname.match(/^\/(\d{5,25})(?:\/|$)/)?.[1] || '';
-  } catch {
-    return '';
-  }
-}
+const { CaptureBrowserOwner, isRoomId, normalizeRoom } = require('./bridge-browser.cjs');
 
 function unpackedPath(file) {
   const marker = `${path.sep}app.asar${path.sep}`;
@@ -24,8 +11,10 @@ function unpackedPath(file) {
 }
 
 class DouyinBridgeProcess {
-  constructor({ dataDirectory, port = 8765, onOutput = () => {}, onStatus = () => {}, onQueuedAvatar = () => {}, onViewerIdentity = () => {} } = {}) {
+  constructor({ dataDirectory, port = 8765, onOutput = () => {}, onStatus = () => {}, onQueuedAvatar = () => {}, onViewerIdentity = () => {},
+      captureAccount = null } = {}) {
     this.dataDirectory = dataDirectory;
+    this.captureAccount = captureAccount;
     this.port = port;
     this.onOutput = onOutput;
     this.onStatus = onStatus;
@@ -50,8 +39,8 @@ class DouyinBridgeProcess {
 
   readRoom() {
     const fromEnv = normalizeRoom(process.env.DOUYIN_ROOM_ID);
-    if (fromEnv) return fromEnv;
-    try { return normalizeRoom(fs.readFileSync(this.roomFile, 'utf8')); } catch { return ''; }
+    if (fromEnv && !this.child) return fromEnv;
+    try { return normalizeRoom(fs.readFileSync(this.roomFile, 'utf8')); } catch { return fromEnv; }
   }
 
   writeRoom(room) {
@@ -74,7 +63,7 @@ class DouyinBridgeProcess {
     const normalizedRoom = normalizeRoom(room);
     if (!normalizedRoom) {
       this.state = 'waiting-room';
-      this.lastError = '还没有设置抖音直播间号';
+      this.lastError = '请填写抖音号、直播间号或直播间链接';
       this.onStatus(this.snapshot());
       return this.snapshot();
     }
@@ -86,10 +75,12 @@ class DouyinBridgeProcess {
     this.capture = null;
     this.state = 'starting';
     this.onStatus(this.snapshot());
+    const env={...process.env};
+    delete env.DOUYIN_COOKIE;
     const child = spawn(process.execPath, [this.scriptPath, normalizedRoom, String(this.port)], {
       cwd: this.dataDirectory,
       env: {
-        ...process.env,
+        ...env,
         ELECTRON_RUN_AS_NODE: '1',
         DOUYIN_MANAGED_BROWSER: this.privateBrowser ? '1' : '0',
         DOUYIN_BRIDGE_DATA_DIR: this.dataDirectory
@@ -98,22 +89,29 @@ class DouyinBridgeProcess {
     });
     this.child = child;
     child.on('message', msg => {
+      if(child===this.child && this.state!=='stopping' && msg?.type==='capture-account-failed'
+          && msg.room===this.readRoom())this.captureAccount?.checkAfterFailure();
       if (child===this.child && this.state!=='stopping' && msg?.type==='open-private-browser'
-        && /^\d{5,25}$/.test(msg.room) && typeof msg.room==='string') {
+        && isRoomId(msg.room) && msg.room===this.readRoom()) {
         const report=error=>this.onOutput('打开专用直播窗口失败：'+error.message,'stderr');
         try { this.privateBrowser?.open(msg.room,report); } catch(error) { report(error); }
       }
       if (child===this.child && this.state!=='stopping' && msg?.type==='capture-status'
-        && ['opening','waiting-chat','listening'].includes(msg.phase) && normalizeRoom(msg.room)) {
-        this.capture={room:msg.room,phase:msg.phase,readable:msg.readable===true};
+        && ['opening','waiting-chat','listening','offline','ended','not-found'].includes(msg.phase)
+        && isRoomId(msg.room) && msg.room===this.readRoom()) {
+        this.capture={room:msg.room,phase:msg.phase,readable:msg.readable===true,
+          anchor:typeof msg.anchor==='string'?msg.anchor.slice(0,64):'',
+          ...(msg.access==='account'||msg.access==='guest'?{access:msg.access}:{}),
+          mode:msg.mode==='direct'?'direct':'browser'};
         this.onStatus(this.snapshot());
       }
       if(child===this.child && this.ready && msg?.type==='queued-avatar-result') this.onQueuedAvatar(msg);
       if(child===this.child && this.ready && msg?.type==='queued-viewer-identity') this.onViewerIdentity(msg);
     });
-    this.attachOutput(child.stdout, 'stdout');
-    this.attachOutput(child.stderr, 'stderr');
+    this.attachOutput(child.stdout, 'stdout', child);
+    this.attachOutput(child.stderr, 'stderr', child);
     child.once('error', error => {
+      if(child!==this.child||this.state==='stopping')return;
       this.lastError = error.message;
       this.state = 'error';
       this.rejectReadyWaiters(error);
@@ -137,7 +135,23 @@ class DouyinBridgeProcess {
         this.onStatus(this.snapshot());
       }
     });
+    if(this.captureAccount)this.syncCaptureAccount();
     return this.snapshot();
+  }
+
+  // Deliberately separate from the public loopback WebSocket and snapshots.
+  syncCaptureAccount() {
+    const child=this.child;
+    if(!child?.connected||child.killed||this.state==='stopping')return;
+    const failed=()=>{
+      if(child!==this.child || this.state==='stopping')return;
+      this.onOutput('采集账号切换失败，请重新连接直播间','stderr');
+      // In particular, never leave the old identity subscribed after logout.
+      this.stop();
+    };
+    try{
+      child.send({type:'capture-account',session:this.captureAccount?.forReader()||''},err=>{if(err)failed();});
+    }catch{failed();}
   }
 
   requestQueuedAvatar({room,eventId,id}) {
@@ -186,10 +200,11 @@ class DouyinBridgeProcess {
     this.readyWaiters.clear();
   }
 
-  attachOutput(stream, channel) {
+  attachOutput(stream, channel, owner=this.child) {
     if (!stream) return;
     let buffer = '';
     stream.on('data', chunk => {
+      if(owner!==this.child||this.state==='stopping')return;
       buffer += String(chunk);
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
@@ -200,6 +215,7 @@ class DouyinBridgeProcess {
       });
     });
     stream.on('end', () => {
+      if(owner!==this.child||this.state==='stopping')return;
       if (buffer) {
         if (channel === 'stderr') this.lastError = buffer;
         this.onOutput(buffer, channel);
@@ -251,10 +267,12 @@ class DouyinBridgeSession {
   }
 
   async connect(room) {
+    const selected=normalizeRoom(room);
+    if(!selected)throw new Error('请检查抖音号、直播间号或直播间链接');
     const request = ++this.generation;
     this.active = true;
-    this.process.start(room);
-    this.client.setRoom(room);
+    this.process.start(selected);
+    this.client.setRoom(selected);
     try { await this.process.waitUntilReady(); }
     catch(error) {
       if (request === this.generation) throw error;

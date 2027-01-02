@@ -1,5 +1,6 @@
 // Read only the sender of WebcastChatMessage, never badges, gifts, or a roster.
 import {gunzipSync} from 'node:zlib';
+import browser from './bridge-browser.cjs';
 
 const MAX_FRAME=1024*1024, MAX_INFLATED=4*MAX_FRAME;
 export const AVATAR_WINDOW=5000;
@@ -27,16 +28,22 @@ function* fields(b) {
 }
 const bytes=(f,n)=>f.find(([k,v])=>k===n && Buffer.isBuffer(v))?.[1];
 const integer=(f,n)=>String(f.find(([k,v])=>k===n && typeof v==='bigint' && v>0n)?.[1]??'');
+export function publicAvatar(raw){
+  if(typeof raw!=='string'||raw.length>4096)return '';
+  try {
+    const u=new URL(raw.startsWith('//')?'https:'+raw:raw);
+    if(u.protocol==='https:' && !u.username && !u.password && /(?:^|\.)(douyinpic\.com|douyinstatic\.com|byteimg\.com)$/.test(u.hostname))return u.href;
+  } catch {}
+  return '';
+}
 function senderAvatar(user){
   for(const kind of [9,10,11]){
     const img=bytes(user,kind);
     if(!img)continue;
     for(const [k,v] of fields(img)){
       if(k!==1 || !Buffer.isBuffer(v) || v.length>4096)continue;
-      try {
-        const raw=v.toString(),u=new URL(raw.startsWith('//')?'https:'+raw:raw);
-        if(u.protocol==='https:' && !u.username && !u.password && /(?:^|\.)(douyinpic\.com|douyinstatic\.com|byteimg\.com)$/.test(u.hostname))return u.href;
-      } catch {}
+      const avatar=publicAvatar(v.toString());
+      if(avatar)return avatar;
     }
   }
   return '';
@@ -61,8 +68,10 @@ export function decodeChatFrame(input) {
         if(!name?.length || name.length>256)continue;
         const common=bytes(chat,1);
         const id=integer(envelope,3) || (common?integer([...fields(common)],2):'');
-        if(id)chats.push({id,name:clean(name.toString()),text:clean(body.toString()),avatar:senderAvatar(sender),
-          recipientUid:integer(sender,1),recipientSecUid:bytes(sender,46)?.toString() || ''});
+        const uid=integer(sender,1),sec=bytes(sender,46)?.toString()||'';
+        if(id)chats.push({id,name:clean(name.toString()),text:clean(body.toString()),
+          avatar:uid==='111111'&&!sec?'':senderAvatar(sender),
+          recipientUid:uid==='111111'?'':uid,recipientSecUid:sec});
       } catch {} // One malformed message must not discard its neighbours.
     }
   } catch {}
@@ -153,7 +162,7 @@ export class RoomChatAvatars {
 export function roomWireTap(initialRoom,expectedRoom,avatars,onNavigation=()=>{}){
   let pageRoom=initialRoom, generation=0;
   const sockets=new Map(), workers=new Map();
-  const rid=url=>{try{const u=new URL(url);return u.origin==='https://live.douyin.com' && /^\/\d+\/?$/.test(u.pathname)?u.pathname.split('/')[1]:'';}catch{return '';}};
+  const rid=browser.roomFromPage;
   const webcast=url=>{try{const u=new URL(url);return u.protocol==='wss:' && /(?:^|\.)(douyin\.com|amemv\.com)$/.test(u.hostname) && /^\/webcast\/im\/push(?:\/|$)/.test(u.pathname);}catch{return false;}};
   function navigate(url){
     generation++;pageRoom=rid(url);sockets.clear();avatars.reset();onNavigation();

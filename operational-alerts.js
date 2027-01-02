@@ -45,6 +45,9 @@ function captureObserver(alert, later=setTimeout, clear=clearTimeout){
     // The collector can also switch rooms via its local room file.
     if(capture?.phase==='opening' && capture.room===proc.room && capture.room!==room)select(capture.room);
     const same=capture?.room===room;
+    if(same && ['offline','ended','not-found'].includes(capture.phase)){
+      cancel();armed=false;reported=false;return;
+    }
     const listening=same && capture.phase==='listening';
     if(socketOpen && proc?.state==='running' && (listening || (armed && same && capture.readable))){
       cancel();armed=true;

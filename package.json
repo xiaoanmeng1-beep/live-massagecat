@@ -1,14 +1,16 @@
 {
   "name": "used-car-valuation",
-  "version": "1.2.12",
+  "version": "1.2.13",
   "private": true,
   "description": "macOS used-car purchase price estimator",
   "main": "main.js",
   "scripts": {
+    "prestart": "node scripts/build-douyin-live.cjs --if-needed",
     "start": "electron .",
     "build:seed": "node scripts/run-build-seed.js",
     "build:douyin-im": "node scripts/build-douyin-im.cjs",
-    "build:mac": "npm run build:douyin-im && npm run build:seed && electron-builder --mac dir",
+    "build:douyin-live": "node scripts/build-douyin-live.cjs",
+    "build:mac": "npm run build:douyin-im && npm run build:douyin-live && npm run build:seed && electron-builder --mac dir",
     "build:mac:release": "node build/mac/release.cjs",
     "build:win:update": "node build/windows/update-release.cjs",
     "build:win": "node build/windows/release.cjs"
@@ -83,7 +85,10 @@
       "catalog-additions.json",
       "douyin-bridge.js",
       "douyin-bridge-process.js",
+      "douyin-capture-account.js",
+      "douyin-capture-window.js",
       "douyin-bridge-service.mjs",
+      "douyin-direct.mjs",
       "douyin-chat-avatars.mjs",
       "douyin-viewer-identity.mjs",
       "douyin-dm.js",
@@ -104,11 +109,13 @@
     ],
     "asarUnpack": [
       "app/douyin-im/**/*",
+      "app/douyin-live/**/*",
       "douyin-viewer-identity.mjs",
       "feishu-worker.js",
       "app/tts/*.py",
       "app/tts/lead-*.wav",
       "douyin-bridge-service.mjs",
+      "douyin-direct.mjs",
       "douyin-chat-avatars.mjs",
       "bridge-ws.mjs",
       "bridge-browser.cjs"

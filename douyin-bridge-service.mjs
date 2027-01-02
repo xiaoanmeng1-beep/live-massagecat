@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// 评论从直播间页面入队；用同一条直播消息的发送人头像回填，不让图片阻塞报价。
-// node douyin-bridge-service.mjs [房间号] [WS端口]；独立运行时没有入队回执，不读头像。
+// 优先直连，只在连接失败时改用原有网页采集。两条路径共用入队回执。
+// node douyin-bridge-service.mjs [抖音号、房间号或链接] [WS端口]
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import browserLauncher from './bridge-browser.cjs';
-const {spawnPrivateBrowser}=browserLauncher;
+const {spawnPrivateBrowser,normalizeRoom,roomFromPage}=browserLauncher;
+export {roomFromPage};
+import {listenRoom,directEvent,deliverDirectTicket} from './douyin-direct.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startWSServer } from './bridge-ws.mjs';
 import { RoomChatAvatars,roomWireTap } from './douyin-chat-avatars.mjs';
@@ -318,14 +320,6 @@ async function listPages(port) {
   return (Array.isArray(list) ? list : []).filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
 }
 
-export function roomFromPage(url) {
-  try {
-    const page = new URL(url);
-    return page.protocol === 'https:' && page.hostname === 'live.douyin.com'
-      ? page.pathname.match(/^\/(\d+)\/?$/)?.[1] || '' : '';
-  } catch { return '' }
-}
-
 export async function openTab(port, url, request = getJson) {
   try {
     // Chromium takes the URL itself as the first query component, not url=….
@@ -342,11 +336,12 @@ export async function ensureRoomNavigation(target, room, rpc) {
   return true;
 }
 
-async function findTarget(room) {
+async function findTarget(room,signal) {
   const roomUrl = 'https://live.douyin.com/' + room;
   for (const port of (process.env.PRINTER_CDP_PORT ? [Number(process.env.PRINTER_CDP_PORT)] : [9223, 9110, 9222])) {
     let pages;
     try { pages = await listPages(port) } catch { continue }
+    signal.throwIfAborted();
     let hit = pages.find(t => roomFromPage(t.url) === room);
     if (!hit && process.env.PRINTER_CDP_PORT) continue;
     if (!hit) {
@@ -359,7 +354,7 @@ async function findTarget(room) {
   return null;
 }
 
-async function launchStandaloneChrome(room) {
+async function launchStandaloneChrome(room,signal) {
   console.log('[' + stamp() + '] 弹出直播间窗口(:9223)…用于显示直播间');
   if(process.platform==='win32' && process.send && process.env.DOUYIN_MANAGED_BROWSER==='1'){
     // The desktop parent owns this private browser even across room disconnects.
@@ -369,14 +364,17 @@ async function launchStandaloneChrome(room) {
   }
   for (let i = 0; i < 50; i++) {
     await sleep(500);
+    signal.throwIfAborted();
     try { await getJson('http://127.0.0.1:9223/json/version'); return } catch { }
   }
   throw new Error('自建浏览器启动超时');
 }
 
-export function attachCDP(target,tap) {
+export function attachCDP(target,tap,signal) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(target.webSocketDebuggerUrl);
+    const stop=()=>{try{ws.close();}catch{}};
+    signal?.addEventListener('abort',stop,{once:true});
     let mid = 0;
     const pend = new Map();
     const rpc = (method, params = {}, sessionId) => new Promise((res, rej) => {
@@ -400,9 +398,10 @@ export function attachCDP(target,tap) {
         m.error ? p.rej(new Error(m.error.message || 'cdp error')) : p.res(m.result);
         return;
       }
-      if(m.method)tap?.event(m,rpc);
+      if(m.method&&!signal?.aborted)tap?.event(m,rpc);
     };
     ws.addEventListener('close',()=>{
+      signal?.removeEventListener('abort',stop);
       const err=new Error('CDP closed');
       for(const {rej} of pend.values())rej(err);
       pend.clear();reject(err);
@@ -412,19 +411,21 @@ export function attachCDP(target,tap) {
 }
 
 let currentRoom = '';
-let hubRef=null,cdpRef=null,historySkipped=false;
+let hubRef=null,stopCapture=null,historySkipped=false;
 let seen=new Set();
-let captureRoom='',capturePhase='',captureReadable=false;
-function reportCapture(phase,readable=phase==='listening') {
-  if (captureRoom===currentRoom && capturePhase===phase && captureReadable===readable) return;
-  captureRoom=currentRoom;capturePhase=phase;captureReadable=readable;
-  if(process.connected)process.send({type:'capture-status',room:currentRoom,phase,readable},()=>{});
+let accountSession='',captureAccess='';
+let captureRoom='',capturePhase='',captureReadable=false,captureMode='',captureAnchor='';
+function reportCapture(phase,readable=phase==='listening',mode='browser',anchor='',access='') {
+  if (captureRoom===currentRoom && capturePhase===phase && captureReadable===readable && captureMode===mode && captureAnchor===anchor && captureAccess===access) return;
+  captureAccess=access;
+  captureRoom=currentRoom;capturePhase=phase;captureReadable=readable;captureMode=mode;captureAnchor=anchor;
+  if(process.connected)process.send({type:'capture-status',room:currentRoom,phase,readable,mode,anchor,access},()=>{});
 }
 // Only a parent-process admission can consume a recently emitted comment ticket.
 function reportAvatarMiss({room,eventId,id},reason){
   if(process.connected)process.send({type:'queued-avatar-result',room,eventId,id,reason},()=>{});
 }
-export function avatarAdmissions(onMiss=()=>{}) {
+export function avatarAdmissions(onMiss=()=>{},onDirect=()=>{}) {
   const tickets=new Map(), accepted=new Map();
   return {
     issued(room,row,eventId) {
@@ -434,13 +435,22 @@ export function avatarAdmissions(onMiss=()=>{}) {
       tickets.set(eventId,{room,line,key,wireId,recipientUid,recipientSecUid,ambiguous:!!row.ambiguous,eventId,at:Date.now()});
       if(tickets.size>600)tickets.delete(tickets.keys().next().value);
     },
+    issuedDirect(room,{recipientUid,recipientSecUid,avatar},eventId) {
+      tickets.set(eventId,{room,eventId,recipientUid,recipientSecUid,avatar,direct:true,at:Date.now()});
+      if(tickets.size>600)tickets.delete(tickets.keys().next().value);
+    },
+    prune(){
+      const cutoff=Date.now()-5000;
+      for(const [key,t] of tickets)if(t.at<=cutoff)tickets.delete(key);
+    },
     accept(msg,room) {
       const t=tickets.get(msg?.eventId);
       if(msg?.type!=='queued-avatar'||msg.room!==room||!Number.isSafeInteger(msg.id)||msg.id<=0)return;
       if(!t||t.room!==room){if(!accepted.has(msg.eventId))onMiss(msg,'ticket-missing');return;}
       tickets.delete(msg.eventId);
-      if(Date.now()-t.at<5000)accepted.set(t.eventId,{...t,id:msg.id});
-      else onMiss(msg,'ticket-expired');
+      if(Date.now()-t.at>=5000)return onMiss(msg,'ticket-expired');
+      if(t.direct)return onDirect({...t,id:msg.id});
+      accepted.set(t.eventId,{...t,id:msg.id});
     },
     take(room) {
       const batch=[];
@@ -453,18 +463,22 @@ export function avatarAdmissions(onMiss=()=>{}) {
     reset(){tickets.clear();accepted.clear();}
   };
 }
-const admissions=avatarAdmissions(reportAvatarMiss);
-function resetRoomState(){seen=new Set();historySkipped=false;admissions.reset();cdpRef?.avatars.reset();cdpRef?.identities.reset();cdpRef?.late.reset();}
+const admissions=avatarAdmissions(reportAvatarMiss,ticket=>deliverDirectTicket(ticket,msg=>{
+  if(process.connected)process.send(msg,()=>{});
+}));
+function resetRoomState(){seen=new Set();historySkipped=false;admissions.reset();}
 
-async function run(hub) {
-  hubRef = hub;
+async function runBrowser(hub,signal,reconnect) {
   reportCapture('opening');
   const room = currentRoom;
-  let found = await findTarget(room);
+  let found = await findTarget(room,signal);
+  signal.throwIfAborted();
   if (!found) {
     if (process.env.PRINTER_CDP_PORT) throw new Error('独立直播窗口未就绪，请完成登录后重新开始抓取');
-    await launchStandaloneChrome(room);
-    found = await findTarget(room);
+    await launchStandaloneChrome(room,signal);
+    signal.throwIfAborted();
+    found = await findTarget(room,signal);
+    signal.throwIfAborted();
   }
   if (!found) throw new Error('无法获得直播间页面（尝试过 :9110 :9222 :9223）');
   const { port, target } = found;
@@ -473,17 +487,21 @@ async function run(hub) {
   const identities=new RoomViewerIdentities();
   const late=new LateCommentIdentities();
   const tap=process.connected?roomWireTap(roomFromPage(target.url),()=>currentRoom,avatars,()=>{admissions.reset();identities.reset();late.reset();}):null;
-  const { ws, rpc } = await attachCDP(target,tap);
-  try { await ensureRoomNavigation(target,currentRoom,rpc); }
+  const { ws, rpc } = await attachCDP(target,tap,signal);
+  signal.throwIfAborted();
+  try { await ensureRoomNavigation(target,room,rpc); }
   catch (error) { try { ws.close(); } catch {} throw error; }
-  cdpRef = { ws, rpc, avatars, identities, late };
+  signal.throwIfAborted();
   reportCapture('waiting-chat');
   console.log('['+stamp()+'] 已挂接直播间页面，等待评论区就绪。');
   let active=true,polling=false;
-  const reconnect=()=>setTimeout(()=>run(hub).catch(e=>{console.error(e.message);reconnect();}),3000);
+  const cleanup=()=>{
+    active=false;clearInterval(timer);avatars.reset();identities.reset();late.reset();
+    signal.removeEventListener('abort',cleanup);
+  };
   const fail=err=>{
-    if(!active)return;
-    active=false;clearInterval(timer);clearInterval(watch);cdpRef=null;admissions.reset();avatars.reset();identities.reset();reportCapture('opening');
+    if(!active||signal.aborted)return;
+    cleanup();admissions.reset();reportCapture('opening');
     console.log('['+stamp()+'] 评论桥连接断开：'+err.message);
     try{ws.close();}catch{}
     reconnect();
@@ -531,45 +549,96 @@ async function run(hub) {
       }
     }catch(e){fail(e);}finally{polling=false;}
   },300);
-  const watch=setInterval(()=>{if(hub.clientCount())hub.broadcast({type:'ping',room:currentRoom,ts:Date.now()});},2000);
-  watch.unref?.();
+  signal.addEventListener('abort',cleanup,{once:true});
   ws.onerror=()=>{};
   ws.onclose=()=>fail(new Error('CDP closed'));
 }
 
-// 切换房间（set-room 消息与 .bridge-room 文件变更共用）：重置状态、广播、导航新房间。
+function openBrowser(){
+  const controller=new AbortController(),{signal}=controller;
+  let retry;
+  const reconnect=()=>{
+    if(!signal.aborted)retry=setTimeout(()=>start(false),3000);
+  };
+  function start(first){
+    runBrowser(hubRef,signal,reconnect).catch(error=>{
+      if(signal.aborted)return;
+      console.error('网页采集失败：'+error.message);
+      if(first)process.exit(1); // Release the bridge port if neither reader could start.
+      reconnect();
+    });
+  }
+  start(true);
+  return ()=>{clearTimeout(retry);controller.abort();};
+}
+
+function beginCapture(){
+  stopCapture=listenRoom(currentRoom,{
+    browserOnly:!!process.env.PRINTER_CDP_PORT || process.env.TWOCAT_CAPTURE==='browser',
+    directOnly:process.env.TWOCAT_CAPTURE==='direct',
+    session:accountSession,
+    onSessionFailure(){
+      if(process.connected)process.send({type:'capture-account-failed',room:currentRoom},()=>{});
+    },
+    report:(phase,mode,anchor,access)=>reportCapture(phase,phase==='listening',mode,anchor,access),
+    onBrowser:openBrowser,
+    onEvent(row){
+      if(!hubRef.clientCount())return;
+      const value=directEvent(row,mapGift);
+      if(!value)return;
+      if(process.connected&&value.ticket)admissions.issuedDirect(currentRoom,value.ticket,value.event.eventId);
+      hubRef.broadcast(value.event);
+    }
+  });
+}
+
+// Only the active transport may publish; never navigate an old browser on a room switch.
 function applyRoom(room, persist) {
-  if (room === currentRoom) {
+  if (room === currentRoom && capturePhase!=='not-found') {
     hubRef?.broadcast({ type: 'hello', room, people: [] });
     return;
   }
+  stopCapture?.();
   currentRoom = room;
   if (persist) { try { fs.writeFileSync(ROOM_FILE, room) } catch { } }
   console.log('[' + stamp() + '] 📺 切换直播间 → ' + room);
   resetRoomState();
-  reportCapture('opening');
   hubRef?.broadcast({ type: 'hello', room, people: [] });
-  if (cdpRef) cdpRef.rpc('Page.navigate', { url: 'https://live.douyin.com/' + room }).catch(() => { });
+  beginCapture();
 }
 
+function readRoom(){
+  try {return normalizeRoom(fs.readFileSync(ROOM_FILE,'utf8'));} catch {return '';}
+}
 async function main() {
-  const argRoom = (process.argv[2] || '').replace(/\D/g, '');
-  let fileRoom = '';
-  try { fileRoom = ((fs.readFileSync(ROOM_FILE, 'utf8').match(/(\d{5,25})/)) || [])[1] || '' } catch { }
-  currentRoom = argRoom || fileRoom || currentRoom;
-  if (!currentRoom) { console.error('请提供直播间号：node douyin-bridge.mjs 房间号（也可写入 .bridge-room 文件，或在打印程序里切换房间）'); process.exit(1); }
-  process.on('message',msg=>admissions.accept(msg,currentRoom));
-  if(process.connected) process.once('disconnect',()=>process.exit(0));
+  currentRoom = process.argv[2]?normalizeRoom(process.argv[2]):readRoom();
+  if (!currentRoom) { console.error('请填写抖音号、直播间号或直播间链接'); process.exit(1); }
+  process.on('message',msg=>{
+    if(msg?.type!=='capture-account')return admissions.accept(msg,currentRoom);
+    // Only this process's parent can replace the capture session. Never echo
+    // this message or pass the account to a fallback webpage.
+    if(typeof msg.session!=='string'||msg.session.length>16384||/[^\x20-\x7e]/.test(msg.session))return;
+    accountSession=msg.session;
+    stopCapture?.setSession(accountSession);
+  });
+  const shutdown=()=>{stopCapture?.();process.exit(0);};
+  if(process.connected)process.once('disconnect',shutdown);
+  process.once('SIGINT',shutdown);
+  process.once('SIGTERM',shutdown);
   // 自动跟随 .bridge-room：应用重开别的直播窗口或手改文件，无需重启数据桥。
   setInterval(() => {
-    let fileRoom = '';
-    try { fileRoom = ((fs.readFileSync(ROOM_FILE, 'utf8').match(/(\d{5,25})/)) || [])[1] || '' } catch { }
+    const fileRoom=readRoom();
     if (fileRoom && fileRoom !== currentRoom) applyRoom(fileRoom, false);
+    admissions.prune();
+    if(hubRef?.clientCount())hubRef.broadcast({type:'ping',room:currentRoom,ts:Date.now()});
   }, 2000).unref?.();
   const wsPort = Number(process.argv[3]) || 8765;
-  const hub = startWSServer(wsPort, {
+  hubRef = startWSServer(wsPort, {
     identity: __dirname, fallbackPorts: process.argv[3] ? 0 : 9,
-    onStatus: p => console.log('[' + stamp() + '] ✅ 数据桥服务 ws://127.0.0.1:' + p + '（等待打印页面接入）'),
+    onStatus: p => {
+      console.log('[' + stamp() + '] 数据桥服务 ws://127.0.0.1:' + p);
+      if(!process.connected)beginCapture();
+    },
     onError: err => {
       console.error('[' + stamp() + '] ❌ 端口 ' + wsPort + ' 启动失败（' + err.code + '），可能有另一个数据桥在运行，本实例退出');
       process.exit(1);
@@ -577,19 +646,12 @@ async function main() {
     onMessage: raw => {
       let m; try { m = JSON.parse(raw) } catch { return }
       if (m.type !== 'set-room') return;
-      const id = String(m.room || '').match(/(\d{5,25})/);
-      if (!id) return;
-      applyRoom(id[1], true);
+      const id=normalizeRoom(m.room);
+      if(!id || (process.connected && id!==readRoom()))return;
+      if(!stopCapture && id===currentRoom)beginCapture();
+      applyRoom(id,true);
     }
   });
-  console.log('房间号 ' + currentRoom + '。正在弹出直播间窗口（可在里面登录抖音）；来源优先级：自建窗口(:9223) → BrowserOS(:9110) → 调试Chromium(:9222)');
-  try { await run(hub) } catch (e) {
-    console.error('[' + stamp() + '] ❌ ' + e.message);
-    console.error('提示：先打开 BrowserOS neo（会自动用 :9110），或重试本命令。');
-    // 启动失败必须退进程，否则 WS 服务把事件循环吊住，变成占着 8765 端口的僵尸。
-    process.exit(1);
-  }
-  process.on('SIGINT', () => process.exit());
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

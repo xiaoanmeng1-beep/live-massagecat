@@ -19,8 +19,9 @@ export function readBoundViewer(element, name, body, avatarGrant = false, rowId 
       seen.add(m);
       const user = m.user || m.User, content = m.content ?? m.Content;
       if (user && typeof content === 'string' && clean(content) === body && clean(user.nickname || user.nickName || user.NickName) === name) {
-        const recipientUid = decimal(user.id_str) || decimal(user.idStr) || decimal(user.id) || decimal(user.Id) || decimal(user.uid)
+        const rawUid = decimal(user.id_str) || decimal(user.idStr) || decimal(user.id) || decimal(user.Id) || decimal(user.uid)
           || decimal(user.uid_str) || decimal(user.uidStr);
+        const recipientUid = rawUid==='111111'?'':rawUid;
         const sec = user.sec_uid || user.secUid || user.SecUid;
         const recipientSecUid = typeof sec === 'string' && /^MS4w[\w-]+$/.test(sec) ? sec : '';
         const wireId = decimal(m.msg_id_str) || decimal(m.msgIdStr) || decimal(m.common?.msg_id_str) || decimal(m.common?.msgIdStr) || decimal(m.common?.msg_id) || decimal(m.common?.msgId) || decimal(m.msg_id) || decimal(m.msgId);
@@ -113,7 +114,7 @@ export function commentViewerIdentity(row,frames){
   if(bound?.recipientSecUid&&wire?.recipientSecUid&&bound.recipientSecUid!==wire.recipientSecUid)return null;
   const uid=bound?.recipientUid||wire?.recipientUid;
   const sec=bound?.recipientSecUid||wire?.recipientSecUid;
-  const recipientUid=typeof uid==='string'&&/^[1-9]\d*$/.test(uid)?uid:'';
+  const recipientUid=typeof uid==='string'&&uid!=='111111'&&/^[1-9]\d*$/.test(uid)?uid:'';
   const recipientSecUid=typeof sec==='string'&&/^MS4w[\w-]+$/.test(sec)?sec:'';
   if(!recipientUid&&!recipientSecUid)return null;
   return {userId:recipientUid?'uid:'+recipientUid:'sec:'+recipientSecUid,

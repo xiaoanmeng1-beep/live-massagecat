@@ -13,3 +13,5 @@ Thumbs.db
 
 /app/voice-defaults/**/*.wav
 /app/voice-defaults/male-b-v1.2cv
+
+/app/douyin-live/*/
